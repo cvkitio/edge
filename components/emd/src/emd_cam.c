@@ -540,6 +540,7 @@ int emd_cam_run(emd_cam_t *cam, char *errbuf, size_t errbuf_len)
     /* Main loop */
     bool extracted_sdp = false;
     int loop_count = 0;
+    emd_rtsp_state_t last_state = (emd_rtsp_state_t)-1;
     EMD_LOGI("cam", "entering main loop");
     while (!atomic_load_explicit(&cam->stop_requested, memory_order_acquire)) {
         loop_count++;
@@ -548,19 +549,21 @@ int emd_cam_run(emd_cam_t *cam, char *errbuf, size_t errbuf_len)
         }
 
         int r = emd_rtsp_tick(cam->rtsp);
-        if (r < 0) {
-            /* Backoff handled inside emd_rtsp_tick */
-            struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000L};
+        emd_rtsp_state_t state = emd_rtsp_get_state(cam->rtsp);
+        if (r < 0 || state == RTSP_STATE_RECONNECTING || state == RTSP_STATE_IDLE) {
+            /* emd_rtsp_tick returns 0 while it waits out the reconnect backoff, so sleep here too:
+             * without this the loop spins at 100% CPU (and logs) for as long as the camera is down. */
+            struct timespec ts = {.tv_sec = 0, .tv_nsec = 100000000L};
             nanosleep(&ts, NULL);
         }
 
         /* Extract SPS/PPS from SDP once we're connected */
         if (!extracted_sdp) {
-            emd_rtsp_state_t state = emd_rtsp_get_state(cam->rtsp);
-            if (loop_count == 1 || loop_count == 10 || loop_count % 10000 == 0) {  /* Log at start, iteration 10, and every 10000 loops */
+            if (state != last_state) {  /* log state changes only */
                 char log_buf[128];
                 snprintf(log_buf, sizeof(log_buf), "RTSP state=%u loop=%d", (unsigned)state, loop_count);
                 EMD_LOGI("cam", log_buf);
+                last_state = state;
             }
 
             if (state == RTSP_STATE_PLAYING) {

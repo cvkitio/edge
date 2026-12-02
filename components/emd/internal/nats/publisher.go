@@ -77,10 +77,16 @@ func New(url string) (*Publisher, error) {
 			return
 		}
 		if _, err := js.StreamInfo("EVENTS"); err != nil {
+			// Only this agent's own subjects: on a leaf node "events.>" also captures every other edge
+			// box's events (cvkit-detect's events.motion.* / events.detect.*) arriving over the leaf link,
+			// and stored them on this box with no limit. Bounded so an SD card can't fill up.
 			_, err = js.AddStream(&nats.StreamConfig{
 				Name:     "EVENTS",
-				Subjects: []string{"events.>"},
+				Subjects: []string{"events.raw.>"},
 				Storage:  nats.FileStorage,
+				MaxAge:   7 * 24 * time.Hour,
+				MaxBytes: 1 << 30,
+				Discard:  nats.DiscardOld,
 			})
 			if err != nil {
 				log.Printf("NATS: create stream EVENTS: %v", err)
