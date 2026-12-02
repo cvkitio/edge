@@ -17,5 +17,7 @@ mkdir -p third_party/libemd/lib third_party/libemd/include
 cp build/libemd.a third_party/libemd/lib/
 cp -r include/emd third_party/libemd/include/
 
-CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o "$out" ./cmd/emd-agent
+# Go's build cache doesn't track the external libemd.a: without -a a rebuilt library is silently ignored
+# and the old one relinked (seen on the Nano). -a costs about a minute there.
+CGO_ENABLED=1 go build -a -trimpath -ldflags "-s -w" -o "$out" ./cmd/emd-agent
 "$out" -version
