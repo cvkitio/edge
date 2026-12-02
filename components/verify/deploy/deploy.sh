@@ -37,5 +37,7 @@ done
 
 mkdir -p /srv/data/cvkit/verify/results /srv/data/share/cvkitio/vision-benchmark
 sed "s/IMAGE_TAG/$TAG/g" deploy/k8s.yaml | kubectl --context "$CTX" apply -f -
-kubectl --context "$CTX" -n cvkit rollout restart deploy/cvkit-verify >/dev/null
-kubectl --context "$CTX" -n cvkit rollout status deploy/cvkit-verify --timeout=120s
+for d in cvkit-verify cvkit-console; do
+  kubectl --context "$CTX" -n cvkit rollout restart "deploy/$d" >/dev/null
+  kubectl --context "$CTX" -n cvkit rollout status "deploy/$d" --timeout=120s
+done

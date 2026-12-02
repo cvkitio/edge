@@ -38,7 +38,7 @@ import requests
 from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageType, StreamConfig
 
 from . import vision
-from .alerts import Alerter, Rule
+from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
 
@@ -107,7 +107,12 @@ class Verifier:
             self.kv = await js.key_value(self.cfg.kv_bucket)
         except Exception:  # noqa: BLE001
             self.kv = await js.create_key_value(bucket=self.cfg.kv_bucket, history=10,
-                                                description="cvkit-verify settings (model)")
+                                                description="cvkit-verify settings (model, rules)")
+        try:
+            await self.kv.create("rules", dump_rules(self.cfg.rules))   # seed once; afterwards KV wins
+            log.info("seeded KV rules from the config (%d rule(s))", len(self.cfg.rules))
+        except Exception:  # noqa: BLE001  already there
+            pass
         await self.refresh_model()
 
     async def refresh_model(self) -> None:
@@ -120,6 +125,21 @@ class Verifier:
         if m != self.model:
             log.info("model %s -> %s", self.model, m)
         self.model = m
+        try:
+            e = await self.kv.get("rules")
+        except Exception:  # noqa: BLE001  no key: keep the config rules
+            return
+        if e.revision == getattr(self, "rules_rev", None):
+            return
+        try:
+            rules = parse_rules(e.value)
+        except (ValueError, TypeError) as ex:
+            log.error("KV rules revision %s is invalid (%s); keeping the current rules", e.revision, ex)
+        else:
+            self.alerter.rules = rules
+            log.info("rules revision %s: %s", e.revision, ", ".join(
+                r.name + ("" if r.enabled else " (off)") for r in rules) or "none")
+        self.rules_rev = e.revision
 
     async def snapshot(self, js, doc: dict) -> bytes | None:
         s = doc.get("snapshot") or {}

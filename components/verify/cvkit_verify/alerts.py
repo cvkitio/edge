@@ -16,12 +16,16 @@ Rules decide which verified detections become alerts (config [[alert]] tables):
   hours = "18:00-06:30"               # local time window, optional (wraps midnight)
   min_confidence = 0.6                # verifier confidence
   cooldown_s = 300                    # per rule and camera group
+
+The config rules seed NATS KV ``cvkit_verify.rules`` (JSON list) the first time the service starts; after
+that the KV copy is the one in force, and cvkit-console edits it. The service reloads it every minute.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import fnmatch
+import json
 import logging
 import os
 import time
@@ -30,6 +34,24 @@ from dataclasses import dataclass, field
 import requests
 
 log = logging.getLogger("cvkit_verify.alerts")
+
+FAMILIES = ("person", "vehicle", "bicycle", "animal")   # the labels the verifier returns (vision.FAMILY)
+
+
+def parse_rules(raw: bytes | str) -> list["Rule"]:
+    """Rules from their KV/JSON form. Raises ValueError on anything invalid, so a bad edit is never half applied."""
+    data = json.loads(raw)
+    if not isinstance(data, list):
+        raise ValueError("rules must be a JSON list")
+    rules = [Rule.from_dict(d) for d in data]
+    names = [r.name for r in rules]
+    if len(set(names)) != len(names):
+        raise ValueError("rule names must be unique")
+    return rules
+
+
+def dump_rules(rules: list["Rule"]) -> bytes:
+    return json.dumps([r.to_dict() for r in rules], indent=1).encode()
 
 
 @dataclass
@@ -41,6 +63,33 @@ class Rule:
     min_confidence: float = 0.0
     cooldown_s: float = 300.0
     unverified: bool = True       # also alert when verification was impossible (budget, API down)
+    enabled: bool = True
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Rule":
+        """Build a rule from untrusted input (the console, KV); raises ValueError when it doesn't make sense."""
+        r = cls(**{k: d[k] for k in cls.__dataclass_fields__ if k in d})
+        r.name = str(r.name).strip()[:80]
+        if not r.name:
+            raise ValueError("a rule needs a name")
+        r.labels = [str(x).strip().lower() for x in r.labels if str(x).strip()]
+        bad = [x for x in r.labels if x not in FAMILIES]
+        if not r.labels or bad:
+            raise ValueError(f"labels must be some of {', '.join(FAMILIES)}")
+        r.cameras = [str(x).strip() for x in r.cameras if str(x).strip()] or ["*"]
+        r.hours = str(r.hours or "").strip()
+        if r.hours:
+            try:
+                a, b = (dt.time.fromisoformat(x.strip()) for x in r.hours.split("-"))
+            except ValueError:
+                raise ValueError("hours must look like 18:00-06:30") from None
+        r.min_confidence = min(1.0, max(0.0, float(r.min_confidence)))
+        r.cooldown_s = max(0.0, float(r.cooldown_s))
+        r.unverified, r.enabled = bool(r.unverified), bool(r.enabled)
+        return r
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
 
     def in_hours(self, now: dt.datetime) -> bool:
         if not self.hours:
@@ -50,7 +99,7 @@ class Rule:
         return a <= t < b if a <= b else (t >= a or t < b)
 
     def matches(self, camera: str, label: str, confidence: float, verified: bool, now: dt.datetime) -> bool:
-        if not verified and not self.unverified:
+        if not self.enabled or (not verified and not self.unverified):
             return False
         return (label in self.labels and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
                 and (not verified or confidence >= self.min_confidence) and self.in_hours(now))

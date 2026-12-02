@@ -122,3 +122,23 @@ kubectl -n cvkit logs deploy/cvkit-verify -f
 - OpenRouter's `:batch` model variants cost half as much, but they only work through its batch API,
   not chat completions. They would suit a nightly pass that re-describes the day's events. The live
   path stays synchronous because alerts need answers in seconds.
+
+## cvkit-console
+
+A web app for people, next to the verifier (same image, Deployment `cvkit-console`, `cvkit_verify/console.py`):
+
+- **Events**: every Tier 1 start event with its snapshot, the model's verdict and description, and the alert it
+  raised, filterable by camera, verdict, label, review mark and day. Mark an event *false alarm* or *correct*
+  with a note (NATS KV `cvkit_console`); marked events are the raw material for new benchmark cases.
+- **Watch rules**: add, edit, switch off or delete alert rules. They live in NATS KV `cvkit_verify.rules`,
+  seeded once from the `[[alert]]` tables in the config; cvkit-verify reloads them within a minute. Saves are
+  validated and refused if someone else saved in the meantime.
+- **Storage**: every JetStream stream on the hub and on each edge box (through its JetStream domain), emd clip
+  storage from each emd-agent's metrics, and nas01's data disk; growth per day, where streams level off, days
+  left for clips and disks. Anything over `warn_pct` (80%) alerts the sinks once a day.
+- **Health**: leaf links, emd agents' camera connections, and when each camera last produced an event.
+
+Configured by the `[console]` table in the config (edges, disks, threshold). It is reachable only on the
+tailnet: the Service is ClusterIP and nas01 proxies it with
+`sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
+(https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).

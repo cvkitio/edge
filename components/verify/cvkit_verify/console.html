@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cvkit console</title>
+<style>
+:root {
+  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #eef0f3; --line: #dde1e6;
+  --ink: #16191d; --ink-2: #4a525c; --ink-3: #737c87;
+  --accent: #2458d6; --accent-ink: #ffffff;
+  --good: #1f7a3d; --good-bg: #e3f3e8; --warn: #8a5a00; --warn-bg: #fdf1d8;
+  --bad: #b3261e; --bad-bg: #fbe5e3; --info-bg: #e6edfb;
+  --bar: #2458d6; --bar-track: #e4e8ee;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1216; --surface: #171b21; --surface-2: #1f252d; --line: #2b323c;
+    --ink: #e8ebef; --ink-2: #b4bcc6; --ink-3: #8a94a0;
+    --accent: #7ea2ff; --accent-ink: #0b1020;
+    --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
+    --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
+    --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1216; --surface: #171b21; --surface-2: #1f252d; --line: #2b323c;
+  --ink: #e8ebef; --ink-2: #b4bcc6; --ink-3: #8a94a0;
+  --accent: #7ea2ff; --accent-ink: #0b1020;
+  --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
+  --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
+  --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1280px; margin: 0 auto; padding: 10px 16px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.brand { font-weight: 650; letter-spacing: -.01em; }
+.brand small { color: var(--ink-3); font-weight: 450; margin-left: 6px; }
+nav { display: flex; gap: 4px; flex-wrap: wrap; }
+nav button { border: 0; background: none; color: var(--ink-2); padding: 7px 12px; border-radius: 8px; font: inherit; cursor: pointer; }
+nav button[aria-selected="true"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+select, input, textarea { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 9px; min-width: 0; }
+input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+button.btn { font: inherit; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+button.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.btn:disabled { opacity: .5; cursor: default; }
+.muted { color: var(--ink-3); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.ev { cursor: pointer; display: flex; flex-direction: column; }
+.ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.thumb { aspect-ratio: 16/9; background: var(--surface-2); display: block; width: 100%; object-fit: cover; }
+.ev .body { padding: 10px 12px 12px; display: grid; gap: 4px; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.when { font-variant-numeric: tabular-nums; font-weight: 600; }
+.desc { color: var(--ink-2); font-size: 13.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-2); color: var(--ink-2); white-space: nowrap; }
+.pill.alert { background: var(--bad-bg); color: var(--bad); }
+.pill.real { background: var(--good-bg); color: var(--good); }
+.pill.rejected { background: var(--surface-2); color: var(--ink-3); }
+.pill.unverified { background: var(--warn-bg); color: var(--warn); }
+.pill.mark { background: var(--info-bg); color: var(--accent); }
+.more { display: flex; justify-content: center; padding: 18px; }
+dialog { border: 0; border-radius: 14px; padding: 0; max-width: min(1100px, calc(100vw - 24px)); width: 100%;
+  background: var(--surface); color: var(--ink); box-shadow: 0 20px 50px rgba(0,0,0,.35); }
+dialog::backdrop { background: rgba(10,12,16,.6); }
+.detail { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
+.detail img { width: 100%; display: block; background: #000; }
+.detail .side { padding: 16px; display: grid; gap: 10px; align-content: start; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+.kv dt { color: var(--ink-3); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+.close { position: absolute; right: 10px; top: 8px; }
+@media (max-width: 760px) { .detail { grid-template-columns: 1fr; } }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12.5px; color: var(--ink-3); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.meter { height: 8px; border-radius: 4px; background: var(--bar-track); overflow: hidden; min-width: 80px; }
+.meter > span { display: block; height: 100%; border-radius: 4px; background: var(--bar); }
+.meter.warn > span { background: var(--warn); } .meter.bad > span { background: var(--bad); }
+.rule { padding: 14px; display: grid; gap: 10px; }
+.rule .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.rule label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.rule .checks { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.rule .checks label { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 14px; }
+.rule.off { opacity: .6; }
+.stack { display: grid; gap: 12px; }
+.banner { padding: 10px 12px; border-radius: 8px; background: var(--info-bg); color: var(--ink); font-size: 14px; }
+.banner.bad { background: var(--bad-bg); color: var(--bad); }
+.banner.good { background: var(--good-bg); color: var(--good); }
+.scroll { overflow-x: auto; }
+h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
+.empty { padding: 40px 16px; text-align: center; color: var(--ink-3); }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand">cvkit <small>console</small></div>
+    <nav role="tablist">
+      <button role="tab" data-tab="events" aria-selected="true">Events</button>
+      <button role="tab" data-tab="rules">Watch rules</button>
+      <button role="tab" data-tab="storage">Storage</button>
+      <button role="tab" data-tab="health">Health</button>
+    </nav>
+  </div>
+</header>
+<main>
+  <section id="events">
+    <div class="filters">
+      <select id="f-camera" aria-label="Camera"><option value="">All cameras</option></select>
+      <select id="f-status" aria-label="Verdict">
+        <option value="">Every verdict</option><option value="alert">Alerted</option>
+        <option value="real">Real (incl. alerted)</option><option value="rejected">Rejected by the model</option>
+        <option value="unverified">Unverified</option>
+      </select>
+      <select id="f-label" aria-label="Label">
+        <option value="">Any label</option><option>person</option><option>vehicle</option>
+        <option>bicycle</option><option>animal</option>
+      </select>
+      <select id="f-review" aria-label="Review">
+        <option value="">Reviewed or not</option><option value="none">Not reviewed</option>
+        <option value="false_alarm">Marked false alarm</option><option value="correct">Marked correct</option>
+      </select>
+      <input id="f-day" type="date" aria-label="Day">
+      <span class="muted" id="ev-count"></span>
+    </div>
+    <div class="grid" id="ev-grid"></div>
+    <div class="more"><button class="btn" id="ev-more" hidden>Load more</button></div>
+  </section>
+
+  <section id="rules" hidden>
+    <div class="banner" style="margin-bottom:12px">A verified detection raises an alert (Telegram/ntfy/webhook) when a rule
+      matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.</div>
+    <div class="stack" id="rule-list"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" id="rule-add">Add rule</button>
+      <button class="btn primary" id="rule-save">Save rules</button>
+      <span id="rule-msg" class="muted"></span>
+    </div>
+  </section>
+
+  <section id="storage" hidden>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <span class="muted" id="st-checked"></span>
+      <button class="btn" id="st-refresh">Check now</button>
+    </div>
+    <div class="card scroll"><table id="st-table"></table></div>
+    <p class="muted" style="font-size:13px">Streams drop their oldest data at their age or size limit, so they level off rather
+      than fill up: "levels off at" is the growth rate times the age limit. Clip folders and disks don't, so they show days left.
+      Anything over <span id="st-warn"></span>% sends one alert a day.</p>
+  </section>
+
+  <section id="health" hidden>
+    <h2>Edge links</h2>
+    <div class="card scroll"><table id="h-leafs"></table></div>
+    <h2>emd agents</h2>
+    <div class="card scroll"><table id="h-agents"></table></div>
+    <h2>Cameras (Hailo detector)</h2>
+    <div class="card scroll"><table id="h-cams"></table></div>
+    <details style="margin-top:10px"><summary class="muted" id="h-stale-sum"></summary>
+      <div class="card scroll" style="margin-top:8px"><table id="h-stale"></table></div></details>
+  </section>
+</main>
+
+<dialog id="dlg"><div style="position:relative">
+  <button class="btn close" id="dlg-close" aria-label="Close">Close</button>
+  <div class="detail">
+    <div><img id="d-img" alt=""></div>
+    <div class="side">
+      <div class="row" id="d-pills"></div>
+      <div class="when" id="d-when"></div>
+      <div id="d-desc"></div>
+      <dl class="kv" id="d-kv"></dl>
+      <div>
+        <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
+        <div class="row">
+          <button class="btn" data-mark="correct">Correct</button>
+          <button class="btn" data-mark="false_alarm">False alarm</button>
+          <button class="btn" data-mark="">Clear</button>
+        </div>
+        <textarea id="d-note" rows="2" placeholder="Note (optional)" style="width:100%;margin-top:8px"></textarea>
+        <div class="muted" id="d-saved" style="font-size:13px"></div>
+      </div>
+    </div>
+  </div>
+</div></dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let TZ = "Australia/Hobart";
+const fmtTime = iso => iso ? new Date(iso).toLocaleString("en-AU", {timeZone: TZ, day: "numeric", month: "short",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}) : "";
+const gb = b => b == null ? "" : b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB";
+const ago = iso => { if (!iso) return "never"; const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 90 ? Math.round(s) + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(await r.text() || r.statusText);
+  return r.status === 204 ? null : r.json();
+}
+
+// ---- tabs
+const tabs = document.querySelectorAll("nav button");
+function show(tab) {
+  tabs.forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== tab);
+  try { localStorage.setItem("cvkit-tab", tab); } catch (e) {}
+  history.replaceState(null, "", "#" + tab);
+  ({events: loadEvents, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
+}
+tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
+
+// ---- events
+const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified"};
+const MARK = {false_alarm: "False alarm", correct: "Correct"};
+let lastId = null, rows = {};
+function filters() {
+  const p = new URLSearchParams();
+  for (const [k, id] of [["camera", "f-camera"], ["status", "f-status"], ["label", "f-label"], ["review", "f-review"]])
+    if ($("#" + id).value) p.set(k, $("#" + id).value);
+  const day = $("#f-day").value;
+  if (day) { p.set("since", new Date(day + "T00:00:00").toISOString()); p.set("until", new Date(day + "T23:59:59.999").toISOString()); }
+  return p;
+}
+function card(e) {
+  const lab = (e.verdict && e.verdict.label) || e.claim.label;
+  const conf = e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : "";
+  const el = document.createElement("div");
+  el.className = "card ev"; el.tabIndex = 0; el.dataset.id = e.event_id;
+  el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="/api/snapshot/${encodeURIComponent(e.event_id)}" onerror="this.style.visibility='hidden'">
+    <div class="body">
+      <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera)}</span></div>
+      <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
+        <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>
+        ${e.review && e.review.mark ? `<span class="pill mark">${MARK[e.review.mark]}</span>` : ""}</div>
+      <div class="desc">${esc((e.verdict && e.verdict.description) || e.reason || "")}</div>
+    </div>`;
+  el.onclick = () => openEvent(e.event_id);
+  el.onkeydown = ev => { if (ev.key === "Enter") openEvent(e.event_id); };
+  return el;
+}
+async function loadEvents(reset) {
+  if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
+  const p = filters(); p.set("limit", 60); if (lastId) p.set("before", lastId);
+  const d = await api("/api/events?" + p);
+  d.events.forEach(e => { rows[e.event_id] = e; $("#ev-grid").appendChild(card(e)); });
+  lastId = d.events.length ? d.events[d.events.length - 1].event_id : lastId;
+  $("#ev-more").hidden = !d.more;
+  $("#ev-count").textContent = `${d.total.toLocaleString()} events kept`;
+  if (!$("#ev-grid").children.length) $("#ev-grid").innerHTML = `<div class="empty">No events match.</div>`;
+}
+["f-camera", "f-status", "f-label", "f-review", "f-day"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
+$("#ev-more").onclick = () => loadEvents(false);
+
+let current = null;
+function openEvent(id) {
+  const e = rows[id]; current = e;
+  $("#d-img").src = "/api/snapshot/" + encodeURIComponent(id);
+  const v = e.verdict || {};
+  $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
+    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
+  $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera}`;
+  $("#d-desc").textContent = v.description || e.reason || "";
+  const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
+    ["Model verdict", e.real == null ? "not checked" : `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`],
+    ["People", v.people], ["Checked by", e.model], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
+    ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
+    ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
+  $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
+  $("#d-note").value = (e.review && e.review.note) || "";
+  $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
+  $("#dlg").showModal();
+}
+document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
+  const id = current.event_id;
+  try {
+    const doc = await api(`/api/events/${encodeURIComponent(id)}/review`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({mark: b.dataset.mark, note: $("#d-note").value})});
+    current.review = doc && doc.mark !== undefined ? doc : null;
+    $("#d-saved").textContent = b.dataset.mark ? `Saved: ${MARK[b.dataset.mark]}` : "Cleared";
+    const old = document.querySelector(`.ev[data-id="${CSS.escape(id)}"]`);
+    if (old) old.replaceWith(card(current));
+  } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
+});
+$("#dlg-close").onclick = () => $("#dlg").close();
+$("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+
+// ---- rules
+const FAMILIES = ["person", "vehicle", "bicycle", "animal"];
+let rules = [], revision = 0, cameras = [];
+function ruleCard(r, i) {
+  const [from, to] = (r.hours || "").split("-");
+  const el = document.createElement("div");
+  el.className = "card rule" + (r.enabled === false ? " off" : "");
+  el.innerHTML = `<div class="row" style="justify-content:space-between">
+      <input data-k="name" value="${esc(r.name)}" aria-label="Rule name" style="font-weight:600;flex:1;min-width:180px">
+      <label class="row" style="gap:6px"><input type="checkbox" data-k="enabled" ${r.enabled === false ? "" : "checked"}> On</label>
+      <button class="btn" data-del>Delete</button></div>
+    <div class="checks"><span class="muted" style="font-size:13px">Watch for</span>
+      ${FAMILIES.map(f => `<label><input type="checkbox" data-label="${f}" ${r.labels.includes(f) ? "checked" : ""}> ${f}</label>`).join("")}</div>
+    <div class="fields">
+      <label>Cameras (comma separated, * wildcards)<input data-k="cameras" list="cam-list" value="${esc(r.cameras.join(", "))}"></label>
+      <label>From (blank = all day)<input type="time" data-k="from" value="${esc(from || "")}"></label>
+      <label>Until<input type="time" data-k="to" value="${esc(to || "")}"></label>
+      <label>Minimum model confidence<input type="number" min="0" max="1" step="0.05" data-k="min_confidence" value="${r.min_confidence}"></label>
+      <label>Cooldown (minutes)<input type="number" min="0" step="1" data-k="cooldown" value="${Math.round(r.cooldown_s / 60)}"></label>
+    </div>
+    <div class="checks"><label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
+      Also alert when the model couldn't check (budget used, API down)</label></div>`;
+  el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
+  return el;
+}
+function collect() {
+  rules = [...document.querySelectorAll("#rule-list .rule")].map(el => {
+    const g = k => el.querySelector(`[data-k="${k}"]`);
+    const from = g("from").value, to = g("to").value;
+    return {name: g("name").value.trim(), enabled: g("enabled").checked,
+      labels: FAMILIES.filter(f => el.querySelector(`[data-label="${f}"]`).checked),
+      cameras: g("cameras").value.split(",").map(s => s.trim()).filter(Boolean),
+      hours: from && to ? `${from}-${to}` : "", min_confidence: parseFloat(g("min_confidence").value || "0"),
+      cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked};
+  });
+}
+function drawRules() {
+  const list = $("#rule-list"); list.innerHTML = "";
+  if (!document.getElementById("cam-list")) {
+    const dl = document.createElement("datalist"); dl.id = "cam-list"; document.body.appendChild(dl);
+  }
+  $("#cam-list").innerHTML = ["*", ...cameras].map(c => `<option value="${esc(c)}">`).join("");
+  rules.forEach((r, i) => list.appendChild(ruleCard(r, i)));
+  if (!rules.length) list.innerHTML = `<div class="card empty">No rules: nothing will alert.</div>`;
+}
+async function loadRules() {
+  const [d, f] = await Promise.all([api("/api/rules"), api("/api/facets")]);
+  rules = d.rules; revision = d.revision; cameras = f.cameras; drawRules();
+  $("#rule-msg").textContent = "";
+}
+$("#rule-add").onclick = () => { collect(); rules.push({name: "new rule " + (rules.length + 1), labels: ["person"], cameras: ["*"],
+  hours: "", min_confidence: 0.6, cooldown_s: 300, unverified: true, enabled: true}); drawRules(); };
+$("#rule-save").onclick = async () => {
+  collect();
+  try {
+    const d = await api("/api/rules", {method: "PUT", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({rules, revision})});
+    rules = d.rules; revision = d.revision; drawRules();
+    $("#rule-msg").textContent = "Saved. cvkit-verify applies it within a minute.";
+  } catch (err) { $("#rule-msg").textContent = "Not saved: " + err.message; }
+};
+
+// ---- storage
+async function loadStorage(_, refresh) {
+  const d = await api("/api/storage" + (refresh ? "?refresh=1" : ""));
+  $("#st-warn").textContent = d.warn_pct;
+  $("#st-checked").textContent = d.checked ? "Checked " + ago(d.checked) : "";
+  const head = `<tr><th>Where</th><th>What</th><th>Use</th><th class="num">Used</th><th class="num">Limit</th>
+    <th class="num">Growth</th><th>Outlook</th><th class="num">Items</th></tr>`;
+  $("#st-table").innerHTML = head + d.items.map(it => {
+    if (it.error) return `<tr><td>${esc(it.where)}</td><td>${esc(it.name)}</td><td colspan="6"><span class="pill unverified">unreachable</span> <span class="muted">${esc(it.error)}</span></td></tr>`;
+    const pct = it.pct, cls = pct >= 95 ? "bad" : pct >= d.warn_pct ? "warn" : "";
+    const flag = pct >= d.warn_pct ? ` <span class="pill ${pct >= 95 ? "alert" : "unverified"}">${pct >= 95 ? "full" : "over " + d.warn_pct + "%"}</span>` : "";
+    const outlook = it.steady ? `levels off at ${gb(it.steady)}${it.max_age_days ? ` (${it.max_age_days} d kept)` : ""}` :
+      it.days_left != null ? `${it.days_left} days left` : "";
+    return `<tr><td>${esc(it.where)}</td><td>${esc(it.name)}${it.cameras ? `<div class="muted" style="font-size:12.5px">${esc(it.cameras)}</div>` : ""}</td>
+      <td style="min-width:120px">${pct != null ? `<div class="meter ${cls}" title="${pct}%"><span style="width:${Math.min(100, pct)}%"></span></div><span class="muted" style="font-size:12.5px">${pct}%</span>${flag}` : `<span class="muted">no limit</span>`}</td>
+      <td class="num">${gb(it.bytes)}</td><td class="num">${it.limit ? gb(it.limit) : ""}</td>
+      <td class="num">${it.per_day ? gb(it.per_day) + "/day" : ""}</td><td>${esc(outlook)}</td>
+      <td class="num">${it.messages != null ? it.messages.toLocaleString() : ""}</td></tr>`;
+  }).join("");
+}
+$("#st-refresh").onclick = () => loadStorage(true, true);
+
+// ---- health
+async function loadHealth() {
+  const d = await api("/api/health");
+  $("#h-leafs").innerHTML = `<tr><th>Edge box</th><th>Address</th><th class="num">Round trip</th><th class="num">Messages in</th><th class="num">Data in</th></tr>` +
+    (d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
+      `<tr><td><span class="pill real">linked</span> ${esc(l.name)}</td><td>${esc(l.ip)}</td><td class="num">${esc(String(l.rtt || "").replace(/(\.\d)\d+/, "$1"))}</td>
+       <td class="num">${(l.in_msgs || 0).toLocaleString()}</td><td class="num">${gb(l.in_bytes)}</td></tr>`).join("")
+      : `<tr><td colspan="5"><span class="pill alert">no edge boxes linked</span></td></tr>`);
+  const camHead = `<tr><th>Site</th><th>Camera</th><th>Last event</th><th class="num">Events kept</th></tr>`;
+  const camRow = c => `<tr><td>${esc(c.site)}</td><td>${esc(c.camera)}</td><td title="${esc(fmtTime(c.last))}">${esc(ago(c.last))}</td>
+      <td class="num">${c.events.toLocaleString()}</td></tr>`;
+  const week = Date.now() - 2 * 86400e3;
+  const recent = d.cameras.filter(c => c.last && new Date(c.last) >= week), stale = d.cameras.filter(c => !(c.last && new Date(c.last) >= week));
+  $("#h-cams").innerHTML = camHead + (recent.map(camRow).join("") || `<tr><td colspan="4" class="muted">No camera has produced an event in 2 days.</td></tr>`);
+  $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
+  $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
+  $("#h-stale-sum").parentElement.hidden = !stale.length;
+  $("#h-agents").innerHTML = `<tr><th>Edge box</th><th>Cameras</th><th class="num">Motion events</th></tr>` +
+    (d.agents.map(a => a.error ? `<tr><td>${esc(a.edge)}</td><td colspan="2"><span class="pill unverified">unreachable</span> <span class="muted">${esc(a.error)}</span></td></tr>` :
+      `<tr><td>${esc(a.edge)}</td><td><span class="pill ${a.connected === a.total ? "real" : a.connected ? "unverified" : "alert"}">${a.connected}/${a.total} connected</span></td>
+       <td class="num">${a.motion_events.toLocaleString()}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None configured.</td></tr>`);
+}
+
+api("/api/facets").then(f => {
+  TZ = f.tz || TZ;
+  $("#f-camera").innerHTML += f.cameras.map(c => `<option>${esc(c)}</option>`).join("");
+}).finally(() => {
+  let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
+  const h = location.hash.slice(1); if (["events", "rules", "storage", "health"].includes(h)) t = h;
+  show(t);
+});
+</script>
+</body>
+</html>

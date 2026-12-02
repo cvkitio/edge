@@ -220,3 +220,45 @@ def test_two_stage_screens_then_repeats_cheap_finalists(monkeypatch):
     assert rec["pick"]["value"] == "cheap-good"
     assert {r["source"] for r in rec["results"]} == {"s", "t"}
     assert rec["summary"][0]["people"] is None and "by_source" in rec["summary"][0]
+
+
+def test_rules_roundtrip_and_validation():
+    rules = alerts.parse_rules(json.dumps([{"name": "a", "labels": ["Person"], "hours": "18:00-06:30"},
+                                           {"name": "b", "labels": ["vehicle"], "enabled": False}]))
+    assert rules[0].labels == ["person"] and rules[0].cameras == ["*"] and not rules[1].enabled
+    assert alerts.parse_rules(alerts.dump_rules(rules))[1].name == "b"
+    for bad in ([{"name": "", "labels": ["person"]}], [{"name": "x", "labels": ["ladder"]}],
+                [{"name": "x", "hours": "6pm"}], [{"name": "x"}, {"name": "x"}], {"name": "x"}):
+        try:
+            alerts.parse_rules(json.dumps(bad))
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
+def test_disabled_rule_never_matches():
+    r = alerts.Rule(labels=["person"], enabled=False)
+    assert not r.matches("cam", "person", 0.9, True, dt.datetime(2026, 1, 1, 12, 0))
+
+
+def test_console_index_query():
+    from cvkit_verify import console
+    ix = console.Index(cap=3)
+    for i, (real, cam) in enumerate([(True, "a"), (False, "b"), (None, "a"), (True, "b")]):
+        ix.add("events.verified.s." + cam, {"event_id": f"e{i}", "camera": cam, "real": real,
+                                            "ts": f"2026-12-0{i + 1}T00:00:00+00:00", "claim": {"label": "person"}})
+    ix.add("alerts.s.b", {"event_id": "e3", "rule": "r"})
+    assert ix.order == ["e1", "e2", "e3"] and "e0" not in ix.events        # capped
+    rows, _ = ix.query()
+    assert [r["state"] for r in rows] == ["alert", "unverified", "rejected"]
+    assert [r["event_id"] for r in ix.query(status="real")[0]] == ["e3"]   # alerted counts as real
+    assert [r["event_id"] for r in ix.query(camera="a")[0]] == ["e2"]
+    rows, more = ix.query(limit=1)
+    assert more and [r["event_id"] for r in ix.query(before=rows[0]["event_id"])[0]] == ["e2", "e1"]
+    assert [r["event_id"] for r in ix.query(review="false_alarm", reviews={"e1": {"mark": "false_alarm"}})[0]] == ["e1"]
+
+
+def test_prom_values():
+    from cvkit_verify import console
+    text = "# HELP x\nemd_disk_usage_bytes{camera=\"a\"} 10\nemd_disk_usage_bytes{camera=\"b\"} 2.5e3\nemd_other 4\n"
+    assert console.prom_values(text, "emd_disk_usage_bytes") == [10.0, 2500.0]
