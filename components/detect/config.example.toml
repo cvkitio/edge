@@ -22,7 +22,7 @@ hef = "/usr/share/hailo-models/yolov8s_h8l.hef"
 
 [gate]
 # Tier 0: watch every camera's compressed stream (no decode) and only run
-# Tier 1 (decode + Hailo) while something moves. Defaults tuned on AU01 Axis
+# Tier 1 (decode + Hailo) while something moves. Defaults tuned on Axis
 # sub-streams with tools/gate_replay.py: 98% of moving objects, Hailo busy 17%
 # of camera-time in a hall with a worker active.
 mode = "on"                    # on | shadow (Tier 1 sees everything; for tuning) | off

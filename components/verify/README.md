@@ -14,7 +14,7 @@ Tier 2  only Tier 1 start events    vision model via OpenRouter (nas01)   <- thi
 1. A durable pull consumer (`verify`) on the hub's `DETECT` stream receives `events.detect.*` start events.
 2. Events are collected for `batch_window_s` (4 s). Within a window, events from cameras in the same
    `groups` entry with the same label family become one check, using the highest-scoring snapshot.
-   The three AU01 hall cameras see one worker as one check and one alert. A real verdict covers the
+   The three hall cameras at the first site see one worker as one check and one alert. A real verdict covers the
    rest of the group. A rejection covers only the event that was checked: the next one is checked too
    (up to `max_checks_per_group`), so a false box with a high score can't hide a real person.
 3. The model gets the snapshot (with the detector's box drawn on it) and a zoomed crop of the box, and
@@ -122,3 +122,37 @@ kubectl -n cvkit logs deploy/cvkit-verify -f
 - OpenRouter's `:batch` model variants cost half as much, but they only work through its batch API,
   not chat completions. They would suit a nightly pass that re-describes the day's events. The live
   path stays synchronous because alerts need answers in seconds.
+
+## cvkit-console
+
+A web app for people, next to the verifier (same image, Deployment `cvkit-console`, `cvkit_verify/console.py`):
+
+- **Events**: every Tier 1 start event with its snapshot, the model's verdict and description, and the alert it
+  raised, filterable by camera, verdict, label, review mark and day. Mark an event *false alarm* or *correct*
+  with a note (NATS KV `cvkit_console`); marked events are the raw material for new benchmark cases.
+- **Cameras**: a grid of every camera the edge boxes report in their heartbeats (`edge.status.>`), with a still
+  refreshed every 5 s while the tab is open, streaming state, motion gate, fps and the latest event. Stills come
+  from the edge on request (`edge.thumb.<site>.<camera>`, see components/detect): it decodes the camera's latest
+  keyframe, so nothing is decoded while nobody is looking. Click a tile for a larger still every 2 s.
+- **Analytics**: detections over time for a site (or all sites, or one camera), hourly or daily, split by what the
+  cloud model decided; motion gate openings (Tier 0) as a separate chart; small multiples per camera on one scale;
+  and a per-camera funnel: motion -> Hailo detections -> kept / rejected / not checked -> alerts -> review marks.
+  Tier 0/1 counts come from the hub's DETECT stream (30 days), Tier 2 from VERIFIED.
+- **Zoom**: in an event, *Zoom into the box* crops the detection box and enlarges it 4x with Real-ESRGAN's compact
+  model (realesr-general-x4v3, BSD-3-Clause; exported to ONNX at image build, `tools/export_sr.py`, run with
+  onnxruntime on the CPU). It is for looking: super-resolution invents plausible detail. The snapshot it starts
+  from is the 640 px Tier 1 frame, so very small boxes stay soft.
+- **Sites**: every event carries `site`; the header's site picker filters every tab. Each `[[console.edge]]` names
+  its `site`.
+- **Watch rules**: add, edit, switch off or delete alert rules. They live in NATS KV `cvkit_verify.rules`,
+  seeded once from the `[[alert]]` tables in the config; cvkit-verify reloads them within a minute. Saves are
+  validated and refused if someone else saved in the meantime.
+- **Storage**: every JetStream stream on the hub and on each edge box (through its JetStream domain), emd clip
+  storage from each emd-agent's metrics, and nas01's data disk; growth per day, where streams level off, days
+  left for clips and disks. Anything over `warn_pct` (80%) alerts the sinks once a day.
+- **Health**: leaf links, emd agents' camera connections, and when each camera last produced an event.
+
+Configured by the `[console]` table in the config (edges, disks, threshold). It is reachable only on the
+tailnet: the Service is ClusterIP and nas01 proxies it with
+`sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
+(https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).

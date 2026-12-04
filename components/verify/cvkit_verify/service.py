@@ -36,11 +36,14 @@ from dataclasses import dataclass, field
 import nats
 import requests
 from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageType, StreamConfig
+from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
 from . import vision
-from .alerts import Alerter, Rule
+from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
+# Connection-level failures where the request most likely never reached the model.
+STALE_CONN = ("ConnectionError", "SSLError", "ChunkedEncodingError")
 
 
 @dataclass
@@ -107,19 +110,42 @@ class Verifier:
             self.kv = await js.key_value(self.cfg.kv_bucket)
         except Exception:  # noqa: BLE001
             self.kv = await js.create_key_value(bucket=self.cfg.kv_bucket, history=10,
-                                                description="cvkit-verify settings (model)")
+                                                description="cvkit-verify settings (model, rules)")
+        try:
+            await self.kv.create("rules", dump_rules(self.cfg.rules))   # seed once; afterwards KV wins
+            log.info("seeded KV rules from the config (%d rule(s))", len(self.cfg.rules))
+        except Exception:  # noqa: BLE001  already there
+            pass
         await self.refresh_model()
 
     async def refresh_model(self) -> None:
         try:
             e = await self.kv.get("model")
             m = e.value.decode().strip()
-        except Exception:  # noqa: BLE001  no key yet
+        except (KeyNotFoundError, KeyDeletedError):   # never set (or deleted): the config's model
             m = ""
+        except Exception as ex:  # noqa: BLE001  NATS restarting: keep the model in use, don't drop to the default
+            log.warning("model refresh: %s; keeping %s", type(ex).__name__, self.model)
+            return
         m = m or self.cfg.model
         if m != self.model:
             log.info("model %s -> %s", self.model, m)
         self.model = m
+        try:
+            e = await self.kv.get("rules")
+        except Exception:  # noqa: BLE001  no key: keep the config rules
+            return
+        if e.revision == getattr(self, "rules_rev", None):
+            return
+        try:
+            rules = parse_rules(e.value)
+        except (ValueError, TypeError) as ex:
+            log.error("KV rules revision %s is invalid (%s); keeping the current rules", e.revision, ex)
+        else:
+            self.alerter.rules = rules
+            log.info("rules revision %s: %s", e.revision, ", ".join(
+                r.name + ("" if r.enabled else " (off)") for r in rules) or "none")
+        self.rules_rev = e.revision
 
     async def snapshot(self, js, doc: dict) -> bytes | None:
         s = doc.get("snapshot") or {}
@@ -136,11 +162,19 @@ class Verifier:
         claim = vision.Claim(doc["label"], float(doc.get("max_confidence") or doc.get("confidence") or 0),
                              doc["bbox"], doc["camera"])
         v = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
+        if not v.ok and v.error.startswith(STALE_CONN):
+            # Usually a pooled keep-alive connection OpenRouter closed while idle: the request never reached the
+            # model, so try the same model once more on a fresh connection before giving up on it.
+            log.info("%s: %s; retrying", self.model, v.error.split(":")[0])
+            v1 = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
+            v1.cost += v.cost
+            v = v1
         if not v.ok and self.cfg.fallback and self.cfg.fallback != self.model:
             log.warning("%s failed (%s); trying %s", self.model, v.error, self.cfg.fallback)
             v2 = vision.verify(self.key, self.cfg.fallback, jpeg, claim, timeout=45, max_tokens=2000,
                                session=self.session)
             v2.cost += v.cost
+            v2.fallback_from = self.model
             v = v2
         return v
 
@@ -208,7 +242,8 @@ class Verifier:
                    "claim": {"label": d["label"], "confidence": d.get("max_confidence"), "bbox": d["bbox"],
                              "model": d.get("model")},
                    "status": status, "reason": reason, "real": real, "verdict": verdict,
-                   "model": v.model if v else None, "cost": round(v.cost, 6) if v else 0,
+                   "model": v.model if v else None, "fallback_from": v.fallback_from if v else None,
+                   "cost": round(v.cost, 6) if v else 0,
                    "latency_s": round(v.seconds, 2) if v else None, "group": group,
                    "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot")}
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),

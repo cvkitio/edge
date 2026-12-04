@@ -4,10 +4,11 @@ version = "0.1.0"
 description = "Tier 2: verify edge detections with a vision model, dedupe across cameras, alert"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["nats-py>=2.9,<3", "requests>=2.31", "pillow>=10"]
+dependencies = ["nats-py>=2.9,<3", "requests>=2.31", "pillow>=10", "aiohttp>=3.9,<4", "numpy>=1.26", "onnxruntime>=1.18"]
 
 [project.scripts]
 cvkit-verify = "cvkit_verify.service:main"
+cvkit-console = "cvkit_verify.console:main"
 cvkit-vision-bench = "evals.monthly:main"
 
 [build-system]
@@ -18,6 +19,7 @@ build-backend = "setuptools.build_meta"
 packages = ["cvkit_verify", "evals"]
 
 [tool.setuptools.package-data]
+cvkit_verify = ["console.html"]
 evals = ["models.json"]
 
 [tool.pytest.ini_options]

@@ -173,7 +173,7 @@ def page(rec: dict, history: list[dict], public: bool = False) -> str:
         top, sub = "", f"cvkit verify · {esc(rec['stamp'])}"
         runs = ('<h2>Runs</h2>\n<div class="card"><table><thead><tr><th>run</th><th>value pick</th><th>best</th>'
                 f'<th>models</th><th>cost</th></tr></thead>\n<tbody>{hist}</tbody></table></div>')
-        source = ("Each case is a Tier 1 start event from the AU01 cameras: the edge snapshot with the detector's box drawn on it,\n"
+        source = ("Each case is a Tier 1 start event from the site cameras: the edge snapshot with the detector's box drawn on it,\n"
                   "plus the claim (label, score, box).")
         switch = "The verify service switches to it automatically (NATS KV <code>cvkit_verify.model</code>)."
         cases = ("Real cases are the worker walking, cycling and pushing a pallet jack, and trucks passing on the road, from a 30-minute\n"

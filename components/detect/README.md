@@ -101,6 +101,11 @@ useful on their own, for example to cut clips without running any model.
 per-camera Tier 0 fps, Tier 1 fps, gate state and duty, frame and event
 counts, restarts and the last error.
 
+`edge.thumb.<site>.<camera>` (request/reply, not stored) answers with a JPEG of that camera's latest keyframe
+(payload: width in px, default 640), decoded in software only when asked: ~50 ms for a 720p keyframe on the Pi 5.
+The reply has `Cvkit-Ts` (when the keyframe arrived) or, with an empty body, `Cvkit-Error`. cvkit-console's
+Cameras tab uses it.
+
 ## Install on an edge box
 
 Prerequisites (already done on cvkit-edge-01): Raspberry Pi OS trixie,
@@ -136,7 +141,7 @@ NATS_URL=nats://127.0.0.1:4222 bash deploy/hub-streams.sh edge01 [edge02 …]
 
 ## Throughput
 
-Measured on cvkit-edge-01 against AU01 Axis sub-streams (26 Nov 2026):
+Measured on cvkit-edge-01 against Axis camera sub-streams at a customer site (26 Nov 2026):
 
 - Hailo-8L, YOLOv8s 640×640: about 59 fps on the chip. Running YOLO on every
   frame, that is about 5 cameras at 10 fps.

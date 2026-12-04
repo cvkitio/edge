@@ -66,6 +66,7 @@ class Verdict:
     tokens_out: int = 0
     error: str = ""
     raw: str = field(default="", repr=False)
+    fallback_from: str | None = field(default=None, repr=False)   # set when the fallback model answered
 
     def to_dict(self) -> dict:
         d = asdict(self)

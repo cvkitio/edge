@@ -58,10 +58,10 @@ def test_rule_hours_wrap_midnight():
 
 def test_cooldown_per_group():
     a = alerts.Alerter([alerts.Rule(labels=["person"], cooldown_s=300)])
-    assert a.due("axis-81-2", "au01.hall", "person", 0.9, True)
-    assert not a.due("axis-81-3", "au01.hall", "person", 0.9, True)  # same group: cooled down
-    assert a.due("axis-82-1", "au01.axis-82-1", "person", 0.9, True)
-    assert not a.due("axis-82-2", "au01.axis-82-2", "vehicle", 0.9, True)  # no rule for vehicles
+    assert a.due("axis-81-2", "site1.hall", "person", 0.9, True)
+    assert not a.due("axis-81-3", "site1.hall", "person", 0.9, True)  # same group: cooled down
+    assert a.due("axis-82-1", "site1.axis-82-1", "person", 0.9, True)
+    assert not a.due("axis-82-2", "site1.axis-82-2", "vehicle", 0.9, True)  # no rule for vehicles
 
 
 class FakeMsg:
@@ -81,9 +81,9 @@ class FakeJS:
 
 
 def start(cam, label, conf, eid):
-    return {"kind": "start", "site": "au01", "camera": cam, "label": label, "max_confidence": conf,
+    return {"kind": "start", "site": "site1", "camera": cam, "label": label, "max_confidence": conf,
             "bbox": [0.1, 0.1, 0.2, 0.3], "event_id": eid, "ts": "2026-11-26T00:11:27.182+00:00",
-            "snapshot": {"subject": f"snapshots.au01.{cam}.{eid}"}}
+            "snapshot": {"subject": f"snapshots.site1.{cam}.{eid}"}}
 
 
 def test_dedupe_one_call_per_group_and_alert(monkeypatch):
@@ -182,12 +182,12 @@ def test_public_report_hides_site(tmp_path):
     rec = {"stamp": "2026-12-01-0630", "n_cases": 1, "n_real": 1, "spent": 2.4, "repeats": 1, "summary": rows,
            "results": [res], "pick": {"best": "a/m", "value": "a/m", "fast": "a/m", "rule": run.pick(rows)["rule"]}}
     priv = publish.page(rec, [{"stamp": "x", "value": "a/m", "best": "a/m", "n_models": 1, "spent": 1}])
-    assert "AU01" in priv and "Runs" in priv
+    assert "site cameras" in priv and "Runs" in priv
     d = report.write(rec, [case], tmp_path)
     assert d.name == "2026-12-01" and (d / "cases" / "real-01-crop.jpg").exists()
     for page in ("index.html", "method.html"):
         text = (d / page).read_text()
-        for word in ("AU01", "au01", "axis-81", "NATS", "tank row", "tree/main"):
+        for word in ("axis-81", "NATS", "tank row", "tree/main"):
             assert word not in text, (page, word)
     method = (d / "method.html").read_text()
     assert "a worker walks past" in method and "camera A" in method and 'src="cases/real-01.jpg"' in method
@@ -220,3 +220,94 @@ def test_two_stage_screens_then_repeats_cheap_finalists(monkeypatch):
     assert rec["pick"]["value"] == "cheap-good"
     assert {r["source"] for r in rec["results"]} == {"s", "t"}
     assert rec["summary"][0]["people"] is None and "by_source" in rec["summary"][0]
+
+
+def test_rules_roundtrip_and_validation():
+    rules = alerts.parse_rules(json.dumps([{"name": "a", "labels": ["Person"], "hours": "18:00-06:30"},
+                                           {"name": "b", "labels": ["vehicle"], "enabled": False}]))
+    assert rules[0].labels == ["person"] and rules[0].cameras == ["*"] and not rules[1].enabled
+    assert alerts.parse_rules(alerts.dump_rules(rules))[1].name == "b"
+    for bad in ([{"name": "", "labels": ["person"]}], [{"name": "x", "labels": ["ladder"]}],
+                [{"name": "x", "hours": "6pm"}], [{"name": "x"}, {"name": "x"}], {"name": "x"}):
+        try:
+            alerts.parse_rules(json.dumps(bad))
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
+def test_disabled_rule_never_matches():
+    r = alerts.Rule(labels=["person"], enabled=False)
+    assert not r.matches("cam", "person", 0.9, True, dt.datetime(2026, 1, 1, 12, 0))
+
+
+def test_console_index_query():
+    from cvkit_verify import console
+    ix = console.Index(cap=3)
+    for i, (real, cam) in enumerate([(True, "a"), (False, "b"), (None, "a"), (True, "b")]):
+        ix.add("events.verified.s." + cam, {"event_id": f"e{i}", "camera": cam, "real": real,
+                                            "ts": f"2026-12-0{i + 1}T00:00:00+00:00", "claim": {"label": "person"}})
+    ix.add("alerts.s.b", {"event_id": "e3", "rule": "r"})
+    assert ix.order == ["e1", "e2", "e3"] and "e0" not in ix.events        # capped
+    rows, _ = ix.query()
+    assert [r["state"] for r in rows] == ["alert", "unverified", "rejected"]
+    assert [r["event_id"] for r in ix.query(status="real")[0]] == ["e3"]   # alerted counts as real
+    assert [r["event_id"] for r in ix.query(camera="a")[0]] == ["e2"]
+    rows, more = ix.query(limit=1)
+    assert more and [r["event_id"] for r in ix.query(before=rows[0]["event_id"])[0]] == ["e2", "e1"]
+    assert [r["event_id"] for r in ix.query(review="false_alarm", reviews={"e1": {"mark": "false_alarm"}})[0]] == ["e1"]
+
+
+def test_prom_values():
+    from cvkit_verify import console
+    text = "# HELP x\nemd_disk_usage_bytes{camera=\"a\"} 10\nemd_disk_usage_bytes{camera=\"b\"} 2.5e3\nemd_other 4\n"
+    assert console.prom_values(text, "emd_disk_usage_bytes") == [10.0, 2500.0]
+
+
+def test_console_counts_and_analytics():
+    import datetime as dt
+    import time
+
+    from cvkit_verify.console import Console, ConsoleConfig
+    c = Console(ConsoleConfig())
+    now = time.time()
+    c.counts.add("events.motion.s1.camA", {"kind": "open", "ts": now - 100})
+    c.counts.add("events.motion.s1.camA", {"kind": "close", "ts": now - 90})       # closes aren't counted
+    c.counts.add("events.detect.s1.camA", {"kind": "start", "ts": dt.datetime.fromtimestamp(now - 80, dt.timezone.utc).isoformat(),
+                                           "label": "person"})
+    c.counts.add("events.detect.s1.camA", {"kind": "end", "ts": now - 70, "label": "person"})
+    iso = dt.datetime.fromtimestamp(now - 50, dt.timezone.utc).isoformat()
+    c.index.add("events.verified.s1.camA", {"event_id": "e1", "site": "s1", "camera": "camA", "ts": iso, "real": True})
+    c.index.add("events.verified.s2.camB", {"event_id": "e2", "site": "s2", "camera": "camB", "ts": iso, "real": False})
+    c.index.add("alerts.s1.camA", {"event_id": "e1"})
+    c.reviews["e1"] = {"mark": "false_alarm"}
+    a = c.analytics(days=1)
+    assert a["funnel"]["camA"] == {"motion": 1, "hailo": 1, "real": 1, "rejected": 0, "unverified": 0, "alerts": 1,
+                                   "correct": 0, "false_alarm": 1}
+    assert a["funnel"]["camB"]["rejected"] == 1 and a["sites"] == ["s1", "s2"] and a["labels"] == {"person": 1}
+    assert sum(a["total"]["hailo"]) == 1 and len(a["buckets"]) >= 24
+    only = c.analytics(site="s2", days=1)
+    assert list(only["funnel"]) == ["camB"]
+    assert sum(c.analytics(days=3, bucket="day")["total"]["motion"]) == 1
+    rows, _ = c.index.query(site="s1")
+    assert [r["event_id"] for r in rows] == ["e1"]
+
+
+def test_superres_crop_and_fallback(tmp_path, monkeypatch):
+    import io
+
+    import pytest
+
+    from PIL import Image
+
+    from cvkit_verify import superres
+    monkeypatch.setattr(superres, "MODEL", str(tmp_path / "missing.onnx"))
+    monkeypatch.setattr(superres, "_sess", None)
+    buf = io.BytesIO()
+    Image.new("RGB", (960, 540), (40, 90, 140)).save(buf, "JPEG")
+    out, how = superres.zoom(buf.getvalue(), [0.4, 0.4, 0.5, 0.6])
+    im = Image.open(io.BytesIO(out))
+    assert how.startswith("Lanczos")
+    assert im.width % 4 == 0 and 600 < im.width < 700      # the box (96 px) plus 35% each side, times 4
+    with pytest.raises(ValueError):
+        superres.zoom(buf.getvalue(), [0.5, 0.5, 0.501, 0.501])

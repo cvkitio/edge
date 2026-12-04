@@ -284,6 +284,7 @@ class CameraPipeline:
         self.ingest: Gst.Pipeline | None = None
         self.slot: Tier1Slot | None = None
         self._gop: list[tuple[bytes, bool]] = []  # encoded frames since the last keyframe
+        self._key: tuple[bytes, float] | None = None  # the last keyframe and when it arrived (for stills)
         self._need_key = True   # next frame into the slot must start at a keyframe
         self._stopping = False
         self.waits = 0          # frames the gate was open but no slot was free
@@ -334,6 +335,10 @@ class CameraPipeline:
         self.stats.state = "stopped"
         if self._trace:
             self._trace.close()
+
+    def keyframe(self) -> tuple[bytes, float] | None:
+        """The latest keyframe access unit and its arrival time, or None (camera not streaming yet)."""
+        return self._key
 
     def stop(self) -> None:
         self._stopping = True
@@ -403,6 +408,7 @@ class CameraPipeline:
             buf.unmap(info)
         if key:
             self._gop = [(au, True)]
+            self._key = (au, now)
         elif self._gop:
             self._gop.append((au, False))
             if len(self._gop) > 300:  # camera with a very long GOP: don't grow without bound

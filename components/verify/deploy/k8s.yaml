@@ -22,9 +22,29 @@ data:
     max_usd_day = 2.0
     tz = "Australia/Hobart"
 
+    [console]
+    # cvkit-console (deploy/README.md): event review, watch rules, storage, health. Tailnet only.
+    listen = "0.0.0.0:8080"
+    nats_monitor = "http://nats.cvkit:8222"
+    warn_pct = 80
+    disks = {"nas01 /srv/data" = "/host/srv-data"}
+
+    [[console.edge]]
+    name = "cvkit-edge-01 (Pi 5 + Hailo)"
+    domain = "edge01"
+    streams = ["EDGE_DETECT"]
+
+    [[console.edge]]
+    name = "cvkit-edge-02 (Jetson Nano)"
+    site = "lab"                           # the office LAN camera (emd); not a customer site
+    domain = "edge02"
+    streams = ["EVENTS"]
+    metrics = "http://10.3.0.42:9464/metrics"
+    clip_limit_bytes = 4000000000          # emd [disk] max_bytes_per_camera x 1 camera
+
     [groups]
-    # AU01: these three look at the same hall, so one person is one check and one alert.
-    au01-hall = ["axis-81-2", "axis-81-3", "axis-81-12"]
+    # These three look at the same hall, so one person is one check and one alert.
+    hall = ["axis-81-2", "axis-81-3", "axis-81-12"]
 
     [[alert]]
     name = "person after hours"
@@ -68,6 +88,56 @@ spec:
       volumes:
         - name: config
           configMap: {name: cvkit-verify}
+---
+# The alert rules above seed NATS KV cvkit_verify.rules the first time cvkit-verify starts; after that
+# edit them in cvkit-console (or the KV), not here.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-console
+  namespace: cvkit
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cvkit-console}}
+  template:
+    metadata:
+      labels: {app: cvkit-console}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000}
+      containers:
+        - name: console
+          image: cvkit-verify:IMAGE_TAG
+          imagePullPolicy: Never
+          command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
+          env:   # alert sinks only (storage warnings); no OpenRouter key
+            - {name: TELEGRAM_BOT_TOKEN, valueFrom: {secretKeyRef: {name: cvkit-verify, key: TELEGRAM_BOT_TOKEN, optional: true}}}
+            - {name: TELEGRAM_CHAT_ID, valueFrom: {secretKeyRef: {name: cvkit-verify, key: TELEGRAM_CHAT_ID, optional: true}}}
+            - {name: NTFY_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: NTFY_URL, optional: true}}}
+            - {name: ALERT_WEBHOOK_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: ALERT_WEBHOOK_URL, optional: true}}}
+          ports: [{containerPort: 8080, name: http}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
+          volumeMounts:
+            - {name: config, mountPath: /etc/cvkit-verify}
+            - {name: srv-data, mountPath: /host/srv-data, readOnly: true}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 384Mi}
+      volumes:
+        - name: config
+          configMap: {name: cvkit-verify}
+        - name: srv-data
+          hostPath: {path: /srv/data, type: Directory}
+---
+# ClusterIP only: reached through `tailscale serve` on nas01 (deploy/README.md), never the LAN.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cvkit-console
+  namespace: cvkit
+spec:
+  selector: {app: cvkit-console}
+  ports: [{port: 80, targetPort: http, name: http}]
 ---
 apiVersion: batch/v1
 kind: CronJob
