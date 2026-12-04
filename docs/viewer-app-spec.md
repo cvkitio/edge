@@ -1,5 +1,8 @@
 # cvkit viewer app: spec (v1)
 
+> The app now lives in its own repo, `cvkitio/viewer`, which keeps the maintained copy of this spec.
+> This copy records the console-side design and the decisions as of 2026-12-04.
+
 Status: draft, 2026-12-04. No code yet.
 
 A Flutter app that shows what cvkit has seen, lets people review it, edit watch rules, check that the
@@ -515,22 +518,26 @@ M3: multi-user and public access
 - Public endpoint behind auth via a tunnel; signed thumbnail URLs.
 - Store releases (App Store, Play), Windows signing; WNS if needed.
 
-## 14. Open decisions
+## 14. Decisions
 
-1. Repo: new public repo (e.g. `cvkitio/viewer`, MIT) or a folder in this monorepo? Public implies
-   Firebase config and server URLs injected at build time only.
-2. Push: FCM for Android/iOS/macOS/web (recommended) vs direct APNs + FCM + own Web Push.
-3. Windows: in-app toasts only for v1 (recommended), or invest in WNS / rely on ntfy/Telegram desktop.
-4. Push sink placement: inside alerts.py in cvkit-verify (as specified) vs a separate `alerts.>`
+Decided 2026-12-04:
+
+1. Repo: a new repo, `cvkitio/viewer` (MIT licence). Created private; Firebase config and server URLs
+   are injected at build time, so it can be made public later without changes.
+2. Push: Firebase Cloud Messaging for Android, iOS, macOS and web (§8.3), and for anything else FCM covers.
+   Windows stays on in-app toasts for v1, because FCM has no Windows transport.
+3. Identity provider: Google sign-in to start (Firebase Authentication, which also gives the app a
+   Google ID token the console can verify). Other providers can be added in Firebase later.
+4. Public address: a subdomain of cvkit.net (e.g. `app.cvkit.net` for the web app and API) in M3, only
+   after auth is enforced on every route.
+5. Accounts: a new Google Cloud organisation, under the project owner's Google account, owns the Firebase project
+   (FCM, Auth) and the Play Console account. The Apple developer account is still to be confirmed.
+
+Still open:
+
+1. Push sink placement: inside alerts.py in cvkit-verify (as specified) vs a separate `alerts.>`
    subscriber that does the per-device fan-out.
-5. Identity provider for M3 (e.g. a hosted OIDC provider, Google/Microsoft sign-in, or self-hosted), and
-   which cloud account owns it.
-6. Public ingress for M3: Cloudflare Tunnel, a cloud proxy, or Tailscale Funnel; and the domain name
-   (e.g. a subdomain of cvkit.net).
-7. Who gets access beyond staff (customers per site?), which decides how soon M3 is needed.
-8. Should Telegram/ntfy stay as the admin channel once push works, or be retired?
-9. Notification thumbnail: accept text-only when off the tailnet until M3, or add signed thumbnail URLs
-   earlier (needs some public path).
-10. Apple/Google developer accounts and the Windows code-signing certificate: which entity holds them.
-11. Add the viewer to the `mac build` tool's app list, or keep iOS/macOS builds CI-only.
-12. Whether to build `/api/stream` (SSE) in M2 or keep polling.
+2. Public ingress for M3: Cloudflare Tunnel, a small cloud proxy, or Tailscale Funnel.
+3. Who gets access beyond staff (customers per site?), which decides how soon M3 is needed.
+4. Should Telegram/ntfy stay as the admin channel once push works, or be retired?
+5. Which Apple developer account (personal or a new organisation account) signs the iOS and macOS builds.
