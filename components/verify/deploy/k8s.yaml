@@ -36,6 +36,7 @@ data:
 
     [[console.edge]]
     name = "cvkit-edge-02 (Jetson Nano)"
+    site = "lab"                           # the office LAN camera (emd); not a customer site
     domain = "edge02"
     streams = ["EVENTS"]
     metrics = "http://10.3.0.42:9464/metrics"

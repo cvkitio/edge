@@ -36,11 +36,14 @@ from dataclasses import dataclass, field
 import nats
 import requests
 from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageType, StreamConfig
+from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
 from . import vision
 from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
+# Connection-level failures where the request most likely never reached the model.
+STALE_CONN = ("ConnectionError", "SSLError", "ChunkedEncodingError")
 
 
 @dataclass
@@ -119,8 +122,11 @@ class Verifier:
         try:
             e = await self.kv.get("model")
             m = e.value.decode().strip()
-        except Exception:  # noqa: BLE001  no key yet
+        except (KeyNotFoundError, KeyDeletedError):   # never set (or deleted): the config's model
             m = ""
+        except Exception as ex:  # noqa: BLE001  NATS restarting: keep the model in use, don't drop to the default
+            log.warning("model refresh: %s; keeping %s", type(ex).__name__, self.model)
+            return
         m = m or self.cfg.model
         if m != self.model:
             log.info("model %s -> %s", self.model, m)
@@ -156,11 +162,19 @@ class Verifier:
         claim = vision.Claim(doc["label"], float(doc.get("max_confidence") or doc.get("confidence") or 0),
                              doc["bbox"], doc["camera"])
         v = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
+        if not v.ok and v.error.startswith(STALE_CONN):
+            # Usually a pooled keep-alive connection OpenRouter closed while idle: the request never reached the
+            # model, so try the same model once more on a fresh connection before giving up on it.
+            log.info("%s: %s; retrying", self.model, v.error.split(":")[0])
+            v1 = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
+            v1.cost += v.cost
+            v = v1
         if not v.ok and self.cfg.fallback and self.cfg.fallback != self.model:
             log.warning("%s failed (%s); trying %s", self.model, v.error, self.cfg.fallback)
             v2 = vision.verify(self.key, self.cfg.fallback, jpeg, claim, timeout=45, max_tokens=2000,
                                session=self.session)
             v2.cost += v.cost
+            v2.fallback_from = self.model
             v = v2
         return v
 
@@ -228,7 +242,8 @@ class Verifier:
                    "claim": {"label": d["label"], "confidence": d.get("max_confidence"), "bbox": d["bbox"],
                              "model": d.get("model")},
                    "status": status, "reason": reason, "real": real, "verdict": verdict,
-                   "model": v.model if v else None, "cost": round(v.cost, 6) if v else 0,
+                   "model": v.model if v else None, "fallback_from": v.fallback_from if v else None,
+                   "cost": round(v.cost, 6) if v else 0,
                    "latency_s": round(v.seconds, 2) if v else None, "group": group,
                    "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot")}
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),

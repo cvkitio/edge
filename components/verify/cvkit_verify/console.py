@@ -27,14 +27,17 @@ import re
 import shutil
 import time
 import tomllib
+from collections import OrderedDict, defaultdict
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from importlib import resources
 
 import aiohttp
 import nats
 from aiohttp import web
-from nats.js.api import ConsumerConfig, DeliverPolicy
+from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
+from . import superres
 from .alerts import Alerter, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_console")
@@ -43,6 +46,7 @@ log = logging.getLogger("cvkit_console")
 @dataclass
 class Edge:
     name: str
+    site: str = ""                         # the site its cameras belong to
     domain: str = ""                       # JetStream domain of its leaf node ("" = none)
     streams: list[str] = field(default_factory=list)
     metrics: str = ""                      # emd-agent Prometheus endpoint (clip storage)
@@ -65,6 +69,9 @@ class ConsoleConfig:
     disks: dict[str, str] = field(default_factory=dict)   # label -> mounted path
     edges: list[Edge] = field(default_factory=list)
     config_rules: list[dict] = field(default_factory=list)   # [[alert]] tables: in force until KV has rules
+    fallback_model: str = ""                                  # cvkit-verify's `fallback`
+    count_batch: int = 500          # DETECT events per fetch when counting for the analytics
+    count_pause_s: float = 0.2      # pause between fetches: the first replay of 30 days takes a few minutes, gently
 
 
 def load(path: str) -> ConsoleConfig:
@@ -76,6 +83,7 @@ def load(path: str) -> ConsoleConfig:
     cfg.tz = c.get("tz", d.get("tz", cfg.tz))
     cfg.edges = edges
     cfg.config_rules = list(d.get("alert", []))
+    cfg.fallback_model = str(d.get("fallback", ""))
     return cfg
 
 
@@ -97,6 +105,7 @@ class Index:
         self.events: dict[str, dict] = {}
         self.order: list[str] = []
         self.alerts: dict[str, dict] = {}
+        self.fallback = ""        # cvkit-verify's fallback model, to label events from before fallback_from existed
 
     def add(self, subject: str, doc: dict) -> None:
         eid = doc.get("event_id")
@@ -105,6 +114,8 @@ class Index:
         if subject.startswith("alerts."):
             self.alerts[eid] = doc
             return
+        if "fallback_from" not in doc and self.fallback and doc.get("model") == self.fallback:
+            doc["fallback_from"] = "the primary model"
         if eid not in self.events:
             self.order.append(eid)
         self.events[eid] = doc
@@ -114,7 +125,7 @@ class Index:
                 self.alerts.pop(old, None)
             del self.order[: len(self.order) - self.cap]
 
-    def query(self, *, camera: str = "", label: str = "", status: str = "", review: str = "",
+    def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
               since: str = "", until: str = "", before: str = "", limit: int = 100,
               reviews: dict[str, dict] | None = None) -> tuple[list[dict], bool]:
         reviews = reviews or {}
@@ -125,7 +136,7 @@ class Index:
                 seen_before = eid == before
                 continue
             d = self.events[eid]
-            if camera and d.get("camera") != camera:
+            if (site and d.get("site") != site) or (camera and d.get("camera") != camera):
                 continue
             lab = (d.get("verdict") or {}).get("label") or (d.get("claim") or {}).get("label", "")
             if label and label not in (lab, (d.get("claim") or {}).get("label")):
@@ -149,15 +160,61 @@ class Index:
         return out, more
 
 
+NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+STAGES = ("motion", "hailo", "real", "rejected", "unverified", "alerts")
+
+
+def _epoch(ts) -> float | None:
+    if isinstance(ts, (int, float)):
+        return float(ts)
+    try:
+        return dt.datetime.fromisoformat(str(ts)).timestamp()
+    except ValueError:
+        return None
+
+
+class Counts:
+    """Hourly counts per site, camera and pipeline stage, for the analytics charts.
+
+    Tier 0 (motion gate opens) and Tier 1 (Hailo start events) come from the hub's DETECT stream; the Tier 2
+    stages (real / rejected / unverified) and alerts are counted from the Index when asked, since it already
+    holds every verified event. Memory: one int per (site, camera, stage, hour) with activity.
+    """
+
+    def __init__(self):
+        self.n: dict[tuple[str, str, str, int], int] = defaultdict(int)
+        self.labels: dict[tuple[str, str, str], int] = defaultdict(int)   # (site, camera, label) -> Hailo starts
+
+    def add(self, subject: str, doc: dict) -> None:
+        parts = subject.split(".")
+        if len(parts) < 4:
+            return
+        kind, site, cam = parts[1], parts[2], parts[3]
+        if kind == "motion" and doc.get("kind") == "open":
+            stage = "motion"
+        elif kind == "detect" and doc.get("kind") == "start":
+            stage = "hailo"
+            self.labels[(site, cam, str(doc.get("label", "")))] += 1
+        else:
+            return
+        t = _epoch(doc.get("ts"))
+        if t is not None:
+            self.n[(site, cam, stage, int(t // 3600) * 3600)] += 1
+
+
 class Console:
     def __init__(self, cfg: ConsoleConfig):
         self.cfg = cfg
         self.index = Index(cfg.max_events)
+        self.index.fallback = cfg.fallback_model
         self.reviews: dict[str, dict] = {}
         self.storage: dict = {"items": [], "checked": None}
         self.alerter = Alerter([], cfg.tz)
         self.warned: dict[str, str] = {}   # item -> date last warned
         self.http: aiohttp.ClientSession | None = None
+        self.counts = Counts()
+        self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
+        self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 
     # -- NATS ----------------------------------------------------------------
     async def connect(self) -> None:
@@ -173,6 +230,47 @@ class Console:
         for subj in ("events.verified.>", "alerts.>"):
             await self.js.subscribe(subj, stream=self.cfg.verified_stream, ordered_consumer=True,
                                     cb=self._on_msg, config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL))
+        await self.nc.subscribe("edge.status.>", cb=self._on_status)
+        asyncio.create_task(self._count_detect())
+
+    async def _count_detect(self) -> None:
+        """Count Tier 0/1 events from DETECT for the analytics, gently.
+
+        DETECT is mostly snapshot JPEGs. Replaying it with push consumers (one per subject, all at once) made the
+        hub's nats-server load every block and get OOM-killed, so this is one pull consumer filtered to events.>
+        (no snapshots), fetched in small batches with a pause between them, resuming by sequence after errors.
+        """
+        last_seq, sub = 0, None
+        while True:
+            try:
+                if sub is None:
+                    cfg = ConsumerConfig(ack_policy=AckPolicy.NONE, inactive_threshold=600, max_ack_pending=-1,
+                                         deliver_policy=DeliverPolicy.BY_START_SEQUENCE if last_seq else DeliverPolicy.ALL,
+                                         opt_start_seq=last_seq + 1 if last_seq else None)
+                    sub = await self.js.pull_subscribe("events.>", stream=self.cfg.detect_stream, config=cfg)
+                try:
+                    msgs = await sub.fetch(self.cfg.count_batch, timeout=10)
+                except nats.errors.TimeoutError:
+                    continue
+                for m in msgs:
+                    last_seq = m.metadata.sequence.stream
+                    try:
+                        self.counts.add(m.subject, json.loads(m.data))
+                    except ValueError:
+                        pass
+                await asyncio.sleep(self.cfg.count_pause_s)
+            except Exception as ex:  # noqa: BLE001  server restarted, consumer gone: start again after last_seq
+                log.warning("DETECT counting: %s; resuming after seq %d", type(ex).__name__, last_seq)
+                sub = None
+                await asyncio.sleep(10)
+
+    async def _on_status(self, m) -> None:
+        try:
+            d = json.loads(m.data)
+        except ValueError:
+            return
+        d["_received"] = time.time()
+        self.edge_status[(str(d.get("site", "")), str(d.get("edge", "")))] = d
 
     async def _on_msg(self, m) -> None:
         try:
@@ -200,6 +298,122 @@ class Console:
             return (await self.js.get_last_msg(self.cfg.detect_stream, subj, direct=True)).data
         except Exception:  # noqa: BLE001  aged out of DETECT
             return None
+
+    # -- cameras, stills, zoom ---------------------------------------------------
+    def cameras(self) -> list[dict]:
+        """Every camera an edge reports in its heartbeat, plus any that only appear in events, with the latest event."""
+        last: dict[tuple[str, str], dict] = {}
+        for eid in reversed(self.index.order):
+            d = self.index.events[eid]
+            k = (d.get("site", ""), d.get("camera", ""))
+            if k not in last:
+                st = ("alert" if eid in self.index.alerts else "real" if d.get("real") is True
+                      else "rejected" if d.get("real") is False else "unverified")
+                last[k] = {"event_id": eid, "ts": d.get("ts"), "state": st,
+                           "label": ((d.get("verdict") or {}).get("label") if (d.get("verdict") or {}).get("label")
+                                     not in (None, "", "none") else (d.get("claim") or {}).get("label"))}
+        out, seen = [], set()
+        now = time.time()
+        for (site, edge), doc in sorted(self.edge_status.items()):
+            for cam, c in sorted((doc.get("cameras") or {}).items()):
+                seen.add((site, cam))
+                out.append({"site": site, "edge": edge, "camera": cam, "live": True,
+                            "state": c.get("state"), "fps": c.get("fps"), "gate": c.get("gate"),
+                            "gate_duty": c.get("gate_duty"), "last_error": c.get("last_error"),
+                            "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam))})
+        for e in self.cfg.edges:          # emd agents: no stills yet, listed so they aren't forgotten
+            if e.metrics:
+                out.append({"site": e.site, "edge": e.name, "camera": f"{e.name} (emd)", "live": False,
+                            "state": "see Health", "last_event": None})
+        for (site, cam), ev in sorted(last.items()):
+            if (site, cam) not in seen and ev.get("ts", "") >= (dt.datetime.now(dt.timezone.utc)
+                                                               - dt.timedelta(days=2)).isoformat():
+                out.append({"site": site, "edge": "", "camera": cam, "live": False, "state": "no heartbeat",
+                            "last_event": ev})
+        return out
+
+    async def live(self, site: str, camera: str, width: int) -> tuple[bytes, float]:
+        """A still of the camera's latest keyframe, asked of its edge over NATS (edge.thumb.<site>.<camera>)."""
+        m = await self.nc.request(f"edge.thumb.{site}.{camera}", str(width).encode(), timeout=4)
+        err = (m.headers or {}).get("Cvkit-Error")
+        if err or not m.data:
+            raise LookupError(err or "empty reply")
+        return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
+
+    async def zoom(self, eid: str) -> tuple[bytes, str] | None:
+        if eid in self.zooms:
+            self.zooms.move_to_end(eid)
+            return self.zooms[eid]
+        d = self.index.events.get(eid)
+        bbox = ((d or {}).get("claim") or {}).get("bbox")
+        jpeg = await self.snapshot(eid)
+        if not jpeg or not bbox:
+            return None
+        res = await asyncio.get_running_loop().run_in_executor(None, superres.zoom, jpeg, bbox)
+        self.zooms[eid] = res
+        while len(self.zooms) > 64:
+            self.zooms.popitem(last=False)
+        return res
+
+    # -- analytics ---------------------------------------------------------------
+    def analytics(self, site: str = "", camera: str = "", days: float = 7, bucket: str = "hour") -> dict:
+        tz = ZoneInfo(self.cfg.tz)
+        now = time.time()
+        start_h = int((now - days * 86400) // 3600) * 3600
+
+        def key(t: float) -> int:      # bucket start (epoch s): the hour, or local midnight
+            if bucket == "day":
+                d = dt.datetime.fromtimestamp(t, tz).replace(hour=0, minute=0, second=0, microsecond=0)
+                return int(d.timestamp())
+            return int(t // 3600) * 3600
+
+        keys: list[int] = []
+        t = start_h
+        while t <= now:
+            k = key(t)
+            if not keys or keys[-1] != k:
+                keys.append(k)
+            t += 3600
+        pos = {k: i for i, k in enumerate(keys)}
+        zero = lambda: {s: [0] * len(keys) for s in STAGES}   # noqa: E731
+        total, per_cam = zero(), defaultdict(zero)
+        funnel: dict[str, dict] = defaultdict(lambda: {**{s: 0 for s in STAGES}, "correct": 0, "false_alarm": 0})
+        sites: set[str] = set()
+
+        def bump(s_: str, cam: str, stage: str, t_: float, n: int = 1) -> None:
+            sites.add(s_)
+            if (site and s_ != site) or (camera and cam != camera) or t_ < start_h:
+                return
+            i = pos.get(key(t_))
+            if i is None:
+                return
+            total[stage][i] += n
+            per_cam[cam][stage][i] += n
+            funnel[cam][stage] += n
+
+        for (s_, cam, stage, h), n in self.counts.n.items():
+            bump(s_, cam, stage, h, n)
+        for eid in self.index.order:
+            d = self.index.events[eid]
+            t_ = _epoch(d.get("ts"))
+            if t_ is None:
+                continue
+            s_, cam = d.get("site", ""), d.get("camera", "")
+            st = "real" if d.get("real") is True else "rejected" if d.get("real") is False else "unverified"
+            bump(s_, cam, st, t_)
+            if eid in self.index.alerts:
+                bump(s_, cam, "alerts", t_)
+            mark = (self.reviews.get(eid) or {}).get("mark")
+            if mark and t_ >= start_h and (not site or s_ == site) and (not camera or cam == camera):
+                funnel[cam][mark] += 1
+        labels = defaultdict(int)
+        for (s_, cam, lab), n in self.counts.labels.items():
+            if (not site or s_ == site) and (not camera or cam == camera):
+                labels[lab] += n
+        return {"bucket": bucket, "tz": self.cfg.tz, "days": days, "buckets": keys, "total": total,
+                "cameras": dict(sorted(per_cam.items())), "funnel": dict(sorted(funnel.items())),
+                "labels": dict(sorted(labels.items(), key=lambda kv: -kv[1])), "sites": sorted(sites),
+                "note": "motion and hailo cover the hub's DETECT retention (30 days); labels cover all of it"}
 
     # -- storage and health ----------------------------------------------------
     async def stream_items(self, js, where: str, names: list[str] | None) -> list[dict]:
@@ -341,7 +555,7 @@ class Console:
         @r.get("/api/events")
         async def events(req):
             q = req.query
-            rows, more = self.index.query(camera=q.get("camera", ""), label=q.get("label", ""),
+            rows, more = self.index.query(site=q.get("site", ""), camera=q.get("camera", ""), label=q.get("label", ""),
                                           status=q.get("status", ""), review=q.get("review", ""),
                                           since=q.get("since", ""), until=q.get("until", ""),
                                           before=q.get("before", ""), limit=min(500, int(q.get("limit", 100))),
@@ -350,8 +564,54 @@ class Console:
 
         @r.get("/api/facets")
         async def facets(_):
-            cams = sorted({d.get("camera", "") for d in self.index.events.values()})
-            return web.json_response({"cameras": cams, "tz": self.cfg.tz})
+            pairs = {(d.get("site", ""), d.get("camera", "")) for d in self.index.events.values()}
+            pairs |= {(c["site"], c["camera"]) for c in self.cameras() if c.get("live")}
+            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site})
+            return web.json_response({"cameras": sorted({p[1] for p in pairs}), "sites": sites,
+                                      "site_cameras": {s: sorted(c for (x, c) in pairs if x == s) for s in sites},
+                                      "tz": self.cfg.tz})
+
+        @r.get("/api/cameras")
+        async def cameras(req):
+            site = req.query.get("site", "")
+            return web.json_response({"cameras": [c for c in self.cameras() if not site or c["site"] == site]})
+
+        @r.get("/api/live/{site}/{camera}")
+        async def live(req):
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera name")
+            try:
+                w = min(1920, max(160, int(req.query.get("w", 640))))
+            except ValueError:
+                w = 640
+            try:
+                jpeg, ts = await self.live(site, cam, w)
+            except Exception as ex:  # noqa: BLE001  edge offline, camera down, no responder
+                raise web.HTTPServiceUnavailable(text=str(ex) or type(ex).__name__) from None
+            return web.Response(body=jpeg, content_type="image/jpeg",
+                                headers={"Cache-Control": "no-store", "X-Frame-Ts": f"{ts:.3f}"})
+
+        @r.get("/api/snapshot/{eid}/zoom")
+        async def zoom(req):
+            try:
+                res = await self.zoom(req.match_info["eid"])
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            if res is None:
+                raise web.HTTPNotFound(text="snapshot no longer kept")
+            return web.Response(body=res[0], content_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=86400", "X-Zoom-Method": res[1]})
+
+        @r.get("/api/analytics")
+        async def analytics(req):
+            q = req.query
+            try:
+                days = min(31.0, max(0.25, float(q.get("days", 7))))
+            except ValueError:
+                days = 7.0
+            bucket = "day" if q.get("bucket") == "day" else "hour"
+            return web.json_response(self.analytics(q.get("site", ""), q.get("camera", ""), days, bucket))
 
         @r.get("/api/snapshot/{eid}")
         async def snap(req):

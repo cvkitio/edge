@@ -262,3 +262,52 @@ def test_prom_values():
     from cvkit_verify import console
     text = "# HELP x\nemd_disk_usage_bytes{camera=\"a\"} 10\nemd_disk_usage_bytes{camera=\"b\"} 2.5e3\nemd_other 4\n"
     assert console.prom_values(text, "emd_disk_usage_bytes") == [10.0, 2500.0]
+
+
+def test_console_counts_and_analytics():
+    import datetime as dt
+    import time
+
+    from cvkit_verify.console import Console, ConsoleConfig
+    c = Console(ConsoleConfig())
+    now = time.time()
+    c.counts.add("events.motion.s1.camA", {"kind": "open", "ts": now - 100})
+    c.counts.add("events.motion.s1.camA", {"kind": "close", "ts": now - 90})       # closes aren't counted
+    c.counts.add("events.detect.s1.camA", {"kind": "start", "ts": dt.datetime.fromtimestamp(now - 80, dt.timezone.utc).isoformat(),
+                                           "label": "person"})
+    c.counts.add("events.detect.s1.camA", {"kind": "end", "ts": now - 70, "label": "person"})
+    iso = dt.datetime.fromtimestamp(now - 50, dt.timezone.utc).isoformat()
+    c.index.add("events.verified.s1.camA", {"event_id": "e1", "site": "s1", "camera": "camA", "ts": iso, "real": True})
+    c.index.add("events.verified.s2.camB", {"event_id": "e2", "site": "s2", "camera": "camB", "ts": iso, "real": False})
+    c.index.add("alerts.s1.camA", {"event_id": "e1"})
+    c.reviews["e1"] = {"mark": "false_alarm"}
+    a = c.analytics(days=1)
+    assert a["funnel"]["camA"] == {"motion": 1, "hailo": 1, "real": 1, "rejected": 0, "unverified": 0, "alerts": 1,
+                                   "correct": 0, "false_alarm": 1}
+    assert a["funnel"]["camB"]["rejected"] == 1 and a["sites"] == ["s1", "s2"] and a["labels"] == {"person": 1}
+    assert sum(a["total"]["hailo"]) == 1 and len(a["buckets"]) >= 24
+    only = c.analytics(site="s2", days=1)
+    assert list(only["funnel"]) == ["camB"]
+    assert sum(c.analytics(days=3, bucket="day")["total"]["motion"]) == 1
+    rows, _ = c.index.query(site="s1")
+    assert [r["event_id"] for r in rows] == ["e1"]
+
+
+def test_superres_crop_and_fallback(tmp_path, monkeypatch):
+    import io
+
+    import pytest
+
+    from PIL import Image
+
+    from cvkit_verify import superres
+    monkeypatch.setattr(superres, "MODEL", str(tmp_path / "missing.onnx"))
+    monkeypatch.setattr(superres, "_sess", None)
+    buf = io.BytesIO()
+    Image.new("RGB", (960, 540), (40, 90, 140)).save(buf, "JPEG")
+    out, how = superres.zoom(buf.getvalue(), [0.4, 0.4, 0.5, 0.6])
+    im = Image.open(io.BytesIO(out))
+    assert how.startswith("Lanczos")
+    assert im.width % 4 == 0 and 600 < im.width < 700      # the box (96 px) plus 35% each side, times 4
+    with pytest.raises(ValueError):
+        superres.zoom(buf.getvalue(), [0.5, 0.5, 0.501, 0.501])

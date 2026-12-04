@@ -10,6 +10,10 @@ hub's DETECT stream sources):
 and, not stored, a heartbeat every status_interval_s:
 
     edge.status.<site>.<edge>                   JSON
+
+It also answers requests for a still of each camera (see thumbs.py):
+
+    edge.thumb.<site>.<camera>                  request -> JPEG of the latest keyframe
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from gi.repository import Gst  # noqa: E402
 
 from . import config as config_mod  # noqa: E402
 from . import pipeline as pipeline_mod  # noqa: E402
+from . import thumbs  # noqa: E402
 from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 
 log = logging.getLogger("cvkit_detect")
@@ -146,6 +151,37 @@ class App:
             except Exception as ex:
                 log.warning("status publish failed: %s", ex)
 
+    async def _thumbs(self, nc) -> None:
+        """Answer edge.thumb.<site>.<camera> with a JPEG of that camera's latest keyframe."""
+        cams = {c.cam.name: c for c in self.cams}
+        cache = thumbs.ThumbCache()
+        loop = asyncio.get_running_loop()
+
+        async def reply(msg, data: bytes, headers: dict) -> None:
+            if msg.reply:   # Msg.respond() takes no headers in this nats-py
+                await nc.publish(msg.reply, data, headers=headers)
+
+        async def on_req(msg):
+            cam = cams.get(msg.subject.rsplit(".", 1)[-1])
+            try:
+                width = min(1920, max(160, int(msg.data or 640)))
+            except ValueError:
+                width = 640
+            k = cam.keyframe() if cam else None
+            if cam is None or k is None or time.time() - k[1] > 30:
+                why = "unknown camera" if cam is None else "no recent picture (camera not streaming)"
+                await reply(msg, b"", {"Cvkit-Error": why})
+                return
+            try:
+                jpg = await loop.run_in_executor(None, cache.get, cam.cam.name, k[0], cam.cam.codec, width)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("thumb %s: %s", cam.cam.name, ex)
+                await reply(msg, b"", {"Cvkit-Error": f"decode failed: {ex}"[:200]})
+                return
+            await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}"})
+
+        await nc.subscribe(f"edge.thumb.{self.cfg.site}.*", cb=on_req)
+
     async def run(self) -> None:
         Gst.init(None)
         loop = asyncio.get_running_loop()
@@ -168,6 +204,7 @@ class App:
         tasks = [asyncio.create_task(c.run(), name=c.cam.name) for c in self.cams]
         pub = asyncio.create_task(self._publisher(js))
         status = asyncio.create_task(self._status(nc))
+        await self._thumbs(nc)
 
         await stop.wait()
         log.info("stopping")

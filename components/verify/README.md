@@ -130,6 +130,20 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
 - **Events**: every Tier 1 start event with its snapshot, the model's verdict and description, and the alert it
   raised, filterable by camera, verdict, label, review mark and day. Mark an event *false alarm* or *correct*
   with a note (NATS KV `cvkit_console`); marked events are the raw material for new benchmark cases.
+- **Cameras**: a grid of every camera the edge boxes report in their heartbeats (`edge.status.>`), with a still
+  refreshed every 5 s while the tab is open, streaming state, motion gate, fps and the latest event. Stills come
+  from the edge on request (`edge.thumb.<site>.<camera>`, see components/detect): it decodes the camera's latest
+  keyframe, so nothing is decoded while nobody is looking. Click a tile for a larger still every 2 s.
+- **Analytics**: detections over time for a site (or all sites, or one camera), hourly or daily, split by what the
+  cloud model decided; motion gate openings (Tier 0) as a separate chart; small multiples per camera on one scale;
+  and a per-camera funnel: motion -> Hailo detections -> kept / rejected / not checked -> alerts -> review marks.
+  Tier 0/1 counts come from the hub's DETECT stream (30 days), Tier 2 from VERIFIED.
+- **Zoom**: in an event, *Zoom into the box* crops the detection box and enlarges it 4x with Real-ESRGAN's compact
+  model (realesr-general-x4v3, BSD-3-Clause; exported to ONNX at image build, `tools/export_sr.py`, run with
+  onnxruntime on the CPU). It is for looking: super-resolution invents plausible detail. The snapshot it starts
+  from is the 640 px Tier 1 frame, so very small boxes stay soft.
+- **Sites**: every event carries `site`; the header's site picker filters every tab. Each `[[console.edge]]` names
+  its `site`.
 - **Watch rules**: add, edit, switch off or delete alert rules. They live in NATS KV `cvkit_verify.rules`,
   seeded once from the `[[alert]]` tables in the config; cvkit-verify reloads them within a minute. Saves are
   validated and refused if someone else saved in the meantime.

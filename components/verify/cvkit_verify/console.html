@@ -12,6 +12,7 @@
   --good: #1f7a3d; --good-bg: #e3f3e8; --warn: #8a5a00; --warn-bg: #fdf1d8;
   --bad: #b3261e; --bad-bg: #fbe5e3; --info-bg: #e6edfb;
   --bar: #2458d6; --bar-track: #e4e8ee;
+  --c-kept: #2458d6; --c-rejected: #9aa3ad; --c-unverified: #c98a00; --c-motion: #16807c; --c-alert: #b3261e;
   --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
   color-scheme: light;
 }
@@ -22,7 +23,7 @@
     --accent: #7ea2ff; --accent-ink: #0b1020;
     --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
     --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
-    --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark;
+    --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80;
   }
 }
 :root[data-theme="dark"] {
@@ -31,7 +32,7 @@
   --accent: #7ea2ff; --accent-ink: #0b1020;
   --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
   --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
-  --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark;
+  --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
@@ -100,6 +101,33 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
 .empty { padding: 40px 16px; text-align: center; color: var(--ink-3); }
+.site-pick { margin-left: auto; }
+.cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.cam .live { aspect-ratio: 16/9; background: var(--surface-2); display: grid; place-items: center; position: relative; cursor: zoom-in; }
+.cam .live img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam .live .none { color: var(--ink-3); font-size: 13px; padding: 12px; text-align: center; }
+.cam .live .age { position: absolute; right: 6px; bottom: 6px; font-size: 11.5px; padding: 1px 6px; border-radius: 6px;
+  background: rgba(0,0,0,.55); color: #fff; font-variant-numeric: tabular-nums; }
+.cam .body { padding: 10px 12px 12px; display: grid; gap: 6px; }
+.cam .name { font-weight: 600; }
+a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:hover { text-decoration: underline; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.stat .n { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stat .l { font-size: 12.5px; color: var(--ink-3); }
+.chart { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; position: relative; }
+.chart h3 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .axis { fill: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .grid-l { stroke: var(--line); stroke-width: 1; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); margin: 2px 0 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12.5px; padding: 6px 8px;
+  border-radius: 6px; white-space: nowrap; z-index: 3; box-shadow: var(--shadow); }
+.zoom { display: grid; gap: 6px; padding: 0 16px 16px; }
+.zoom img { max-width: 100%; image-rendering: auto; border-radius: 8px; background: #000; justify-self: start; }
+.big-live { width: 100%; display: block; background: #000; }
 </style>
 </head>
 <body>
@@ -108,10 +136,13 @@ h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
     <div class="brand">cvkit <small>console</small></div>
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
+      <button role="tab" data-tab="cameras">Cameras</button>
+      <button role="tab" data-tab="analytics">Analytics</button>
       <button role="tab" data-tab="rules">Watch rules</button>
       <button role="tab" data-tab="storage">Storage</button>
       <button role="tab" data-tab="health">Health</button>
     </nav>
+    <select id="site" class="site-pick" aria-label="Site"><option value="">All sites</option></select>
   </div>
 </header>
 <main>
@@ -136,6 +167,35 @@ h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
     </div>
     <div class="grid" id="ev-grid"></div>
     <div class="more"><button class="btn" id="ev-more" hidden>Load more</button></div>
+  </section>
+
+  <section id="cameras" hidden>
+    <div class="filters"><span class="muted" id="cam-note">Stills refresh every 5 s while this tab is open. They're decoded on the edge
+      box only when someone is looking.</span></div>
+    <div class="cams" id="cam-grid"></div>
+  </section>
+
+  <section id="analytics" hidden>
+    <div class="filters">
+      <select id="a-range" aria-label="Range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option>
+        <option value="30">Last 30 days</option></select>
+      <select id="a-camera" aria-label="Camera"><option value="">Whole site</option></select>
+      <span class="muted" id="a-note"></span>
+      <span class="legend" style="margin:0 0 0 auto"><span><i style="background:var(--c-kept)"></i>Kept</span>
+        <span><i style="background:var(--c-rejected)"></i>Rejected</span><span><i style="background:var(--c-unverified)"></i>Not checked</span></span>
+    </div>
+    <div class="stats" id="a-stats"></div>
+    <div class="stack">
+      <div class="chart" id="a-main"></div>
+      <div class="chart" id="a-motion"></div>
+      <h2 style="margin:6px 0 0">By camera</h2>
+      <div class="multiples" id="a-cams"></div>
+      <h2 style="margin:6px 0 0">Funnel by camera</h2>
+      <div class="card scroll"><table id="a-funnel"></table></div>
+      <p class="muted" style="font-size:13px;margin:0">Motion: times the Tier 0 gate opened (frame sizes only, nothing decoded).
+        Detections: objects YOLO on the Hailo tracked long enough to report. Each detection then goes to the cloud model, which
+        keeps it (real) or rejects it; unverified means the model couldn't be asked. Reviews are your Correct / False alarm marks.</p>
+    </div>
   </section>
 
   <section id="rules" hidden>
@@ -181,6 +241,7 @@ h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
       <dl class="kv" id="d-kv"></dl>
+      <div><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button></div>
       <div>
         <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
         <div class="row">
@@ -190,9 +251,21 @@ h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
         </div>
         <textarea id="d-note" rows="2" placeholder="Note (optional)" style="width:100%;margin-top:8px"></textarea>
         <div class="muted" id="d-saved" style="font-size:13px"></div>
+        <div class="muted" style="font-size:12.5px;margin-top:6px">Marks are kept with the event: filter on them here, see the false-alarm
+          rate per camera under Analytics, and use them to tune rules and the monthly model benchmark.</div>
       </div>
     </div>
   </div>
+  <div class="zoom" id="d-zoomed" hidden>
+    <div class="muted" id="d-zoom-note" style="font-size:13px"></div>
+    <img id="d-zoom-img" alt="Enlarged detection box">
+  </div>
+</div></dialog>
+
+<dialog id="live-dlg"><div style="position:relative">
+  <button class="btn close" id="live-close" aria-label="Close">Close</button>
+  <img class="big-live" id="live-img" alt="">
+  <div style="padding:10px 16px" class="row"><strong id="live-name"></strong><span class="muted" id="live-age"></span></div>
 </div></dialog>
 
 <script>
@@ -217,8 +290,24 @@ function show(tab) {
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== tab);
   try { localStorage.setItem("cvkit-tab", tab); } catch (e) {}
   history.replaceState(null, "", "#" + tab);
-  ({events: loadEvents, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
+  if (tab !== "cameras") stopCams();
+  ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
 }
+let FACETS = {cameras: [], sites: [], site_cameras: {}};
+const SITE = () => $("#site").value;
+function camsForSite() { return SITE() ? (FACETS.site_cameras[SITE()] || []) : FACETS.cameras; }
+function fillCameraSelects() {
+  for (const [id, all] of [["f-camera", "All cameras"], ["a-camera", "Whole site"]]) {
+    const cur = $("#" + id).value;
+    $("#" + id).innerHTML = `<option value="">${all}</option>` + camsForSite().map(c => `<option>${esc(c)}</option>`).join("");
+    if (camsForSite().includes(cur)) $("#" + id).value = cur;
+  }
+}
+$("#site").onchange = () => {
+  try { localStorage.setItem("cvkit-site", SITE()); } catch (e) {}
+  fillCameraSelects();
+  const t = document.querySelector('nav button[aria-selected="true"]').dataset.tab; show(t);
+};
 tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
 
 // ---- events
@@ -227,6 +316,7 @@ const MARK = {false_alarm: "False alarm", correct: "Correct"};
 let lastId = null, rows = {};
 function filters() {
   const p = new URLSearchParams();
+  if (SITE()) p.set("site", SITE());
   for (const [k, id] of [["camera", "f-camera"], ["status", "f-status"], ["label", "f-label"], ["review", "f-review"]])
     if ($("#" + id).value) p.set(k, $("#" + id).value);
   const day = $("#f-day").value;
@@ -274,10 +364,11 @@ function openEvent(id) {
   $("#d-desc").textContent = v.description || e.reason || "";
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real == null ? "not checked" : `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`],
-    ["People", v.people], ["Checked by", e.model], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
+    ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
+  $("#d-zoomed").hidden = true; $("#d-zoom").disabled = !e.claim.bbox;
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
   $("#dlg").showModal();
@@ -293,8 +384,157 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
     if (old) old.replaceWith(card(current));
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 });
+$("#d-zoom").onclick = async () => {
+  const id = current.event_id, b = $("#d-zoom");
+  b.disabled = true; b.textContent = "Enlarging…";
+  try {
+    const r = await fetch(`/api/snapshot/${encodeURIComponent(id)}/zoom`);
+    if (!r.ok) throw new Error(await r.text());
+    const blob = await r.blob();
+    if (current.event_id !== id) return;
+    $("#d-zoom-img").src = URL.createObjectURL(blob);
+    $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
+      "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
+    $("#d-zoomed").hidden = false;
+  } catch (err) { $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; $("#d-zoomed").hidden = false; }
+  finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
+};
 $("#dlg-close").onclick = () => $("#dlg").close();
 $("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+
+// ---- cameras
+let camTimer = null, liveTimer = null;
+function stopCams() { clearInterval(camTimer); camTimer = null; }
+function liveUrl(c, w) { return `/api/live/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}?w=${w}&t=${Date.now()}`; }
+async function refreshStill(tile, c, w) {
+  const box = $(".live", tile);
+  try {
+    const r = await fetch(liveUrl(c, w), {cache: "no-store"});
+    if (!r.ok) throw new Error(await r.text());
+    const url = URL.createObjectURL(await r.blob());
+    let img = $("img", box);
+    if (!img) { box.innerHTML = `<img alt="${esc(c.camera)}"><span class="age"></span>`; img = $("img", box); }
+    const old = img.src; img.src = url; if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    const ts = +r.headers.get("X-Frame-Ts");
+    $(".age", box).textContent = ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+  } catch (err) { if (!$("img", box)) box.innerHTML = `<div class="none">No picture: ${esc(err.message)}</div>`; }
+}
+async function loadCameras() {
+  stopCams();
+  const p = SITE() ? "?site=" + encodeURIComponent(SITE()) : "";
+  const d = await api("/api/cameras" + p);
+  const grid = $("#cam-grid"); grid.innerHTML = "";
+  if (!d.cameras.length) { grid.innerHTML = `<div class="empty">No cameras reporting yet (edge heartbeats arrive every 30 s).</div>`; return; }
+  const live = [];
+  for (const c of d.cameras) {
+    const t = document.createElement("div"); t.className = "card cam";
+    const ev = c.last_event;
+    const st = c.state === "playing" ? `<span class="pill real">streaming</span>` :
+      `<span class="pill ${c.live ? "alert" : "unverified"}" title="${esc(c.last_error || "")}">${esc(c.state || "unknown")}</span>`;
+    t.innerHTML = `<div class="live">${c.live ? `<div class="none">Loading…</div>` : `<div class="none">No live still for this camera</div>`}</div>
+      <div class="body">
+        <div class="row"><span class="name">${esc(c.camera)}</span>${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
+        <div class="row">${st}${c.gate === "open" ? `<span class="pill mark">motion</span>` : ""}
+          ${c.fps != null ? `<span class="muted" style="font-size:13px">${c.fps} fps</span>` : ""}
+          ${c.gate_duty != null ? `<span class="muted" style="font-size:13px">gate open ${Math.round(c.gate_duty * 100)}%</span>` : ""}</div>
+        <div class="muted" style="font-size:13px">${ev ? `Last event <a class="link" data-cam="${esc(c.camera)}">${esc(ev.label)} ${esc(ago(ev.ts))}</a>
+          <span class="pill ${ev.state}">${STATE[ev.state]}</span>` : "No recent events"}</div>
+      </div>`;
+    const a = $("a.link", t); if (a) a.onclick = () => { $("#f-camera").value = c.camera; show("events"); };
+    if (c.live) { $(".live", t).onclick = () => openLive(c); live.push([t, c]); }
+    grid.appendChild(t);
+  }
+  const tick = () => { if (document.visibilityState === "visible") live.forEach(([t, c]) => refreshStill(t, c, 640)); };
+  tick(); camTimer = setInterval(tick, 5000);
+}
+function openLive(c) {
+  $("#live-name").textContent = c.camera; $("#live-img").removeAttribute("src"); $("#live-age").textContent = "";
+  const one = async () => {
+    try {
+      const r = await fetch(liveUrl(c, 1280), {cache: "no-store"});
+      if (!r.ok) throw new Error(await r.text());
+      const old = $("#live-img").src; $("#live-img").src = URL.createObjectURL(await r.blob());
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+      const ts = +r.headers.get("X-Frame-Ts");
+      $("#live-age").textContent = ts ? "frame at " + new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+    } catch (err) { $("#live-age").textContent = "No picture: " + err.message; }
+  };
+  one(); clearInterval(liveTimer); liveTimer = setInterval(one, 2000);
+  $("#live-dlg").showModal();
+}
+$("#live-close").onclick = () => $("#live-dlg").close();
+$("#live-dlg").onclose = () => clearInterval(liveTimer);
+$("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg").close(); };
+
+// ---- analytics
+const SERIES = [["real", "Kept by the model", "--c-kept"], ["rejected", "Rejected by the model", "--c-rejected"],
+  ["unverified", "Not checked", "--c-unverified"]];
+const fmtBucket = (t, bucket) => new Date(t * 1000).toLocaleString("en-AU", bucket === "day" ?
+  {timeZone: TZ, weekday: "short", day: "numeric", month: "short"} : {timeZone: TZ, weekday: "short", hour: "2-digit", hour12: false});
+function niceMax(v) {   // 4 gridlines at a 1/2/2.5/5 x 10^k step
+  const raw = Math.max(v, 4) / 4, p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw);
+  return step * 4;
+}
+const dayOf = t => new Date(t * 1000).toLocaleDateString("en-AU", {timeZone: TZ, weekday: "short", day: "numeric", month: "short"});
+const hourOf = t => +new Date(t * 1000).toLocaleString("en-AU", {timeZone: TZ, hour: "numeric", hour12: false}) % 24;
+// Stacked bars on one axis. series: [[key,label,cssVar]], data: {key: [..]}; a tooltip per bar.
+function bars(el, title, buckets, bucket, data, series, opts = {}) {
+  const W = opts.w || 760, H = opts.h || 220, L = 40, R = 8, T = 8, B = 22;
+  const n = buckets.length, tot = buckets.map((_, i) => series.reduce((a, [k]) => a + (data[k][i] || 0), 0));
+  const max = opts.max || niceMax(Math.max(1, ...tot));
+  const bw = (W - L - R) / n, gap = n > 60 ? 0.5 : 2, y = v => T + (H - T - B) * (1 - v / max);
+  let svg = "";
+  for (let g = 0; g <= 4; g++) { const v = max * g / 4;
+    svg += `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`; }
+  // x labels: days at local midnight for hourly data (fewer if crowded), every few days for daily data
+  const marks = bucket === "day" ? buckets.map((_, i) => i).filter(i => i % Math.ceil(n / (W / 90)) === 0)
+    : buckets.map((t, i) => i).filter(i => hourOf(buckets[i]) === 0);
+  const keep = new Set(marks.filter((_, j) => j % Math.ceil(marks.length / Math.max(1, Math.floor(W / 90))) === 0));
+  buckets.forEach((t, i) => {
+    let acc = 0; const x = L + i * bw;
+    for (const [k, , c] of series) { const v = data[k][i] || 0; if (!v) continue;
+      const y0 = y(acc), y1 = y(acc + v); acc += v;
+      svg += `<rect x="${x + gap / 2}" y="${y1}" width="${Math.max(0.5, bw - gap)}" height="${Math.max(0.5, y0 - y1 - (acc < tot[i] ? 1 : 0))}" rx="${bw > 8 ? 2 : 0}" fill="var(${c})"/>`; }
+    if (keep.has(i)) svg += `<text class="axis" x="${bucket === "day" ? x + bw / 2 : x}" y="${H - 6}" text-anchor="${bucket === "day" ? "middle" : "start"}">${esc(dayOf(t))}</text>` +
+      (bucket === "day" ? "" : `<line class="grid-l" x1="${x}" x2="${x}" y1="${H - B}" y2="${H - B + 4}"/>`);
+    svg += `<rect data-i="${i}" x="${x}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>`;
+  });
+  el.innerHTML = `<h3>${esc(title)}</h3>` + (opts.legend === false ? "" : `<div class="legend">${series.map(([, l, c]) => `<span><i style="background:var(${c})"></i>${esc(l)}</span>`).join("")}</div>`) +
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${svg}</svg><div class="tip" hidden></div>`;
+  const tip = $(".tip", el), sv = $("svg", el);
+  sv.onmousemove = ev => { const i = ev.target.dataset && ev.target.dataset.i; if (i == null) { tip.hidden = true; return; }
+    tip.innerHTML = `<strong>${esc(fmtBucket(buckets[i], bucket))}</strong><br>` + series.map(([k, l]) => `${esc(l)}: ${(data[k][i] || 0).toLocaleString()}`).join("<br>");
+    const r = el.getBoundingClientRect(); tip.hidden = false;
+    tip.style.left = Math.min(ev.clientX - r.left + 12, r.width - tip.offsetWidth - 4) + "px"; tip.style.top = (ev.clientY - r.top + 12) + "px"; };
+  sv.onmouseleave = () => tip.hidden = true;
+}
+async function loadAnalytics() {
+  const days = +$("#a-range").value, bucket = days > 7 ? "day" : "hour";
+  const p = new URLSearchParams({days, bucket}); if (SITE()) p.set("site", SITE()); if ($("#a-camera").value) p.set("camera", $("#a-camera").value);
+  const d = await api("/api/analytics?" + p);
+  const sum = k => d.total[k].reduce((a, b) => a + b, 0);
+  const f = Object.values(d.funnel), fsum = k => f.reduce((a, x) => a + x[k], 0);
+  const stats = [["Motion (gate openings)", sum("motion")], ["Detections (Hailo)", sum("hailo")], ["Kept by the model", sum("real")],
+    ["Rejected by the model", sum("rejected")], ["Alerts", sum("alerts")], ["Marked false alarm", fsum("false_alarm")]];
+  $("#a-stats").innerHTML = stats.map(([l, n]) => `<div class="stat"><div class="n">${n.toLocaleString()}</div><div class="l">${esc(l)}</div></div>`).join("");
+  const where = $("#a-camera").value || (SITE() ? "site " + SITE() : "all sites");
+  bars($("#a-main"), `Detections over time, ${where}, split by what the cloud model decided`, d.buckets, bucket, d.total, SERIES);
+  bars($("#a-motion"), `Motion gate openings (Tier 0), ${where}`, d.buckets, bucket, d.total, [["motion", "Gate openings", "--c-motion"]], {h: 160, legend: false});
+  const cams = Object.entries(d.cameras);
+  const cmax = niceMax(Math.max(1, ...cams.flatMap(([, s]) => d.buckets.map((_, i) => SERIES.reduce((a, [k]) => a + s[k][i], 0)))));
+  $("#a-cams").innerHTML = cams.length ? "" : `<div class="empty">No activity in this range.</div>`;
+  for (const [cam, s] of cams) { const el = document.createElement("div"); el.className = "chart"; $("#a-cams").appendChild(el);
+    bars(el, cam, d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
+  const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
+  $("#a-funnel").innerHTML = `<tr><th>Camera</th><th class="num">Motion</th><th class="num">Detections</th><th class="num">Kept</th>
+    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th></tr>` +
+    Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
+      <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
+      <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td></tr>`).join("");
+  $("#a-note").textContent = Object.keys(d.labels).length ? "Hailo labels: " + Object.entries(d.labels).slice(0, 6).map(([k, v]) => `${k} ${v.toLocaleString()}`).join(", ") : "";
+}
+["a-range", "a-camera"].forEach(id => $("#" + id).onchange = loadAnalytics);
 
 // ---- rules
 const FAMILIES = ["person", "vehicle", "bicycle", "animal"];
@@ -404,11 +644,15 @@ async function loadHealth() {
 }
 
 api("/api/facets").then(f => {
-  TZ = f.tz || TZ;
-  $("#f-camera").innerHTML += f.cameras.map(c => `<option>${esc(c)}</option>`).join("");
+  TZ = f.tz || TZ; FACETS = f;
+  $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
+  $("#site").hidden = f.sites.length < 2 && !f.sites.length;
+  let st = ""; try { st = localStorage.getItem("cvkit-site") || ""; } catch (e) {}
+  if (f.sites.includes(st)) $("#site").value = st;
+  fillCameraSelects();
 }).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "rules", "storage", "health"].includes(h)) t = h;
+  const h = location.hash.slice(1); if (["events", "cameras", "analytics", "rules", "storage", "health"].includes(h)) t = h;
   show(t);
 });
 </script>
