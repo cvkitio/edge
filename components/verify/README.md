@@ -14,7 +14,7 @@ Tier 2  only Tier 1 start events    vision model via OpenRouter (nas01)   <- thi
 1. A durable pull consumer (`verify`) on the hub's `DETECT` stream receives `events.detect.*` start events.
 2. Events are collected for `batch_window_s` (4 s). Within a window, events from cameras in the same
    `groups` entry with the same label family become one check, using the highest-scoring snapshot.
-   The three AU01 hall cameras see one worker as one check and one alert. A real verdict covers the
+   The three hall cameras at the first site see one worker as one check and one alert. A real verdict covers the
    rest of the group. A rejection covers only the event that was checked: the next one is checked too
    (up to `max_checks_per_group`), so a false box with a high score can't hide a real person.
 3. The model gets the snapshot (with the detector's box drawn on it) and a zoomed crop of the box, and

@@ -20,7 +20,7 @@ type Pipeline struct {
 	js        nats.JetStreamContext
 	conn      *nats.Conn
 	site      string
-	id        string // durable consumer name, e.g. "postproc-au01-0"
+	id        string // durable consumer name, e.g. "postproc-site1-0"
 }
 
 // Config holds the pipeline configuration.

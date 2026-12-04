@@ -1,11 +1,11 @@
 #!/bin/bash
-# Deployment script for emd-agent to au01-0 K8s cluster
+# Deployment script for emd-agent to site1-0 K8s cluster
 set -euo pipefail
 
 NAMESPACE="emd"
 IMAGE="${IMAGE:-emd-agent:phase2-mvp}"
 
-echo "==> Deploying emd-agent to au01-0 cluster"
+echo "==> Deploying emd-agent to site1-0 cluster"
 echo "    Image: $IMAGE"
 echo "    Namespace: $NAMESPACE"
 echo

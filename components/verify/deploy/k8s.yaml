@@ -43,8 +43,8 @@ data:
     clip_limit_bytes = 4000000000          # emd [disk] max_bytes_per_camera x 1 camera
 
     [groups]
-    # AU01: these three look at the same hall, so one person is one check and one alert.
-    au01-hall = ["axis-81-2", "axis-81-3", "axis-81-12"]
+    # These three look at the same hall, so one person is one check and one alert.
+    hall = ["axis-81-2", "axis-81-3", "axis-81-12"]
 
     [[alert]]
     name = "person after hours"

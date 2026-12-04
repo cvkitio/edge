@@ -58,10 +58,10 @@ def test_rule_hours_wrap_midnight():
 
 def test_cooldown_per_group():
     a = alerts.Alerter([alerts.Rule(labels=["person"], cooldown_s=300)])
-    assert a.due("axis-81-2", "au01.hall", "person", 0.9, True)
-    assert not a.due("axis-81-3", "au01.hall", "person", 0.9, True)  # same group: cooled down
-    assert a.due("axis-82-1", "au01.axis-82-1", "person", 0.9, True)
-    assert not a.due("axis-82-2", "au01.axis-82-2", "vehicle", 0.9, True)  # no rule for vehicles
+    assert a.due("axis-81-2", "site1.hall", "person", 0.9, True)
+    assert not a.due("axis-81-3", "site1.hall", "person", 0.9, True)  # same group: cooled down
+    assert a.due("axis-82-1", "site1.axis-82-1", "person", 0.9, True)
+    assert not a.due("axis-82-2", "site1.axis-82-2", "vehicle", 0.9, True)  # no rule for vehicles
 
 
 class FakeMsg:
@@ -81,9 +81,9 @@ class FakeJS:
 
 
 def start(cam, label, conf, eid):
-    return {"kind": "start", "site": "au01", "camera": cam, "label": label, "max_confidence": conf,
+    return {"kind": "start", "site": "site1", "camera": cam, "label": label, "max_confidence": conf,
             "bbox": [0.1, 0.1, 0.2, 0.3], "event_id": eid, "ts": "2026-11-26T00:11:27.182+00:00",
-            "snapshot": {"subject": f"snapshots.au01.{cam}.{eid}"}}
+            "snapshot": {"subject": f"snapshots.site1.{cam}.{eid}"}}
 
 
 def test_dedupe_one_call_per_group_and_alert(monkeypatch):
@@ -182,12 +182,12 @@ def test_public_report_hides_site(tmp_path):
     rec = {"stamp": "2026-12-01-0630", "n_cases": 1, "n_real": 1, "spent": 2.4, "repeats": 1, "summary": rows,
            "results": [res], "pick": {"best": "a/m", "value": "a/m", "fast": "a/m", "rule": run.pick(rows)["rule"]}}
     priv = publish.page(rec, [{"stamp": "x", "value": "a/m", "best": "a/m", "n_models": 1, "spent": 1}])
-    assert "AU01" in priv and "Runs" in priv
+    assert "site cameras" in priv and "Runs" in priv
     d = report.write(rec, [case], tmp_path)
     assert d.name == "2026-12-01" and (d / "cases" / "real-01-crop.jpg").exists()
     for page in ("index.html", "method.html"):
         text = (d / page).read_text()
-        for word in ("AU01", "au01", "axis-81", "NATS", "tank row", "tree/main"):
+        for word in ("axis-81", "NATS", "tank row", "tree/main"):
             assert word not in text, (page, word)
     method = (d / "method.html").read_text()
     assert "a worker walks past" in method and "camera A" in method and 'src="cases/real-01.jpg"' in method
