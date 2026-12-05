@@ -75,7 +75,8 @@ class ConsoleConfig:
     config_rules: list[dict] = field(default_factory=list)   # [[alert]] tables: in force until KV has rules
     fallback_model: str = ""                                  # cvkit-verify's `fallback`
     count_batch: int = 500          # DETECT events per fetch when counting for the analytics
-    count_pause_s: float = 0.2      # pause between fetches: the first replay of 30 days takes a few minutes, gently
+    count_pause_s: float = 0.2
+    app_dir: str = "/host/srv-data/cvkit/viewer-web"   # the viewer app's web build (cvkitio/viewer tool/deploy-web.sh)      # pause between fetches: the first replay of 30 days takes a few minutes, gently
 
 
 def load(path: str) -> ConsoleConfig:
@@ -643,6 +644,25 @@ class Console:
             return web.Response(text=html, content_type="text/html",
                                 headers={"Cache-Control": "no-cache", "X-Frame-Options": "DENY",
                                          "Referrer-Policy": "no-referrer"})
+
+        @r.get("/app")
+        async def app_root(_):
+            raise web.HTTPFound("/app/")
+
+        @r.get("/app/{tail:.*}")
+        async def viewer_app(req):
+            """The viewer app (Flutter web) with SPA fallback: unknown paths get index.html so deep links work."""
+            root = os.path.realpath(self.cfg.app_dir)
+            tail = req.match_info["tail"]
+            path = os.path.realpath(os.path.join(root, tail))
+            if not path.startswith(root + os.sep) or not os.path.isfile(path):
+                path = os.path.join(root, "index.html")
+                if not os.path.isfile(path):
+                    raise web.HTTPNotFound(text="viewer app not deployed (cvkitio/viewer tool/deploy-web.sh)")
+            name = os.path.basename(path)
+            fresh = name in ("index.html", "flutter_service_worker.js", "flutter_bootstrap.js", "version.json",
+                             "manifest.json", "firebase-messaging-sw.js")
+            return web.FileResponse(path, headers={"Cache-Control": "no-cache" if fresh else "public, max-age=3600"})
 
         @r.get("/api/events")
         async def events(req):
