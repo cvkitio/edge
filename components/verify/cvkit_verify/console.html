@@ -4,43 +4,52 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>cvkit console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e0703a' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
 <style>
 :root {
-  --bg: #f6f7f9; --surface: #ffffff; --surface-2: #eef0f3; --line: #dde1e6;
-  --ink: #16191d; --ink-2: #4a525c; --ink-3: #737c87;
-  --accent: #2458d6; --accent-ink: #ffffff;
+  --bg: #fbfaf8; --surface: #ffffff; --surface-2: #f3f0eb; --line: #e6e3de;
+  --ink: #1a1d22; --ink-2: #474c55; --ink-3: #626875;
+  --accent: #c0612b; --accent-ink: #ffffff;
   --good: #1f7a3d; --good-bg: #e3f3e8; --warn: #8a5a00; --warn-bg: #fdf1d8;
-  --bad: #b3261e; --bad-bg: #fbe5e3; --info-bg: #e6edfb;
-  --bar: #2458d6; --bar-track: #e4e8ee;
-  --c-kept: #2458d6; --c-rejected: #9aa3ad; --c-unverified: #c98a00; --c-motion: #16807c; --c-alert: #b3261e; --c-hailo: #c2477e; --c-cost: #2458d6;
+  --bad: #b3261e; --bad-bg: #fbe5e3; --info-bg: #fbeee4;
+  --bar: #c0612b; --bar-track: #ece8e2;
+  --c-kept: #2458d6; --c-rejected: #9aa3ad; --c-unverified: #c98a00; --c-motion: #16807c; --c-alert: #b3261e; --c-hailo: #c2477e; --c-cost: #c0612b;
   --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f1216; --surface: #171b21; --surface-2: #1f252d; --line: #2b323c;
-    --ink: #e8ebef; --ink-2: #b4bcc6; --ink-3: #8a94a0;
-    --accent: #7ea2ff; --accent-ink: #0b1020;
+    --bg: #0f1114; --surface: #161a1f; --surface-2: #1d2228; --line: #262b33;
+    --ink: #e8eaee; --ink-2: #bcc2cb; --ink-3: #9aa1ad;
+    --accent: #ec8a50; --accent-ink: #14100c;
     --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
-    --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
-    --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #7ea2ff;
+    --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #33231a;
+    --bar: #ec8a50; --bar-track: #262b33; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #ec8a50;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f1216; --surface: #171b21; --surface-2: #1f252d; --line: #2b323c;
-  --ink: #e8ebef; --ink-2: #b4bcc6; --ink-3: #8a94a0;
-  --accent: #7ea2ff; --accent-ink: #0b1020;
+  --bg: #0f1114; --surface: #161a1f; --surface-2: #1d2228; --line: #262b33;
+  --ink: #e8eaee; --ink-2: #bcc2cb; --ink-3: #9aa1ad;
+  --accent: #ec8a50; --accent-ink: #14100c;
   --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
-  --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
-  --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #7ea2ff;
+  --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #33231a;
+  --bar: #ec8a50; --bar-track: #262b33; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #ec8a50;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
-  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  font: 15px/1.5 "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased; }
+.mono, .when, .stat .n, td.num, .chart .axis, .age { font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace; }
 header { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
 .bar { max-width: 1280px; margin: 0 auto; padding: 10px 16px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.brand { font-weight: 650; letter-spacing: -.01em; }
-.brand small { color: var(--ink-3); font-weight: 450; margin-left: 6px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
+.brand svg { width: 24px; height: 24px; color: var(--accent); }
+.brand small { color: var(--accent); font: 500 12px "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .08em;
+  text-transform: uppercase; margin-left: 2px; }
+nav button[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
 nav { display: flex; gap: 4px; flex-wrap: wrap; }
 nav button { border: 0; background: none; color: var(--ink-2); padding: 7px 12px; border-radius: 8px; font: inherit; cursor: pointer; }
 nav button[aria-selected="true"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
@@ -143,7 +152,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 <body>
 <header>
   <div class="bar">
-    <div class="brand">cvkit <small>console</small></div>
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>cvkit <small>console</small></div>
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
       <button role="tab" data-tab="cameras">Cameras</button>
