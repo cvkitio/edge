@@ -448,6 +448,7 @@ class Console:
             e["cost"] += cost
             lab = by_label[(mode, fam)]
             lab["events"] += 1
+            lab["cost"] += cost
             if mode == "cloud":
                 if st in ("real", "rejected"):
                     e["checked"] += 1
@@ -481,6 +482,11 @@ class Console:
         cost = {"total": round(cost_total, 4), "calls": calls, "days": round(span_days, 2),
                 "per_day": round(cost_total / span_days, 4), "per_30_days": round(cost_total / span_days * 30, 2),
                 "per_call": round(cost_total / calls, 5) if calls else None,
+                # every Hailo detection while the cloud was on (deduped ones ride on one call, so this is below per_call)
+                "per_detection": (round(eff["cloud"]["cost"] / eff["cloud"]["events"], 6)
+                                  if eff["cloud"]["events"] else None),
+                "per_1000_detections": (round(eff["cloud"]["cost"] / eff["cloud"]["events"] * 1000, 3)
+                                        if eff["cloud"]["events"] else None),
                 "per_alert": round(eff["cloud"]["cost"] / alerts_cloud, 4) if alerts_cloud else None,
                 "per_rejection": (round(eff["cloud"]["cost"] / eff["cloud"]["rejected"], 4)
                                   if eff["cloud"]["rejected"] else None),

@@ -388,6 +388,7 @@ def test_console_cost_and_effectiveness():
     c.reviews["e4"] = {"mark": "false_alarm"}
     a = c.analytics(days=1)
     assert a["cost"]["total"] == 0.005 and a["cost"]["calls"] == 3
+    assert a["cost"]["per_detection"] == round(0.004 / 3, 6)     # cloud-on spend over its 3 detections
     assert a["funnel"]["camA"]["hailo_only"] == 2
     cl, ha = a["effectiveness"]["cloud"], a["effectiveness"]["hailo"]
     assert (cl["checked"], cl["real"], cl["rejected"], cl["rejected_correct"], cl["alerts"]) == (3, 2, 1, 1, 1)

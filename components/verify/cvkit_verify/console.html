@@ -579,13 +579,14 @@ async function loadAnalytics() {
     bars(el, cam, d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
   const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
   $("#a-funnel").innerHTML = `<tr><th>Camera</th><th class="num">Motion</th><th class="num">Detections</th><th class="num">Kept</th>
-    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Hailo only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th></tr>` +
+    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Hailo only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
     Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
       <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${x.hailo_only}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
-      <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td><td class="num">${usd(x.cost)}</td></tr>`).join("");
+      <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td><td class="num">${usd(x.cost)}</td>
+      <td class="num">${x.real + x.rejected + x.unverified ? usd(x.cost / (x.real + x.rejected + x.unverified)) : "–"}</td></tr>`).join("");
   const c = d.cost;
   $("#a-cost-stats").innerHTML = [["Spent in this range", usd(c.total)], ["Per day", usd(c.per_day)], ["Per 30 days at this rate", usd(c.per_30_days)],
-    ["Per model call", usd(c.per_call)], ["Per alert (cloud on)", usd(c.per_alert)], ["Per false alarm it caught", usd(c.per_rejection)],
+    ["Per detection (cloud on)", usd(c.per_detection)], ["Per 1,000 detections", usd(c.per_1000_detections)], ["Per model call", usd(c.per_call)], ["Per alert (cloud on)", usd(c.per_alert)], ["Per false alarm it caught", usd(c.per_rejection)],
     ["Today / daily cap", c.today == null ? "–" : `${usd(c.today)} / ${usd(c.budget_per_day)}`]]
     .map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`).join("");
   bars($("#a-cost"), `Model cost over time, ${where}`, d.buckets, bucket, d.total, [["cost", "Cost", "--c-cost"]], {h: 160, legend: false, fmt: usd});
@@ -606,10 +607,11 @@ async function loadAnalytics() {
     <tr><td>Not checked (budget, API down)</td><td class="num">${g(cl, "unverified").toLocaleString()}</td><td class="num muted">n/a</td></tr>
     <tr><td>Cost</td><td class="num">${usd(g(cl, "cost"))}</td><td class="num">${usd(g(ha, "cost"))}</td></tr>`;
   const labs = E.labels.filter(x => x.events);
-  $("#a-cmp-labels").innerHTML = `<tr><th>Hailo label</th><th>Mode</th><th class="num">Detections</th><th class="num">Hailo right, by the model</th></tr>` +
+  $("#a-cmp-labels").innerHTML = `<tr><th>Hailo label</th><th>Mode</th><th class="num">Detections</th><th class="num">Hailo right, by the model</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
     (labs.length ? labs.map(x => `<tr><td>${esc(x.label)}</td><td>${x.mode === "cloud" ? "cloud on" : "cloud off (sampled)"}</td>
-      <td class="num">${x.events.toLocaleString()}</td><td class="num">${share(x.real || 0, x.checked || 0)}</td></tr>`).join("")
-      : `<tr><td colspan="4" class="muted">No detections in this range.</td></tr>`);
+      <td class="num">${x.events.toLocaleString()}</td><td class="num">${share(x.real || 0, x.checked || 0)}</td>
+      <td class="num">${usd(x.cost || 0)}</td><td class="num">${x.mode === "cloud" ? usd((x.cost || 0) / x.events) : "–"}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="muted">No detections in this range.</td></tr>`);
   $("#a-note").textContent = Object.keys(d.labels).length ? "Hailo labels: " + Object.entries(d.labels).slice(0, 6).map(([k, v]) => `${k} ${v.toLocaleString()}`).join(", ") : "";
 }
 ["a-range", "a-camera"].forEach(id => $("#" + id).onchange = loadAnalytics);
