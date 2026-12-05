@@ -13,6 +13,12 @@ Cost scales with activity, not cameras: only start events are checked, overlappi
 events are published as unverified and rules with ``unverified = true`` still alert, so a person is never
 silently dropped.
 
+Cloud on/off: KV ``cvkit_verify.cloud`` holds {"enabled": bool, "sample_pct": 0..100}, set from cvkit-console.
+With the cloud off, the Hailo's detections decide alone (status ``hailo``): rules alert on the Tier 1 label and
+score, and nothing is spent, except that ``sample_pct`` of them are still sent to the model *after* the alert
+decision, purely to measure how often the Hailo is right (the verdict is stored as ``shadow`` on the event and
+changes nothing). The console's Analytics compares the two modes.
+
 The model comes from NATS KV ``cvkit_verify.model`` (written by the monthly benchmark's best-value pick),
 else ``model`` in the config. The OpenRouter key is OPENROUTER_API_KEY.
 
@@ -27,6 +33,7 @@ import datetime as dt
 import json
 import logging
 import os
+import random
 import signal
 import time
 import tomllib
@@ -86,6 +93,8 @@ class Verifier:
         self.day, self.spent = dt.date.today(), 0.0
         self.stats = defaultdict(int)
         self.budget_warned = False
+        self.cloud = {"enabled": True, "sample_pct": 0.0}   # from KV ``cloud``; see the module doc
+        self.tasks: set[asyncio.Task] = set()
 
     def group_of(self, site: str, cam: str) -> str:
         return f"{site}.{self.cam_group.get(cam, cam)}"
@@ -131,6 +140,16 @@ class Verifier:
         if m != self.model:
             log.info("model %s -> %s", self.model, m)
         self.model = m
+        try:
+            c = parse_cloud((await self.kv.get("cloud")).value)
+        except (KeyNotFoundError, KeyDeletedError):
+            c = {"enabled": True, "sample_pct": 0.0}
+        except Exception as ex:  # noqa: BLE001  bad value or NATS hiccup: keep the current setting
+            log.warning("cloud setting: %s; keeping %s", ex, self.cloud)
+            c = self.cloud
+        if c != self.cloud:
+            log.info("cloud %s -> %s", self.cloud, c)
+        self.cloud = c
         try:
             e = await self.kv.get("rules")
         except Exception:  # noqa: BLE001  no key: keep the config rules
@@ -185,6 +204,9 @@ class Verifier:
             fam = vision.FAMILY.get(d["label"], d["label"])
             groups[(self.group_of(d["site"], d["camera"]), fam)].append(d)
         self.stats["events"] += len(batch)
+        if not self.cloud["enabled"]:
+            await asyncio.gather(*(self.hailo_only(js, k[0], d) for k, d in groups.items()))
+            return
 
         async def one(key, docs):
             # Check the highest-scoring event first. A real verdict covers the rest of the group (the
@@ -227,6 +249,56 @@ class Verifier:
 
         await asyncio.gather(*(one(k, d) for k, d in groups.items()))
 
+    async def hailo_only(self, js, group: str, docs: list[dict]) -> None:
+        """Cloud off: the Hailo's detection decides. Optionally sample one in ``sample_pct`` for a shadow check."""
+        docs = sorted(docs, key=lambda d: -float(d.get("max_confidence") or d.get("confidence") or 0))
+        rep = docs[0]
+        jpeg = await self.snapshot(js, rep)
+        self.stats["hailo"] += len(docs)
+        await self.publish(js, group, docs, rep, None, "hailo", "cloud off", jpeg)
+        if (jpeg is None or not self.key or random.random() * 100 >= self.cloud["sample_pct"]
+                or not self._budget_left()):
+            return
+        # In the background: the next window's alerts must not wait for a measurement.
+        t = asyncio.create_task(self.shadow(js, group, rep, jpeg))
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+
+    async def shadow(self, js, group: str, rep: dict, jpeg: bytes) -> None:
+        try:
+            v = await asyncio.to_thread(self._check, jpeg, rep)
+            self.spent += v.cost
+            self.stats["calls"] += 1
+            self.stats["shadow"] += 1
+            out = self.verified_doc(group, rep, rep, None, "hailo", "cloud off")
+            out["cost"] = round(v.cost, 6)
+            out["shadow"] = {"ok": v.ok, "real": v.real if v.ok else None, "label": v.label, "confidence": v.confidence,
+                             "description": v.description, "model": v.model, "cost": round(v.cost, 6),
+                             "latency_s": round(v.seconds, 2), "error": v.error}
+            await js.publish(f"events.verified.{rep['site']}.{rep['camera']}", json.dumps(out).encode(),
+                             headers={"Nats-Msg-Id": f"{rep['event_id']}:shadow"})
+        except Exception:  # noqa: BLE001  a measurement; never let it take the service down
+            log.exception("shadow check of %s failed", rep.get("event_id"))
+
+    def verified_doc(self, group: str, d: dict, rep: dict, v: vision.Verdict | None, status: str, reason: str) -> dict:
+        ok = bool(v and v.ok)
+        verdict = None
+        if ok:
+            verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
+                       "description": v.description}
+        return {"schema": "cvkit.verified.v1", "event_id": d["event_id"], "site": d["site"],
+                "camera": d["camera"], "edge": d.get("edge"), "ts": d["ts"],
+                "verified_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
+                "claim": {"label": d["label"], "confidence": d.get("max_confidence"), "bbox": d["bbox"],
+                          "model": d.get("model")},
+                "mode": "hailo" if status == "hailo" else "cloud",
+                "status": status, "reason": reason, "real": v.real if ok else None, "verdict": verdict,
+                "model": v.model if v else None, "fallback_from": v.fallback_from if v else None,
+                # the call's cost sits on the event that was sent; events deduped onto it cost nothing extra
+                "cost": round(v.cost, 6) if (v and d is rep) else 0,
+                "latency_s": round(v.seconds, 2) if v else None, "group": group,
+                "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot")}
+
     async def publish(self, js, group: str, docs: list[dict], rep: dict, v: vision.Verdict | None,
                       status: str, reason: str, jpeg: bytes | None) -> None:
         real = v.real if (v and v.ok) else None
@@ -236,29 +308,24 @@ class Verifier:
             verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
                        "description": v.description}
         for d in docs:
-            out = {"schema": "cvkit.verified.v1", "event_id": d["event_id"], "site": d["site"],
-                   "camera": d["camera"], "edge": d.get("edge"), "ts": d["ts"],
-                   "verified_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
-                   "claim": {"label": d["label"], "confidence": d.get("max_confidence"), "bbox": d["bbox"],
-                             "model": d.get("model")},
-                   "status": status, "reason": reason, "real": real, "verdict": verdict,
-                   "model": v.model if v else None, "fallback_from": v.fallback_from if v else None,
-                   "cost": round(v.cost, 6) if v else 0,
-                   "latency_s": round(v.seconds, 2) if v else None, "group": group,
-                   "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot")}
+            out = self.verified_doc(group, d, rep, v, status, reason)
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),
                              headers={"Nats-Msg-Id": f"{d['event_id']}:verified"})
         self.stats["dropped" if real is False else "kept"] += len(docs)
         if real is False:
             log.info("%s %s rejected: %s", rep["camera"], rep["label"], v.description if v else "")
             return
-        conf = v.confidence if (v and v.ok) else 0.0
-        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified")
+        hailo = status == "hailo"
+        conf = (v.confidence if (v and v.ok)
+                else float(rep.get("max_confidence") or rep.get("confidence") or 0) if hailo else 0.0)
+        # Hailo-only counts as a decision (rules match on the Tier 1 score), not as "couldn't verify".
+        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified" or hailo)
         if not rule:
             return
         cams = sorted({d["camera"] for d in docs})
-        title = f"cvkit {rep['site']}: {label} on {', '.join(cams)}" + ("" if status == "verified" else " (unverified)")
-        text = (v.description if (v and v.ok) else f"Tier 1 saw {rep['label']} ({reason})")
+        title = f"cvkit {rep['site']}: {label} on {', '.join(cams)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
+        text = (v.description if (v and v.ok) else
+                f"Hailo saw {rep['label']} ({conf:.0%})" if hailo else f"Tier 1 saw {rep['label']} ({reason})")
         local = dt.datetime.fromisoformat(rep["ts"]).astimezone(self.alerter.tz).strftime("%H:%M:%S")
         text = f"{local} {text}"
         alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": rep["site"], "cameras": cams,
@@ -312,16 +379,26 @@ class Verifier:
             for m in msgs:
                 await m.ack()
             now = time.monotonic()
-            if now - last_model > 60:
+            if now - last_model > 15:
                 last_model = now
                 await self.refresh_model()
             if now - last_status > self.cfg.status_interval_s:
                 last_status = now
+                self._budget_left()   # roll the day over even when idle
                 doc = {"model": self.model, "spent_today": round(self.spent, 4), "budget": self.cfg.max_usd_day,
-                       **self.stats}
+                       "cloud": self.cloud, **self.stats}
                 log.info("status %s", json.dumps(doc))
                 await nc.publish("verify.status", json.dumps(doc).encode())
         await nc.drain()
+
+
+def parse_cloud(raw: bytes | str) -> dict:
+    """The KV ``cloud`` setting from untrusted JSON; raises ValueError when it isn't one."""
+    d = json.loads(raw)
+    if not isinstance(d, dict):
+        raise ValueError("cloud setting must be a JSON object")
+    pct = float(d.get("sample_pct") or 0)
+    return {"enabled": bool(d.get("enabled", True)), "sample_pct": min(100.0, max(0.0, pct))}
 
 
 def main() -> None:

@@ -282,8 +282,8 @@ def test_console_counts_and_analytics():
     c.index.add("alerts.s1.camA", {"event_id": "e1"})
     c.reviews["e1"] = {"mark": "false_alarm"}
     a = c.analytics(days=1)
-    assert a["funnel"]["camA"] == {"motion": 1, "hailo": 1, "real": 1, "rejected": 0, "unverified": 0, "alerts": 1,
-                                   "correct": 0, "false_alarm": 1}
+    assert a["funnel"]["camA"] == {"motion": 1, "hailo": 1, "real": 1, "rejected": 0, "unverified": 0, "hailo_only": 0,
+                                   "alerts": 1, "correct": 0, "false_alarm": 1, "cost": 0.0, "calls": 0}
     assert a["funnel"]["camB"]["rejected"] == 1 and a["sites"] == ["s1", "s2"] and a["labels"] == {"person": 1}
     assert sum(a["total"]["hailo"]) == 1 and len(a["buckets"]) >= 24
     only = c.analytics(site="s2", days=1)
@@ -311,3 +311,86 @@ def test_superres_crop_and_fallback(tmp_path, monkeypatch):
     assert im.width % 4 == 0 and 600 < im.width < 700      # the box (96 px) plus 35% each side, times 4
     with pytest.raises(ValueError):
         superres.zoom(buf.getvalue(), [0.5, 0.5, 0.501, 0.501])
+
+
+def test_cloud_off_hailo_decides_alerts_and_spends_nothing(monkeypatch):
+    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"], min_confidence=0.5, unverified=False)]))
+    v.key = "k"
+    v.cloud = {"enabled": False, "sample_pct": 0.0}
+    monkeypatch.setattr(vision, "verify", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call")))
+    monkeypatch.setattr(alerts.Alerter, "push", lambda self, *a: [])
+    js = FakeJS()
+    asyncio.run(v.process(js, [start("axis-81-2", "person", 0.7, "e1"), start("axis-82-2", "dog", 0.9, "e2")]))
+    ver = {d["event_id"]: d for s, d in js.published if s.startswith("events.verified.")}
+    assert ver["e1"]["status"] == "hailo" and ver["e1"]["mode"] == "hailo" and ver["e1"]["real"] is None
+    assert ver["e1"]["cost"] == 0 and v.spent == 0
+    al = [d for s, d in js.published if s.startswith("alerts.")]
+    assert len(al) == 1 and al[0]["status"] == "hailo" and al[0]["label"] == "person"   # dog: no rule
+
+
+def test_cloud_off_samples_a_shadow_check(monkeypatch):
+    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"])]))
+    v.key = "k"
+    v.cloud = {"enabled": False, "sample_pct": 100.0}
+    monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
+        model, True, real=False, label="none", confidence=0.8, description="a coat on a hook", cost=0.0002))
+    monkeypatch.setattr(alerts.Alerter, "push", lambda self, *a: [])
+    js = FakeJS()
+
+    async def go():
+        await v.process(js, [start("axis-81-2", "person", 0.7, "e1")])
+        await asyncio.gather(*v.tasks)
+    asyncio.run(go())
+    ver = [d for s, d in js.published if s.startswith("events.verified.")]
+    assert len(ver) == 2 and "shadow" not in ver[0]
+    assert ver[1]["shadow"]["real"] is False and ver[1]["cost"] == 0.0002 and ver[1]["status"] == "hailo"
+    assert [d for s, d in js.published if s.startswith("alerts.")]       # the alert went out regardless
+    assert v.spent == 0.0002
+
+
+def test_dedupe_cost_only_on_the_checked_event(monkeypatch):
+    v = service.Verifier(service.Config(groups={"hall": ["a", "b"]}, rules=[]))
+    v.key = "k"
+    monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
+        model, True, real=True, label="person", confidence=0.9, cost=0.001))
+    js = FakeJS()
+    asyncio.run(v.process(js, [start("a", "person", 0.6, "e1"), start("b", "person", 0.8, "e2")]))
+    cost = {d["event_id"]: d["cost"] for s, d in js.published if s.startswith("events.verified.")}
+    assert cost == {"e2": 0.001, "e1": 0}
+
+
+def test_parse_cloud():
+    assert service.parse_cloud('{"enabled": false, "sample_pct": 250}') == {"enabled": False, "sample_pct": 100.0}
+    assert service.parse_cloud("{}") == {"enabled": True, "sample_pct": 0.0}
+    import pytest
+    with pytest.raises(ValueError):
+        service.parse_cloud("[1]")
+
+
+def test_console_cost_and_effectiveness():
+    import datetime as dt
+    import time
+
+    from cvkit_verify.console import Console, ConsoleConfig
+    c = Console(ConsoleConfig())
+    iso = dt.datetime.fromtimestamp(time.time() - 3600, dt.timezone.utc).isoformat()
+    ev = lambda eid, **k: {"event_id": eid, "site": "s1", "camera": "camA", "ts": iso,  # noqa: E731
+                           "claim": {"label": "person"}, **k}
+    c.index.add("events.verified.s1.camA", ev("e1", real=True, status="verified", cost=0.002))
+    c.index.add("events.verified.s1.camA", ev("e2", real=True, status="verified", cost=0.002, dedupe_of="e1"))  # old copy
+    c.index.add("events.verified.s1.camA", ev("e3", real=False, status="verified", cost=0.002))
+    c.index.add("events.verified.s1.camA", ev("e4", real=None, status="hailo", mode="hailo", cost=0))
+    c.index.add("events.verified.s1.camA", ev("e5", real=None, status="hailo", mode="hailo", cost=0.001,
+                                              shadow={"real": True}))
+    c.index.add("alerts.s1.camA", {"event_id": "e1"})
+    c.index.add("alerts.s1.camA", {"event_id": "e4"})
+    c.reviews["e3"] = {"mark": "correct"}          # the model rejected something real
+    c.reviews["e4"] = {"mark": "false_alarm"}
+    a = c.analytics(days=1)
+    assert a["cost"]["total"] == 0.005 and a["cost"]["calls"] == 3
+    assert a["funnel"]["camA"]["hailo_only"] == 2
+    cl, ha = a["effectiveness"]["cloud"], a["effectiveness"]["hailo"]
+    assert (cl["checked"], cl["real"], cl["rejected"], cl["rejected_correct"], cl["alerts"]) == (3, 2, 1, 1, 1)
+    assert (ha["events"], ha["alerts"], ha["false_alarm"], ha["shadow"], ha["shadow_real"]) == (2, 1, 1, 1, 1)
+    rows, _ = c.index.query(status="hailo")
+    assert [r["event_id"] for r in rows] == ["e5"]       # e4 alerted, so its state is "alert"

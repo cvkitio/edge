@@ -6,6 +6,8 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
   Events    every Tier 1 start event and its Tier 2 verdict (hub stream VERIFIED: events.verified.>, alerts.>),
             replayed into memory at start and followed live. Snapshots come from the hub DETECT stream.
             Review marks (false alarm / correct, with a note) live in KV ``cvkit_console``.
+  Analytics the funnel (motion -> Hailo -> cloud -> alerts), what the cloud model costs, and how well the Hailo does
+            alone. The cloud on/off switch is KV ``cvkit_verify.cloud`` (cvkit-verify applies it within 15 s).
   Rules     the alert rules in KV ``cvkit_verify.rules``; cvkit-verify reloads them within a minute.
   Storage   JetStream streams on the hub and on every edge box (through its JetStream domain over the leaf
             link), emd clip storage from each emd-agent's metrics, and free space on nas01's data disk.
@@ -38,7 +40,9 @@ from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
 from . import superres
+from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
+from .service import parse_cloud
 
 log = logging.getLogger("cvkit_console")
 
@@ -141,8 +145,7 @@ class Index:
             lab = (d.get("verdict") or {}).get("label") or (d.get("claim") or {}).get("label", "")
             if label and label not in (lab, (d.get("claim") or {}).get("label")):
                 continue
-            st = ("alert" if eid in self.alerts else
-                  "real" if d.get("real") is True else "rejected" if d.get("real") is False else "unverified")
+            st = state_of(d, eid in self.alerts)
             if status and status != st and not (status == "real" and st == "alert"):
                 continue
             rv = reviews.get(eid, {}).get("mark", "")
@@ -160,8 +163,19 @@ class Index:
         return out, more
 
 
+def state_of(d: dict, alerted: bool) -> str:
+    """alert | real | rejected | hailo (cloud off: the Hailo decided) | unverified (the model couldn't be asked)."""
+    if alerted:
+        return "alert"
+    if d.get("real") is True:
+        return "real"
+    if d.get("real") is False:
+        return "rejected"
+    return "hailo" if d.get("status") == "hailo" else "unverified"
+
+
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
-STAGES = ("motion", "hailo", "real", "rejected", "unverified", "alerts")
+STAGES = ("motion", "hailo", "real", "rejected", "unverified", "hailo_only", "alerts")
 
 
 def _epoch(ts) -> float | None:
@@ -215,6 +229,7 @@ class Console:
         self.counts = Counts()
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
 
     # -- NATS ----------------------------------------------------------------
     async def connect(self) -> None:
@@ -231,6 +246,7 @@ class Console:
             await self.js.subscribe(subj, stream=self.cfg.verified_stream, ordered_consumer=True,
                                     cb=self._on_msg, config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL))
         await self.nc.subscribe("edge.status.>", cb=self._on_status)
+        await self.nc.subscribe("verify.status", cb=self._on_verify_status)
         asyncio.create_task(self._count_detect())
 
     async def _count_detect(self) -> None:
@@ -272,6 +288,12 @@ class Console:
         d["_received"] = time.time()
         self.edge_status[(str(d.get("site", "")), str(d.get("edge", "")))] = d
 
+    async def _on_verify_status(self, m) -> None:
+        try:
+            self.verify_status = {**json.loads(m.data), "_received": time.time()}
+        except ValueError:
+            pass
+
     async def _on_msg(self, m) -> None:
         try:
             self.index.add(m.subject, json.loads(m.data))
@@ -307,8 +329,7 @@ class Console:
             d = self.index.events[eid]
             k = (d.get("site", ""), d.get("camera", ""))
             if k not in last:
-                st = ("alert" if eid in self.index.alerts else "real" if d.get("real") is True
-                      else "rejected" if d.get("real") is False else "unverified")
+                st = state_of(d, eid in self.index.alerts)
                 last[k] = {"event_id": eid, "ts": d.get("ts"), "state": st,
                            "label": ((d.get("verdict") or {}).get("label") if (d.get("verdict") or {}).get("label")
                                      not in (None, "", "none") else (d.get("claim") or {}).get("label"))}
@@ -375,12 +396,15 @@ class Console:
                 keys.append(k)
             t += 3600
         pos = {k: i for i, k in enumerate(keys)}
-        zero = lambda: {s: [0] * len(keys) for s in STAGES}   # noqa: E731
+        zero = lambda: {**{s: [0] * len(keys) for s in STAGES}, "cost": [0.0] * len(keys)}   # noqa: E731
         total, per_cam = zero(), defaultdict(zero)
-        funnel: dict[str, dict] = defaultdict(lambda: {**{s: 0 for s in STAGES}, "correct": 0, "false_alarm": 0})
+        funnel: dict[str, dict] = defaultdict(lambda: {**{s: 0 for s in STAGES}, "correct": 0, "false_alarm": 0,
+                                                       "cost": 0.0, "calls": 0})
+        eff = {"cloud": defaultdict(int), "hailo": defaultdict(int)}   # see the "effectiveness" doc below
+        by_label: dict[tuple[str, str], dict] = defaultdict(lambda: defaultdict(int))   # (mode, family) -> counts
         sites: set[str] = set()
 
-        def bump(s_: str, cam: str, stage: str, t_: float, n: int = 1) -> None:
+        def bump(s_: str, cam: str, stage: str, t_: float, n: float = 1) -> None:
             sites.add(s_)
             if (site and s_ != site) or (camera and cam != camera) or t_ < start_h:
                 return
@@ -399,18 +423,80 @@ class Console:
             if t_ is None:
                 continue
             s_, cam = d.get("site", ""), d.get("camera", "")
-            st = "real" if d.get("real") is True else "rejected" if d.get("real") is False else "unverified"
-            bump(s_, cam, st, t_)
-            if eid in self.index.alerts:
+            st = state_of(d, False)
+            bump(s_, cam, "hailo_only" if st == "hailo" else st, t_)
+            alerted = eid in self.index.alerts
+            if alerted:
                 bump(s_, cam, "alerts", t_)
+            # Cost sits on the event that was sent to the model. Before Dec 2026 events deduped onto it carried a
+            # copy of the same cost, so count only events that aren't a dedupe.
+            cost = float(d.get("cost") or 0) if not d.get("dedupe_of") else 0.0
+            if cost:
+                bump(s_, cam, "cost", t_, cost)
+            if t_ < start_h or (site and s_ != site) or (camera and cam != camera):
+                continue
+            if cost:
+                funnel[cam]["calls"] += 1
             mark = (self.reviews.get(eid) or {}).get("mark")
-            if mark and t_ >= start_h and (not site or s_ == site) and (not camera or cam == camera):
+            if mark:
                 funnel[cam][mark] += 1
+            mode = "hailo" if d.get("status") == "hailo" else "cloud"
+            e = eff[mode]
+            fam = FAMILY.get((d.get("claim") or {}).get("label", ""), (d.get("claim") or {}).get("label", "") or "?")
+            e["events"] += 1
+            e["alerts"] += alerted
+            e["cost"] += cost
+            lab = by_label[(mode, fam)]
+            lab["events"] += 1
+            if mode == "cloud":
+                if st in ("real", "rejected"):
+                    e["checked"] += 1
+                    e[st] += 1
+                    lab["checked"] += 1
+                    lab[st] += 1
+                    if mark:
+                        e[f"{st}_{mark}"] += 1        # real_correct, real_false_alarm, rejected_correct, ...
+                else:
+                    e["unverified"] += 1
+            else:
+                sh = d.get("shadow") or {}
+                if sh.get("real") is not None:
+                    e["shadow"] += 1
+                    e["shadow_real"] += bool(sh["real"])
+                    lab["checked"] += 1
+                    lab["real" if sh["real"] else "rejected"] += 1
+                if mark:
+                    e[mark] += 1
         labels = defaultdict(int)
         for (s_, cam, lab), n in self.counts.labels.items():
             if (not site or s_ == site) and (not camera or cam == camera):
                 labels[lab] += n
+        # days the range really covers: fewer than asked when the oldest kept event is younger
+        first = (_epoch(self.index.events[self.index.order[0]].get("ts")) or now) if self.index.order else now
+        span_days = max(0.25, (now - max(first, start_h)) / 86400)
+        cost_total = sum(total["cost"])
+        calls = sum(f["calls"] for f in funnel.values())
+        alerts_cloud = eff["cloud"]["alerts"]
+        vs = self.verify_status
+        cost = {"total": round(cost_total, 4), "calls": calls, "days": round(span_days, 2),
+                "per_day": round(cost_total / span_days, 4), "per_30_days": round(cost_total / span_days * 30, 2),
+                "per_call": round(cost_total / calls, 5) if calls else None,
+                "per_alert": round(eff["cloud"]["cost"] / alerts_cloud, 4) if alerts_cloud else None,
+                "per_rejection": (round(eff["cloud"]["cost"] / eff["cloud"]["rejected"], 4)
+                                  if eff["cloud"]["rejected"] else None),
+                "today": vs.get("spent_today"), "budget_per_day": vs.get("budget"), "model": vs.get("model"),
+                "status_age_s": round(now - vs["_received"]) if vs else None,
+                "note": "OpenRouter charges as reported per call; the monthly benchmark uses its own key "
+                        "(capped at $10/month) and isn't included"}
+        effectiveness = {
+            "cloud": dict(eff["cloud"]), "hailo": dict(eff["hailo"]),
+            "labels": [{"mode": m, "label": f, **dict(c)} for (m, f), c in sorted(by_label.items())],
+            "doc": "cloud: of the Hailo detections the model checked, real/checked is how often the Hailo alone would "
+                   "have been right. <state>_<mark> counts your review marks on them (rejected_correct = the model "
+                   "rejected something real). hailo: cloud off; correct/false_alarm are your marks, shadow_real/"
+                   "shadow is the sampled model check."}
         return {"bucket": bucket, "tz": self.cfg.tz, "days": days, "buckets": keys, "total": total,
+                "cost": cost, "effectiveness": effectiveness, "cloud": vs.get("cloud"),
                 "cameras": dict(sorted(per_cam.items())), "funnel": dict(sorted(funnel.items())),
                 "labels": dict(sorted(labels.items(), key=lambda kv: -kv[1])), "sites": sorted(sites),
                 "note": "motion and hailo cover the hub's DETECT retention (30 days); labels cover all of it"}
@@ -671,6 +757,28 @@ class Console:
                 raise web.HTTPConflict(text="the rules changed since you loaded them; reload and try again") from None
             log.info("rules saved (revision %s): %s", rev, ", ".join(r.name for r in rules))
             return web.json_response({"rules": json.loads(dump_rules(rules)), "revision": rev})
+
+        @r.get("/api/cloud")
+        async def get_cloud(_):
+            try:
+                e = await self.vkv.get("cloud")
+                c, rev = parse_cloud(e.value), e.revision
+            except Exception:  # noqa: BLE001  never set: on, no sampling
+                c, rev = {"enabled": True, "sample_pct": 0.0}, 0
+            vs = self.verify_status
+            return web.json_response({**c, "revision": rev, "applied": vs.get("cloud"),
+                                      "spent_today": vs.get("spent_today"), "budget": vs.get("budget"),
+                                      "model": vs.get("model")})
+
+        @r.put("/api/cloud")
+        async def put_cloud(req):
+            try:
+                c = parse_cloud(json.dumps(await req.json()))
+            except (ValueError, TypeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            rev = await self.vkv.put("cloud", json.dumps(c).encode())
+            log.info("cloud setting saved (revision %s): %s", rev, c)
+            return web.json_response({**c, "revision": rev})
 
         @r.get("/api/storage")
         async def storage(req):

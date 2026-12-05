@@ -30,6 +30,14 @@ Failure behaviour: if the daily budget (`max_usd_day`) is used up, the API fails
 `fallback`), or the snapshot is missing, the event is published with `status = "unverified"`. Rules
 with `unverified = true` (the default) still alert, so a real person is never silently dropped.
 
+Cloud on/off (Hailo only): NATS KV `cvkit_verify.cloud` = `{"enabled": bool, "sample_pct": 0..100}`, set from the
+console's Analytics tab and applied within 15 s. With the cloud off, the Hailo's detection decides: events are
+published with `status = "hailo"` (`mode = "hailo"`), rules match on the Tier 1 label family and score (their
+`min_confidence` then applies to the Hailo score), alerts say "(Hailo only)", and nothing is spent. `sample_pct` of
+them are still sent to the model after the alert decision, only to measure the Hailo: the verdict is stored as
+`shadow` on the event (republished with msg id `<event>:shadow`) and never changes an alert. Every verified event
+carries `cost` (USD, as OpenRouter charged it) on the event that was sent; events deduped onto it carry 0.
+
 ## Model choice: the monthly benchmark
 
 `evals/` follows the same pattern as Readiday's and helmwatch's evals:
@@ -138,6 +146,11 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   cloud model decided; motion gate openings (Tier 0) as a separate chart; small multiples per camera on one scale;
   and a per-camera funnel: motion -> Hailo detections -> kept / rejected / not checked -> alerts -> review marks.
   Tier 0/1 counts come from the hub's DETECT stream (30 days), Tier 2 from VERIFIED.
+- **Cloud cost and Hailo only**: the Analytics tab has the cloud on/off switch (with the sample percentage), model
+  spend over time (total, per day, per 30 days at the current rate, per call, per alert, per false alarm caught,
+  today against the daily cap from `verify.status`), and *Hailo alone vs with the cloud*: with the cloud on, real ÷
+  checked is how often the Hailo alone would have been right; with it off, the sample checks and your review marks
+  give the same figure, with a 95% interval and a split by Hailo label.
 - **Zoom**: in an event, *Zoom into the box* crops the detection box and enlarges it 4x with Real-ESRGAN's compact
   model (realesr-general-x4v3, BSD-3-Clause; exported to ONNX at image build, `tools/export_sr.py`, run with
   onnxruntime on the CPU). It is for looking: super-resolution invents plausible detail. The snapshot it starts

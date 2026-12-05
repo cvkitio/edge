@@ -12,7 +12,7 @@
   --good: #1f7a3d; --good-bg: #e3f3e8; --warn: #8a5a00; --warn-bg: #fdf1d8;
   --bad: #b3261e; --bad-bg: #fbe5e3; --info-bg: #e6edfb;
   --bar: #2458d6; --bar-track: #e4e8ee;
-  --c-kept: #2458d6; --c-rejected: #9aa3ad; --c-unverified: #c98a00; --c-motion: #16807c; --c-alert: #b3261e;
+  --c-kept: #2458d6; --c-rejected: #9aa3ad; --c-unverified: #c98a00; --c-motion: #16807c; --c-alert: #b3261e; --c-hailo: #c2477e; --c-cost: #2458d6;
   --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
   color-scheme: light;
 }
@@ -23,7 +23,7 @@
     --accent: #7ea2ff; --accent-ink: #0b1020;
     --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
     --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
-    --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80;
+    --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #7ea2ff;
   }
 }
 :root[data-theme="dark"] {
@@ -32,7 +32,7 @@
   --accent: #7ea2ff; --accent-ink: #0b1020;
   --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
   --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #1b2640;
-  --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80;
+  --bar: #7ea2ff; --bar-track: #2a313b; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #7ea2ff;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink);
@@ -69,6 +69,16 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .pill.real { background: var(--good-bg); color: var(--good); }
 .pill.rejected { background: var(--surface-2); color: var(--ink-3); }
 .pill.unverified { background: var(--warn-bg); color: var(--warn); }
+.pill.hailo { background: var(--surface-2); color: var(--c-hailo); }
+.switch { display: flex; gap: 10px; align-items: center; font-weight: 600; }
+.switch input { width: 40px; height: 22px; appearance: none; border-radius: 11px; background: var(--bar-track); position: relative;
+  cursor: pointer; border: 0; padding: 0; transition: background .15s; }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+.switch input:checked { background: var(--accent); } .switch input:checked::after { left: 21px; }
+.switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cloud-card { padding: 12px 14px; display: grid; gap: 10px; margin-bottom: 14px; }
+.cmp td.num, .cmp th.num { white-space: nowrap; }
 .pill.mark { background: var(--info-bg); color: var(--accent); }
 .more { display: flex; justify-content: center; padding: 18px; }
 dialog { border: 0; border-radius: 14px; padding: 0; max-width: min(1100px, calc(100vw - 24px)); width: 100%;
@@ -152,7 +162,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       <select id="f-status" aria-label="Verdict">
         <option value="">Every verdict</option><option value="alert">Alerted</option>
         <option value="real">Real (incl. alerted)</option><option value="rejected">Rejected by the model</option>
-        <option value="unverified">Unverified</option>
+        <option value="unverified">Unverified</option><option value="hailo">Hailo only (cloud off)</option>
       </select>
       <select id="f-label" aria-label="Label">
         <option value="">Any label</option><option>person</option><option>vehicle</option>
@@ -176,18 +186,42 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   </section>
 
   <section id="analytics" hidden>
+    <div class="card cloud-card">
+      <div class="row" style="justify-content:space-between">
+        <label class="switch"><input type="checkbox" id="c-on" role="switch"> <span id="c-on-l">Cloud verification</span></label>
+        <span class="muted" id="c-status" style="font-size:13px"></span>
+      </div>
+      <div class="muted" style="font-size:13.5px" id="c-explain"></div>
+      <div class="row">
+        <label class="row" style="gap:6px;font-size:14px">While off, still check <input id="c-pct" type="number" min="0" max="100" step="1"
+          style="width:70px"> % of detections with the model, only to measure the Hailo (it never changes an alert)</label>
+        <button class="btn primary" id="c-save">Save</button><span class="muted" id="c-msg" style="font-size:13px"></span>
+      </div>
+    </div>
     <div class="filters">
       <select id="a-range" aria-label="Range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option>
         <option value="30">Last 30 days</option></select>
       <select id="a-camera" aria-label="Camera"><option value="">Whole site</option></select>
       <span class="muted" id="a-note"></span>
       <span class="legend" style="margin:0 0 0 auto"><span><i style="background:var(--c-kept)"></i>Kept</span>
-        <span><i style="background:var(--c-rejected)"></i>Rejected</span><span><i style="background:var(--c-unverified)"></i>Not checked</span></span>
+        <span><i style="background:var(--c-rejected)"></i>Rejected</span><span><i style="background:var(--c-unverified)"></i>Not checked</span>
+        <span><i style="background:var(--c-hailo)"></i>Hailo only</span></span>
     </div>
     <div class="stats" id="a-stats"></div>
     <div class="stack">
       <div class="chart" id="a-main"></div>
       <div class="chart" id="a-motion"></div>
+      <h2 style="margin:6px 0 0">Cloud cost</h2>
+      <div class="stats" id="a-cost-stats" style="margin:0"></div>
+      <div class="chart" id="a-cost"></div>
+      <p class="muted" style="font-size:13px;margin:0" id="a-cost-note"></p>
+      <h2 style="margin:6px 0 0">Hailo alone vs with the cloud</h2>
+      <div class="card scroll"><table class="cmp" id="a-cmp"></table></div>
+      <div class="card scroll"><table class="cmp" id="a-cmp-labels"></table></div>
+      <p class="muted" style="font-size:13px;margin:0">With the cloud on, every detection the model checks also tells you how often the
+        Hailo alone would have been right: that's the "Hailo right" figure, and it's what you'd get with the cloud off. With the cloud off,
+        it comes from the sample checks and your Correct / False alarm marks. Mark a few dozen events in each mode before trusting a
+        difference; the ± range is a 95% interval.</p>
       <h2 style="margin:6px 0 0">By camera</h2>
       <div class="multiples" id="a-cams"></div>
       <h2 style="margin:6px 0 0">Funnel by camera</h2>
@@ -200,7 +234,8 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 
   <section id="rules" hidden>
     <div class="banner" style="margin-bottom:12px">A verified detection raises an alert (Telegram/ntfy/webhook) when a rule
-      matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.</div>
+      matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.
+      With cloud verification off (Analytics tab), rules match the Hailo's label and its score stands in for the confidence.</div>
     <div class="stack" id="rule-list"></div>
     <div class="row" style="margin-top:12px">
       <button class="btn" id="rule-add">Add rule</button>
@@ -311,7 +346,7 @@ $("#site").onchange = () => {
 tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
 
 // ---- events
-const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified"};
+const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified", hailo: "Hailo only"};
 const MARK = {false_alarm: "False alarm", correct: "Correct"};
 let lastId = null, rows = {};
 function filters() {
@@ -363,7 +398,10 @@ function openEvent(id) {
   $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera}`;
   $("#d-desc").textContent = v.description || e.reason || "";
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
-    ["Model verdict", e.real == null ? "not checked" : `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`],
+    ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
+      : e.status === "hailo" ? "cloud off: the Hailo decided" : "not checked"],
+    ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
+      `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
     ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
@@ -468,7 +506,14 @@ $("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg"
 
 // ---- analytics
 const SERIES = [["real", "Kept by the model", "--c-kept"], ["rejected", "Rejected by the model", "--c-rejected"],
-  ["unverified", "Not checked", "--c-unverified"]];
+  ["unverified", "Not checked", "--c-unverified"], ["hailo_only", "Hailo only (cloud off)", "--c-hailo"]];
+const usd = v => v == null ? "–" : v === 0 ? "$0" : v < 0.01 ? "$" + v.toFixed(4) : v < 10 ? "$" + v.toFixed(2) : "$" + Math.round(v).toLocaleString();
+// share k/n with a 95% Wilson interval, as "83% ±6 (n=120)"
+function share(k, n) {
+  if (!n) return "–";
+  const z = 1.96, p = k / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+  return `${Math.round(100 * p)}% <span class="muted">±${Math.round(100 * h)} (n=${n.toLocaleString()})</span>`;
+}
 const fmtBucket = (t, bucket) => new Date(t * 1000).toLocaleString("en-AU", bucket === "day" ?
   {timeZone: TZ, weekday: "short", day: "numeric", month: "short"} : {timeZone: TZ, weekday: "short", hour: "2-digit", hour12: false});
 function niceMax(v) {   // 4 gridlines at a 1/2/2.5/5 x 10^k step
@@ -476,17 +521,22 @@ function niceMax(v) {   // 4 gridlines at a 1/2/2.5/5 x 10^k step
   const step = [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw);
   return step * 4;
 }
+function niceMaxF(v) {   // like niceMax, for small fractional values (dollars)
+  const raw = v / 4, p = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw) * 4;
+}
 const dayOf = t => new Date(t * 1000).toLocaleDateString("en-AU", {timeZone: TZ, weekday: "short", day: "numeric", month: "short"});
 const hourOf = t => +new Date(t * 1000).toLocaleString("en-AU", {timeZone: TZ, hour: "numeric", hour12: false}) % 24;
 // Stacked bars on one axis. series: [[key,label,cssVar]], data: {key: [..]}; a tooltip per bar.
 function bars(el, title, buckets, bucket, data, series, opts = {}) {
   const W = opts.w || 760, H = opts.h || 220, L = 40, R = 8, T = 8, B = 22;
   const n = buckets.length, tot = buckets.map((_, i) => series.reduce((a, [k]) => a + (data[k][i] || 0), 0));
-  const max = opts.max || niceMax(Math.max(1, ...tot));
+  const fmt = opts.fmt || (v => Math.round(v).toLocaleString());
+  const max = opts.max || (opts.fmt ? niceMaxF(Math.max(...tot, 1e-6)) : niceMax(Math.max(1, ...tot)));
   const bw = (W - L - R) / n, gap = n > 60 ? 0.5 : 2, y = v => T + (H - T - B) * (1 - v / max);
   let svg = "";
   for (let g = 0; g <= 4; g++) { const v = max * g / 4;
-    svg += `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`; }
+    svg += `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`; }
   // x labels: days at local midnight for hourly data (fewer if crowded), every few days for daily data
   const marks = bucket === "day" ? buckets.map((_, i) => i).filter(i => i % Math.ceil(n / (W / 90)) === 0)
     : buckets.map((t, i) => i).filter(i => hourOf(buckets[i]) === 0);
@@ -504,12 +554,13 @@ function bars(el, title, buckets, bucket, data, series, opts = {}) {
     `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${svg}</svg><div class="tip" hidden></div>`;
   const tip = $(".tip", el), sv = $("svg", el);
   sv.onmousemove = ev => { const i = ev.target.dataset && ev.target.dataset.i; if (i == null) { tip.hidden = true; return; }
-    tip.innerHTML = `<strong>${esc(fmtBucket(buckets[i], bucket))}</strong><br>` + series.map(([k, l]) => `${esc(l)}: ${(data[k][i] || 0).toLocaleString()}`).join("<br>");
+    tip.innerHTML = `<strong>${esc(fmtBucket(buckets[i], bucket))}</strong><br>` + series.map(([k, l]) => `${esc(l)}: ${opts.fmt ? fmt(data[k][i] || 0) : (data[k][i] || 0).toLocaleString()}`).join("<br>");
     const r = el.getBoundingClientRect(); tip.hidden = false;
     tip.style.left = Math.min(ev.clientX - r.left + 12, r.width - tip.offsetWidth - 4) + "px"; tip.style.top = (ev.clientY - r.top + 12) + "px"; };
   sv.onmouseleave = () => tip.hidden = true;
 }
 async function loadAnalytics() {
+  loadCloud();
   const days = +$("#a-range").value, bucket = days > 7 ? "day" : "hour";
   const p = new URLSearchParams({days, bucket}); if (SITE()) p.set("site", SITE()); if ($("#a-camera").value) p.set("camera", $("#a-camera").value);
   const d = await api("/api/analytics?" + p);
@@ -528,13 +579,69 @@ async function loadAnalytics() {
     bars(el, cam, d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
   const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
   $("#a-funnel").innerHTML = `<tr><th>Camera</th><th class="num">Motion</th><th class="num">Detections</th><th class="num">Kept</th>
-    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th></tr>` +
+    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Hailo only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th></tr>` +
     Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
-      <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
-      <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td></tr>`).join("");
+      <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${x.hailo_only}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
+      <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td><td class="num">${usd(x.cost)}</td></tr>`).join("");
+  const c = d.cost;
+  $("#a-cost-stats").innerHTML = [["Spent in this range", usd(c.total)], ["Per day", usd(c.per_day)], ["Per 30 days at this rate", usd(c.per_30_days)],
+    ["Per model call", usd(c.per_call)], ["Per alert (cloud on)", usd(c.per_alert)], ["Per false alarm it caught", usd(c.per_rejection)],
+    ["Today / daily cap", c.today == null ? "–" : `${usd(c.today)} / ${usd(c.budget_per_day)}`]]
+    .map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`).join("");
+  bars($("#a-cost"), `Model cost over time, ${where}`, d.buckets, bucket, d.total, [["cost", "Cost", "--c-cost"]], {h: 160, legend: false, fmt: usd});
+  $("#a-cost-note").textContent = `${c.calls.toLocaleString()} model calls over ${c.days} days` + (c.model ? `, current model ${c.model}` : "") +
+    ". " + c.note + ". With the cloud off, the only spend is the sample checks.";
+  const E = d.effectiveness, cl = E.cloud, ha = E.hailo, g = (o, k) => o[k] || 0;
+  const marked = (k, n) => n ? share(k, n) : `<span class="muted">no marks yet</span>`;
+  $("#a-cmp").innerHTML = `<tr><th></th><th class="num">Cloud on</th><th class="num">Cloud off (Hailo only)</th></tr>
+    <tr><td>Detections</td><td class="num">${g(cl, "events").toLocaleString()}</td><td class="num">${g(ha, "events").toLocaleString()}</td></tr>
+    <tr><td>Alerts sent</td><td class="num">${g(cl, "alerts").toLocaleString()}</td><td class="num">${g(ha, "alerts").toLocaleString()}</td></tr>
+    <tr><td>Hailo right, by the model<br><span class="muted" style="font-size:12.5px">real ÷ checked (cloud off: sample checks)</span></td>
+      <td class="num">${share(g(cl, "real"), g(cl, "checked"))}</td><td class="num">${share(g(ha, "shadow_real"), g(ha, "shadow"))}</td></tr>
+    <tr><td>Right, by your marks<br><span class="muted" style="font-size:12.5px">correct ÷ marked, on what was kept or alerted</span></td>
+      <td class="num">${marked(g(cl, "real_correct"), g(cl, "real_correct") + g(cl, "real_false_alarm"))}</td>
+      <td class="num">${marked(g(ha, "correct"), g(ha, "correct") + g(ha, "false_alarm"))}</td></tr>
+    <tr><td>Real events the model rejected<br><span class="muted" style="font-size:12.5px">rejected but you marked correct</span></td>
+      <td class="num">${g(cl, "rejected_correct")} of ${(g(cl, "rejected_correct") + g(cl, "rejected_false_alarm")).toLocaleString()} marked</td><td class="num muted">n/a</td></tr>
+    <tr><td>Not checked (budget, API down)</td><td class="num">${g(cl, "unverified").toLocaleString()}</td><td class="num muted">n/a</td></tr>
+    <tr><td>Cost</td><td class="num">${usd(g(cl, "cost"))}</td><td class="num">${usd(g(ha, "cost"))}</td></tr>`;
+  const labs = E.labels.filter(x => x.events);
+  $("#a-cmp-labels").innerHTML = `<tr><th>Hailo label</th><th>Mode</th><th class="num">Detections</th><th class="num">Hailo right, by the model</th></tr>` +
+    (labs.length ? labs.map(x => `<tr><td>${esc(x.label)}</td><td>${x.mode === "cloud" ? "cloud on" : "cloud off (sampled)"}</td>
+      <td class="num">${x.events.toLocaleString()}</td><td class="num">${share(x.real || 0, x.checked || 0)}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="muted">No detections in this range.</td></tr>`);
   $("#a-note").textContent = Object.keys(d.labels).length ? "Hailo labels: " + Object.entries(d.labels).slice(0, 6).map(([k, v]) => `${k} ${v.toLocaleString()}`).join(", ") : "";
 }
 ["a-range", "a-camera"].forEach(id => $("#" + id).onchange = loadAnalytics);
+
+// ---- cloud on/off
+let CLOUD = null;
+function drawCloud() {
+  const c = CLOUD, on = $("#c-on").checked;
+  $("#c-on-l").textContent = on ? "Cloud verification is on" : "Cloud verification is off: Hailo only";
+  $("#c-explain").textContent = on
+    ? "Every Hailo detection is checked by the cloud vision model before it can alert; rejected ones are dropped. Costs money per check (capped per day)."
+    : "Hailo detections alert on their own (rules match on the Hailo's label and score), so expect more false alarms and no spend. Compare the two modes below.";
+  $("#c-pct").disabled = on;
+  const a = c.applied;
+  const pending = a && (a.enabled !== c.enabled || a.sample_pct !== c.sample_pct);
+  $("#c-status").textContent = (c.model ? `Model ${c.model}. ` : "") + (c.spent_today != null ? `Today ${usd(c.spent_today)} of ${usd(c.budget)}. ` : "") +
+    (!a ? "cvkit-verify hasn't reported yet." : pending ? "Saved; cvkit-verify applies it within 15 s." : "In force.");
+}
+async function loadCloud() {
+  try { CLOUD = await api("/api/cloud"); } catch (e) { $("#c-status").textContent = "Couldn't read the setting: " + e.message; return; }
+  $("#c-on").checked = CLOUD.enabled; $("#c-pct").value = CLOUD.sample_pct; drawCloud();
+}
+$("#c-on").onchange = drawCloud;
+$("#c-save").onclick = async () => {
+  const on = $("#c-on").checked;
+  if (!on && !confirm("Turn cloud verification off? Hailo detections will alert without a check, so expect more false alarms.")) return;
+  try {
+    const r = await api("/api/cloud", {method: "PUT", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({enabled: on, sample_pct: +$("#c-pct").value || 0})});
+    Object.assign(CLOUD, r); $("#c-msg").textContent = "Saved"; drawCloud();
+  } catch (e) { $("#c-msg").textContent = "Not saved: " + e.message; }
+};
 
 // ---- rules
 const FAMILIES = ["person", "vehicle", "bicycle", "animal"];
