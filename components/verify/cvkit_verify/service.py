@@ -45,7 +45,7 @@ import requests
 from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageType, StreamConfig
 from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
-from . import vision
+from . import fcm, vision
 from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
@@ -95,6 +95,7 @@ class Verifier:
         self.budget_warned = False
         self.cloud = {"enabled": True, "sample_pct": 0.0}   # from KV ``cloud``; see the module doc
         self.tasks: set[asyncio.Task] = set()
+        self.alerter.fcm = fcm.FCM.from_env()
 
     def group_of(self, site: str, cam: str) -> str:
         return f"{site}.{self.cam_group.get(cam, cam)}"
@@ -125,7 +126,36 @@ class Verifier:
             log.info("seeded KV rules from the config (%d rule(s))", len(self.cfg.rules))
         except Exception:  # noqa: BLE001  already there
             pass
+        try:
+            self.push_kv = await js.key_value(fcm.BUCKET)
+        except Exception:  # noqa: BLE001
+            self.push_kv = await js.create_key_value(bucket=fcm.BUCKET, history=1,
+                                                     description="viewer app devices for push (cvkit-console)")
         await self.refresh_model()
+
+    async def refresh_devices(self) -> None:
+        """App devices from KV cvkit_push; forget the ones FCM said are gone."""
+        if not self.alerter.fcm:
+            return
+        for k in list(self.alerter.gone):
+            try:
+                await self.push_kv.delete(k)
+            except Exception:  # noqa: BLE001
+                pass
+            self.alerter.gone.discard(k)
+        try:
+            keys = await self.push_kv.keys()
+        except Exception:  # noqa: BLE001  empty bucket
+            keys = []
+        devices = {}
+        for k in keys:
+            try:
+                devices[k] = json.loads((await self.push_kv.get(k)).value)
+            except Exception:  # noqa: BLE001
+                continue
+        if len(devices) != len(self.alerter.devices):
+            log.info("app push: %d device(s)", len(devices))
+        self.alerter.devices = devices
 
     async def refresh_model(self) -> None:
         try:
@@ -150,6 +180,7 @@ class Verifier:
         if c != self.cloud:
             log.info("cloud %s -> %s", self.cloud, c)
         self.cloud = c
+        await self.refresh_devices()
         try:
             e = await self.kv.get("rules")
         except Exception:  # noqa: BLE001  no key: keep the config rules

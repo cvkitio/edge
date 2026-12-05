@@ -115,6 +115,8 @@ spec:
             - {name: TELEGRAM_CHAT_ID, valueFrom: {secretKeyRef: {name: cvkit-verify, key: TELEGRAM_CHAT_ID, optional: true}}}
             - {name: NTFY_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: NTFY_URL, optional: true}}}
             - {name: ALERT_WEBHOOK_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: ALERT_WEBHOOK_URL, optional: true}}}
+            - {name: FIREBASE_SERVICE_ACCOUNT, valueFrom: {secretKeyRef: {name: cvkit-verify, key: FIREBASE_SERVICE_ACCOUNT, optional: true}}}
+            - {name: APP_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: APP_URL, optional: true}}}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts:

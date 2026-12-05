@@ -6,6 +6,8 @@ anything can subscribe. On top of that, optional push sinks, each enabled by its
   Telegram   TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID    photo with a caption
   Webhook    ALERT_WEBHOOK_URL                         JSON POST (Slack/Teams/ntfy-style receivers)
   ntfy       NTFY_URL (e.g. https://ntfy.sh/<topic>)   photo attachment with a title
+  App push   FIREBASE_SERVICE_ACCOUNT                  FCM to every device registered in KV cvkit_push (see fcm.py);
+             APP_URL (e.g. https://<console>/app) makes a tap open the event
 
 Rules decide which verified detections become alerts (config [[alert]] tables):
 
@@ -115,6 +117,9 @@ class Alerter:
         self.last: dict[tuple[str, str], float] = {}
         self.sent = 0
         self.session = requests.Session()
+        self.fcm = None                       # fcm.FCM, set by the service when FIREBASE_SERVICE_ACCOUNT is there
+        self.devices: dict[str, dict] = {}    # KV cvkit_push key -> {"token", "platform", "name", ...}
+        self.gone: set[str] = set()           # device keys FCM called unregistered; the service deletes them
 
     def due(self, camera: str, group: str, label: str, confidence: float, verified: bool) -> Rule | None:
         now = dt.datetime.now(self.tz)
@@ -160,5 +165,21 @@ class Alerter:
                 (ok.append("ntfy") if r.ok else log.warning("ntfy: HTTP %s", r.status_code))
             except requests.RequestException as ex:
                 log.warning("ntfy: %s", type(ex).__name__)
+        if self.fcm and self.devices:
+            eid = doc.get("event_id") or ""
+            app = os.environ.get("APP_URL", "").rstrip("/")
+            link = f"{app}/events/{eid}" if app and eid else (app + "/" if app else "")
+            sent = 0
+            for key, dev in list(self.devices.items()):
+                good, err = self.fcm.send(dev["token"], title, text, {"event_id": eid, "site": doc.get("site"),
+                                          "rule": doc.get("rule"), "label": doc.get("label")}, link)
+                if good:
+                    sent += 1
+                elif err == "unregistered":
+                    self.gone.add(key)
+                else:
+                    log.warning("fcm %s: %s", dev.get("name") or key[:8], err)
+            if sent:
+                ok.append("app")
         self.sent += 1
         return ok

@@ -395,3 +395,29 @@ def test_console_cost_and_effectiveness():
     assert (ha["events"], ha["alerts"], ha["false_alarm"], ha["shadow"], ha["shadow_real"]) == (2, 1, 1, 1, 1)
     rows, _ = c.index.query(status="hailo")
     assert [r["event_id"] for r in rows] == ["e5"]       # e4 alerted, so its state is "alert"
+
+
+def test_fcm_message_shape():
+    from cvkit_verify import fcm
+    m = fcm.FCM.message("tok", "cvkit site1: person", "a person at the gate", {"event_id": "e1", "x": None},
+                        "https://console/app/events/e1")["message"]
+    assert m["token"] == "tok" and m["data"] == {"event_id": "e1"}
+    assert m["webpush"]["fcm_options"]["link"].endswith("/events/e1") and m["android"]["priority"] == "high"
+    assert fcm.device_key("tok") == fcm.device_key("tok") and len(fcm.device_key("tok")) == 40
+
+
+def test_alerter_pushes_to_app_and_forgets_gone_devices(monkeypatch):
+    sent = []
+
+    class FakeFCM:
+        def send(self, token, title, body, data=None, link=""):
+            sent.append((token, link))
+            return (False, "unregistered") if token == "old" else (True, "")
+
+    monkeypatch.setenv("APP_URL", "https://console/app/")
+    a = alerts.Alerter([])
+    a.fcm = FakeFCM()
+    a.devices = {"k1": {"token": "new"}, "k2": {"token": "old"}}
+    sinks = a.push("t", "x", None, {"event_id": "e9", "site": "s"})
+    assert sinks == ["app"] and a.gone == {"k2"}
+    assert ("new", "https://console/app/events/e9") in sent

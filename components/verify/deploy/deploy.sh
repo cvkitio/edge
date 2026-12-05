@@ -31,6 +31,9 @@ fi
 [ -n "${TELEGRAM_CHAT_ID:-}" ] && set_field cvkit-verify TELEGRAM_CHAT_ID "$TELEGRAM_CHAT_ID"
 [ -n "${NTFY_URL:-}" ] && set_field cvkit-verify NTFY_URL "$NTFY_URL"
 [ -n "${ALERT_WEBHOOK_URL:-}" ] && set_field cvkit-verify ALERT_WEBHOOK_URL "$ALERT_WEBHOOK_URL"
+# App push: FIREBASE_DOC=<1Password document id of the service account JSON>, APP_URL=https://<console>/app
+[ -n "${FIREBASE_DOC:-}" ] && set_field cvkit-verify FIREBASE_SERVICE_ACCOUNT "$(op document get "$FIREBASE_DOC" --vault Automation)"
+[ -n "${APP_URL:-}" ] && set_field cvkit-verify APP_URL "$APP_URL"
 for s in cvkit-verify cvkit-verify-eval; do
   kubectl --context "$CTX" -n cvkit get secret "$s" >/dev/null || { echo "secret $s missing" >&2; exit 1; }
 done

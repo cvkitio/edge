@@ -39,7 +39,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import superres
+from . import fcm, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -230,6 +230,7 @@ class Console:
         self.counts = Counts()
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self.fcm = fcm.FCM.from_env()
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
 
     # -- NATS ----------------------------------------------------------------
@@ -242,6 +243,11 @@ class Console:
             self.kv = await self.js.create_key_value(bucket=self.cfg.kv_bucket, history=5,
                                                      description="cvkit-console review marks")
         self.vkv = await self.js.key_value(self.cfg.verify_kv)
+        try:
+            self.push_kv = await self.js.key_value(fcm.BUCKET)
+        except Exception:  # noqa: BLE001
+            self.push_kv = await self.js.create_key_value(bucket=fcm.BUCKET, history=1,
+                                                          description="viewer app devices for push")
         await self.load_reviews()
         for subj in ("events.verified.>", "alerts.>"):
             await self.js.subscribe(subj, stream=self.cfg.verified_stream, ordered_consumer=True,
@@ -805,6 +811,80 @@ class Console:
             rev = await self.vkv.put("cloud", json.dumps(c).encode())
             log.info("cloud setting saved (revision %s): %s", rev, c)
             return web.json_response({**c, "revision": rev})
+
+        async def devices() -> dict[str, dict]:
+            out = {}
+            try:
+                keys = await self.push_kv.keys()
+            except Exception:  # noqa: BLE001  none yet
+                keys = []
+            for k in keys:
+                try:
+                    out[k] = json.loads((await self.push_kv.get(k)).value)
+                except Exception:  # noqa: BLE001
+                    continue
+            return out
+
+        def public(k: str, d: dict) -> dict:
+            return {"id": k, **{x: d.get(x) for x in ("platform", "name", "added", "last_seen")}}
+
+        @r.get("/api/devices")
+        async def list_devices(_):
+            return web.json_response({"devices": [public(k, d) for k, d in (await devices()).items()],
+                                      "push": bool(self.fcm)})
+
+        @r.post("/api/devices")
+        async def add_device(req):
+            body = await req.json()
+            token = str(body.get("token", "")).strip()
+            if not (20 <= len(token) <= 4096):
+                raise web.HTTPBadRequest(text="token missing or malformed")
+            k = fcm.device_key(token)
+            now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            old = (await devices()).get(k, {})
+            d = {"token": token, "platform": str(body.get("platform", ""))[:20], "name": str(body.get("name", ""))[:60],
+                 "added": old.get("added", now), "last_seen": now}
+            await self.push_kv.put(k, json.dumps(d).encode())
+            log.info("device registered: %s %s", d["platform"], d["name"] or k[:8])
+            return web.json_response(public(k, d))
+
+        @r.delete("/api/devices/{key}")
+        async def del_device(req):
+            k = req.match_info["key"]
+            if not re.fullmatch(r"[0-9a-f]{40}", k):
+                raise web.HTTPBadRequest(text="bad device id")
+            try:
+                await self.push_kv.delete(k)
+            except Exception:  # noqa: BLE001
+                pass
+            return web.json_response({})
+
+        @r.post("/api/devices/test")
+        async def test_push(req):
+            """Send a test notification to one device (body {"token"} or {"id"}) or to all of them."""
+            if not self.fcm:
+                raise web.HTTPServiceUnavailable(text="push is not configured on this server (FIREBASE_SERVICE_ACCOUNT)")
+            body = await req.json() if req.can_read_body else {}
+            devs = await devices()
+            if body.get("token"):
+                devs = {fcm.device_key(body["token"]): {"token": body["token"], "name": "this device"}}
+            elif body.get("id"):
+                devs = {k: v for k, v in devs.items() if k == body["id"]}
+            if not devs:
+                raise web.HTTPNotFound(text="no registered devices")
+            app = os.environ.get("APP_URL", "").rstrip("/")
+            results = []
+            for k, d in devs.items():
+                ok, err = await asyncio.get_running_loop().run_in_executor(
+                    None, self.fcm.send, d["token"], "cvkit test", "Notifications work on this device.",
+                    {"kind": "test"}, app + "/settings" if app else "")
+                if err == "unregistered":
+                    try:
+                        await self.push_kv.delete(k)
+                    except Exception:  # noqa: BLE001
+                        pass
+                results.append({"id": k, "name": d.get("name"), "ok": ok, "error": err})
+            return web.json_response({"results": results})
 
         @r.get("/api/storage")
         async def storage(req):
