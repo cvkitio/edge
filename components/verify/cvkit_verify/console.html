@@ -438,7 +438,7 @@ function openEvent(id) {
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
   $("#d-zoomed").hidden = true; $("#d-zoom").disabled = !e.claim.bbox;
-  const v = $("#d-video"); v.pause(); v.removeAttribute("src"); v.hidden = true; $("#d-clip-note").textContent = "";
+  const vid = $("#d-video"); vid.pause(); vid.removeAttribute("src"); vid.hidden = true; $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
   $("#dlg").showModal();
