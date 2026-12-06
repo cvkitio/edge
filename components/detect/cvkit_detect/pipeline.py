@@ -55,6 +55,7 @@ import numpy as np
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
+from .appearance import AppearanceMemory  # noqa: E402
 from .clips import ClipRecorder  # noqa: E402
 from .config import Camera, Config  # noqa: E402
 from .debuglog import DebugLog  # noqa: E402
@@ -327,6 +328,11 @@ class CameraPipeline:
         self.detector = detector_for(cfg)          # None: the Hailo pipeline detects and tracks
         self.net = self.detector.input_size if self.detector else (NET_W, NET_H)
         self.box_tracker = IoUTracker()            # track ids for in-process backends
+        self._cur: tuple | None = None             # (buffer, source size) of the frame being processed
+        self._cur_rgb: np.ndarray | None = None
+        if cfg.policy.appearance_ssim > 0:
+            self.tracker.appearance = AppearanceMemory(self._crop_current, threshold=cfg.policy.appearance_ssim,
+                                                       window_s=cfg.policy.repeat_window_s)
         self.debug = DebugLog()
         self.tracker.on_note = lambda now, tid, label, outcome: self.debug.add(
             now, "track", track=tid, label=label, outcome=outcome)
@@ -588,6 +594,23 @@ class CameraPipeline:
         self.loop.call_soon_threadsafe(self.on_result, Result(self.cam.name, motion=[doc]))
 
     # -- Tier 1: called on a slot's streaming thread -----------------------
+    def _crop_current(self, bbox) -> np.ndarray | None:
+        """RGB crop of a box (normalised to the source frame) from the frame being processed, for appearance."""
+        if self._cur_rgb is None and self._cur is not None:
+            buf, _ = self._cur
+            ok, info = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                return None
+            try:
+                self._cur_rgb = np.ndarray((self.net[1], self.net[0], 3), np.uint8, info.data).copy()
+            finally:
+                buf.unmap(info)
+        if self._cur_rgb is None:
+            return None
+        px, py, cw, ch = letterbox_geometry(self._cur[1], self.net)
+        x0, y0, x1, y1 = bbox
+        return self._cur_rgb[int(py + y0 * ch):int(py + y1 * ch) + 1, int(px + x0 * cw):int(px + x1 * cw) + 1]
+
     def on_tier1_frame(self, buf: Gst.Buffer, size: tuple[int, int] | None) -> None:
         now = time.time()
         self.stats.tier1_frames += 1
@@ -618,7 +641,9 @@ class CameraPipeline:
         self.debug.frame(now, [(d.track_id, d.label, d.confidence) for d in dets], self.cfg.policy.min_confidence)
 
         with self.lock:
+            self._cur, self._cur_rgb = (buf, size), None
             events = self.tracker.update(now, dets)
+            self._cur = None
             if self.tracker.moving(now):
                 self.gate.tier1_moving(now)
             improved = self.tracker.take_improved()

@@ -130,3 +130,89 @@ def test_take_improved_reports_new_best_confidence_once():
     assert tr.take_improved() == []
     tr.update(0.2, [det(conf=0.9)])
     assert tr.take_improved() == [start.event_id]
+
+
+# --- infrared night repeats (7 Dec): partial boxes, boxes straddling two parked cars ----------------
+
+DARK = (0.58, 0.57, 0.65, 0.68)      # the dark car
+SUV = (0.62, 0.57, 0.78, 0.71)       # the white SUV parked beside it
+BOTH = (0.58, 0.57, 0.78, 0.71)      # a box straddling both
+
+
+def _boxes(tr, tid, t0, boxes, label="car"):
+    out = []
+    for i, b in enumerate(boxes):
+        out += tr.update(t0 + i * 0.1, [Detection(tid, label, 0.6, b)])
+    return out
+
+
+def test_partial_first_box_still_matches_memory():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0))
+    assert [e.kind for e in _jitter_track(tr, 1, 0.0, label="car", box=SUV)] == ["start"]
+    tr.update(5.0, [])
+    # re-acquired with just the rear half first (IoU with the remembered box < 0.5), then the full box
+    rear = (0.70, 0.60, 0.78, 0.71)
+    again = _boxes(tr, 9, 100.0, [rear, rear, SUV, SUV, (0.62, 0.59, 0.78, 0.73), SUV, SUV])
+    assert again == []
+
+
+def test_box_flipping_between_adjacent_cars_is_not_driving_off():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0))
+    _jitter_track(tr, 1, 0.0, label="car", box=DARK)
+    tr.update(5.0, [])
+    # centre jumps ~0.085 (more than repeat_move) as the box flips to cover both cars and back
+    again = _boxes(tr, 4, 60.0, [DARK, BOTH, DARK, BOTH, BOTH, DARK, BOTH, BOTH])
+    assert again == []
+
+
+def test_car_that_really_leaves_its_spot_is_still_news():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0))
+    _jitter_track(tr, 1, 0.0, label="car", box=DARK)
+    tr.update(5.0, [])
+    boxes = [(DARK[0] - i * 0.04, DARK[1], DARK[2] - i * 0.04, DARK[3]) for i in range(12)]
+    assert [e.kind for e in _boxes(tr, 4, 60.0, boxes)] == ["start"]
+
+
+class FakeAppearance:
+    def __init__(self, same):
+        self.same, self.remembered = same, []
+
+    def matches(self, family, bbox, now):
+        return self.same
+
+    def remember(self, family, bbox, now):
+        self.remembered.append((family, bbox))
+
+
+def test_appearance_match_silences_and_events_are_remembered():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0), appearance=FakeAppearance(False))
+    assert [e.kind for e in _jitter_track(tr, 1, 0.0, box=(0.1, 0.1, 0.3, 0.4))] == ["start"]
+    assert tr.appearance.remembered and tr.appearance.remembered[0][0] == "vehicle"
+    tr2 = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0), appearance=FakeAppearance(True))
+    assert _jitter_track(tr2, 1, 0.0, box=(0.1, 0.1, 0.3, 0.4)) == []
+
+
+def test_box_jumping_between_two_remembered_cars_stays_silent():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0))
+    _jitter_track(tr, 1, 0.0, label="car", box=DARK)
+    tr.update(5.0, [])
+    _jitter_track(tr, 2, 10.0, label="car", box=SUV)
+    tr.update(15.0, [])
+    assert _boxes(tr, 5, 60.0, [DARK, DARK, SUV, SUV, SUV, SUV, SUV]) == []
+
+
+def test_partial_box_that_grows_onto_a_live_reported_car_is_silent():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=5.0))
+    evs = _jitter_track(tr, 1, 0.0, label="car", box=BOTH, n=10)       # reported, still live
+    bumper = (0.60, 0.62, 0.64, 0.68)
+    evs += [e for i, b in enumerate([bumper, bumper, DARK, DARK, DARK, DARK])
+            for e in tr.update(1.0 + i * 0.1, [Detection(1, "car", 0.6, BOTH), Detection(2, "car", 0.6, b)])]
+    assert [e.kind for e in evs] == ["start"]
+
+
+def test_new_car_parking_on_a_remembered_spot_is_news():
+    tr = EventTracker(EventPolicy(min_frames=3, lost_after_s=1.0))
+    _jitter_track(tr, 1, 0.0, label="car", box=SUV)
+    tr.update(5.0, [])
+    approach = [(0.2 + i * 0.04, 0.57, 0.36 + i * 0.04, 0.71) for i in range(11)]   # drives in from the left
+    assert [e.kind for e in _boxes(tr, 8, 600.0, approach)] == ["start"]

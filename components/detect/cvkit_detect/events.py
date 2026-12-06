@@ -17,9 +17,17 @@ event however long it is detected.
 A parked car or a stack of crates still jitters a few percent from frame to frame, and the
 Hailo tracker hands out new track ids whenever a camera gets a detection slot back, so the
 same still object would come back as a new event every few minutes. The tracker therefore
-remembers objects it reported (label family and box) for ``repeat_window_s``: a new track
-overlapping a remembered box by ``repeat_iou`` is the same object and stays silent, unless
-it really moves (``repeat_move`` of the frame), e.g. the car drives off.
+remembers objects it reported (label family and box) for ``repeat_window_s``: a new track on a
+remembered box is the same object and stays silent, unless it really moves away, e.g. the car
+drives off. "On a remembered box" means IoU >= ``repeat_iou`` or, so that a partial box (a bumper in
+infrared) or a box straddling two parked cars still matches, intersection over the *smaller* box >=
+``repeat_overlap``. The check runs when the track first appears and again when it is about to become
+an event. "Moved away" needs both a centre shift of ``repeat_move`` and the box to have left the
+remembered spot, so a detector that re-boxes two adjacent cars doesn't count as one driving off.
+
+Optionally an ``appearance`` check (see ``appearance.py``) compares the image inside the box with
+what was there when the object was reported (SSIM on a small blurred crop): a track that looks the
+same as a remembered object on an overlapping spot also stays silent.
 
 Nothing here touches GStreamer, Hailo or NATS, so it can be unit-tested on any
 machine. Time is passed in explicitly for the same reason.
@@ -60,6 +68,8 @@ class _Track:
     last_moved: float = -1e18  # last time it moved min_move within the past window_s
     hist: list = field(default_factory=list)  # (t, cx, cy) over the last window_s
     seen_before: bool = False  # overlaps an object reported recently: silent unless it really moves
+    memory_box: tuple | None = None  # the remembered box it matched
+    first_bbox: tuple | None = None  # its box when first seen (did it arrive from elsewhere?)
     improved: bool = False  # its best confidence went up this frame (the pipeline keeps that frame)
 
 
@@ -72,6 +82,14 @@ FAMILY = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle", "motorcycle": 
 
 def _family(label: str) -> str:
     return FAMILY.get(label, label)
+
+
+def _overlap_small(a, b) -> float:
+    """Intersection over the smaller box: 1.0 when one box sits inside the other."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return ix * iy / small if small > 0 else 0.0
 
 
 def _iou(a, b) -> float:
@@ -93,6 +111,9 @@ class EventPolicy:
     repeat_iou: float = 0.5  # a new track this much on a recently reported box (same family) is the same object
     repeat_window_s: float = 4 * 3600  # how long a reported object is remembered after it was last seen
     repeat_move: float = 0.08  # a remembered object that moves this far (centre, fraction of frame) is news again
+    repeat_overlap: float = 0.7  # ...or intersection over the smaller box this much (partial / straddling boxes)
+    repeat_recheck: bool = True   # re-check memory before an event, and "moved away" must leave the spot
+    appearance_ssim: float = 0.8  # same-looking crop on an overlapping spot = same object (0 disables; pipeline only)
 
 
 @dataclass
@@ -142,6 +163,7 @@ class EventTracker:
     _tracks: dict[int, _Track] = field(default_factory=dict)
     _known: list = field(default_factory=list)  # [family, bbox, last_seen] of objects already reported
     on_note: Callable | None = None  # on_note(now, track_id, label, outcome): why a track did or didn't become an event
+    appearance: object | None = None  # optional: .matches(family, bbox, now) -> bool and .remember(family, bbox, now)
 
     def _note(self, now: float, t: "_Track", outcome: str) -> None:
         if self.on_note:
@@ -165,11 +187,23 @@ class EventTracker:
                 return
         self._known.append([fam, box, t.last_seen])
 
-    def _seen_before(self, now: float, label: str, bbox) -> bool:
+    def _same_spot(self, a, b) -> bool:
+        p = self.policy
+        return _iou(a, b) >= p.repeat_iou or (p.repeat_overlap > 0 and _overlap_small(a, b) >= p.repeat_overlap)
+
+    def _seen_before(self, now: float, label: str, bbox, exclude: "_Track | None" = None):
+        """The remembered box this one sits on (same family), or None."""
         p = self.policy
         self._known = [k for k in self._known if now - k[2] <= p.repeat_window_s]
         fam = _family(label)
-        return any(k[0] == fam and _iou(k[1], bbox) >= p.repeat_iou for k in self._known)
+        hit = next((k[1] for k in self._known if k[0] == fam and self._same_spot(k[1], bbox)), None)
+        if hit is None and p.repeat_recheck:
+            # an object already reported (or silenced) whose track is still live counts too: two tracks on
+            # one parked car at once are one object
+            hit = next((t.best_bbox for t in self._tracks.values()
+                        if t is not exclude and (t.event_id or t.seen_before) and _family(t.label) == fam
+                        and self._same_spot(t.best_bbox, bbox)), None)
+        return hit
 
     def update(self, now: float, detections: list[Detection]) -> list[Event]:
         events: list[Event] = []
@@ -184,8 +218,9 @@ class EventTracker:
                 if t is not None and t.event_id:
                     events.append(self._end(t))
                 t = _Track(d.track_id, d.label, first_seen=now, last_seen=now, frames=0,
-                           origin=_centre(d.bbox))
-                t.seen_before = p.repeat_iou > 0 and self._seen_before(now, d.label, d.bbox)
+                           origin=_centre(d.bbox), first_bbox=d.bbox)
+                mem = self._seen_before(now, d.label, d.bbox) if p.repeat_iou > 0 else None
+                t.seen_before, t.memory_box = mem is not None, mem
                 self._tracks[d.track_id] = t
                 if t.seen_before:
                     self._note(now, t, "matches an object reported earlier: silent unless it moves")
@@ -204,14 +239,33 @@ class EventTracker:
                 t.max_confidence = d.confidence
                 t.best_bbox = d.bbox
                 t.improved = True
-            if t.seen_before and t.moved >= p.repeat_move:
+            if t.seen_before and t.moved >= p.repeat_move and not (
+                    p.repeat_recheck and self._seen_before(now, d.label, d.bbox, exclude=t) is not None):
                 t.seen_before = False      # it left its old spot: that's news again
                 self._note(now, t, "moved away from the remembered spot: counts again")
             if t.seen_before:
                 t.best_bbox = d.bbox       # keep the memory fresh while it sits there
                 continue
             if t.event_id is None and t.frames >= p.min_frames and t.moved >= p.min_move:
+                # Last check before it becomes news: its first box may have been partial (infrared, a car
+                # half out of view), so look again with the current box, and at what the box contains.
+                if p.repeat_recheck and p.repeat_iou > 0:
+                    mem = self._seen_before(now, d.label, d.bbox, exclude=t)
+                    # silent if it sits on a known object *and* started there (a re-boxed parked car), not
+                    # if it drove in from elsewhere (a new car parking where another was)
+                    if mem is not None and _overlap_small(mem, t.first_bbox or d.bbox) >= 0.3:
+                        t.seen_before, t.memory_box = True, mem
+                        t.best_bbox = d.bbox
+                        self._note(now, t, "sits on an object reported earlier (checked again before the event)")
+                        continue
+                if self.appearance is not None and self.appearance.matches(_family(d.label), d.bbox, now):
+                    t.seen_before, t.memory_box = True, d.bbox
+                    t.best_bbox = d.bbox
+                    self._note(now, t, "looks the same as an object reported earlier here (appearance)")
+                    continue
                 t.event_id = str(uuid.uuid4())
+                if self.appearance is not None:
+                    self.appearance.remember(_family(d.label), d.bbox, now)
                 self._note(now, t, "event")
                 events.append(
                     Event("start", t.event_id, t.track_id, t.label, d.confidence, t.max_confidence,
