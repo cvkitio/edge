@@ -49,6 +49,20 @@ not with camera count. See its README.
    (share of camera-time the Hailo runs) and opens per hour for each setting.
    Override per camera with `gate = { ... }` in its `[[camera]]` block.
 
+### Gate performance in production
+
+`tools/gate_stats.py` needs no traces or shadow run: it reads the gate's own `events.motion` and Tier 1's
+`events.detect` from the hub and reports, per camera and per day, duty (share of camera-time the Hailo runs),
+opens per hour, open durations, opens forced shut by `max_open_s` (a scene that never goes quiet: trees, rain),
+the share opened by the quiet floor vs the z-score, yield (share of opens that produced an event) and, for
+cameras in shadow mode, true misses.
+
+```sh
+PYTHONPATH=. python tools/gate_stats.py --nats nats://<hub>:4222 --days 7 --json gate.json
+```
+
+High duty with low yield is the signal to tune: the Hailo is busy on motion that never becomes an event.
+
 ```
 camera ──RTSP sub-stream──▶ cvkit-edge-01 (Pi 5 + Hailo-8L)
                               decode → YOLOv8s on Hailo → hailotracker → EventTracker
