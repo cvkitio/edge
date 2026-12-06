@@ -14,6 +14,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 CTX=${KUBE_CONTEXT:-nas01}
 TAG=$(git rev-parse --short HEAD)$(git diff --quiet -- . || echo "-dirty")
+# Pre-deploy gate: unit tests and the console's browser tests (headless Chromium) must pass. SKIP_TESTS=1 skips.
+if [ -z "${SKIP_TESTS:-}" ]; then
+  uv run -q --with pytest --with playwright pytest -q tests || { echo "tests failed: not deploying" >&2; exit 1; }
+fi
 docker build -q -t "cvkit-verify:$TAG" .
 docker save "cvkit-verify:$TAG" | sudo -n k3s ctr -n k8s.io images import - >/dev/null
 
