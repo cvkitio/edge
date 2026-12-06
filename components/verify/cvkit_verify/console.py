@@ -39,7 +39,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import fcm, superres
+from . import fcm, names, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -231,6 +231,7 @@ class Console:
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
         self.fcm = fcm.FCM.from_env()
+        self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
 
     # -- NATS ----------------------------------------------------------------
@@ -249,6 +250,8 @@ class Console:
             self.push_kv = await self.js.create_key_value(bucket=fcm.BUCKET, history=1,
                                                           description="viewer app devices for push")
         await self.load_reviews()
+        self.names_kv = await names.bucket(self.js)
+        self.names = await names.load(self.names_kv)
         for subj in ("events.verified.>", "alerts.>"):
             await self.js.subscribe(subj, stream=self.cfg.verified_stream, ordered_consumer=True,
                                     cb=self._on_msg, config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL))
@@ -345,7 +348,7 @@ class Console:
         for (site, edge), doc in sorted(self.edge_status.items()):
             for cam, c in sorted((doc.get("cameras") or {}).items()):
                 seen.add((site, cam))
-                out.append({"site": site, "edge": edge, "camera": cam, "live": True,
+                out.append({"site": site, "edge": edge, "camera": cam, "name": names.label(self.names, site, cam), "live": True,
                             "state": c.get("state"), "fps": c.get("fps"), "gate": c.get("gate"),
                             "gate_duty": c.get("gate_duty"), "last_error": c.get("last_error"),
                             "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam))})
@@ -356,7 +359,8 @@ class Console:
         for (site, cam), ev in sorted(last.items()):
             if (site, cam) not in seen and ev.get("ts", "") >= (dt.datetime.now(dt.timezone.utc)
                                                                - dt.timedelta(days=2)).isoformat():
-                out.append({"site": site, "edge": "", "camera": cam, "live": False, "state": "no heartbeat",
+                out.append({"site": site, "edge": "", "camera": cam, "name": names.label(self.names, site, cam),
+                            "live": False, "state": "no heartbeat",
                             "last_event": ev})
         return out
 
@@ -678,6 +682,8 @@ class Console:
                                           since=q.get("since", ""), until=q.get("until", ""),
                                           before=q.get("before", ""), limit=min(500, int(q.get("limit", 100))),
                                           reviews=self.reviews)
+            for row in rows:
+                row["camera_name"] = names.label(self.names, row.get("site", ""), row.get("camera", ""))
             return web.json_response({"events": rows, "more": more, "total": len(self.index.order)})
 
         @r.get("/api/facets")
@@ -687,12 +693,33 @@ class Console:
             sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site})
             return web.json_response({"cameras": sorted({p[1] for p in pairs}), "sites": sites,
                                       "site_cameras": {s: sorted(c for (x, c) in pairs if x == s) for s in sites},
+                                      "names": {f"{s}/{c}": names.label(self.names, s, c) for (s, c) in pairs
+                                                if names.key(s, c) in self.names},
                                       "tz": self.cfg.tz})
 
         @r.get("/api/cameras")
         async def cameras(req):
             site = req.query.get("site", "")
             return web.json_response({"cameras": [c for c in self.cameras() if not site or c["site"] == site]})
+
+        @r.put("/api/cameras/{site}/{camera}/name")
+        async def set_name(req):
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera")
+            name = " ".join(str((await req.json()).get("name", "")).split())[:60]
+            k = names.key(site, cam)
+            if name and name != cam:
+                await self.names_kv.put(k, json.dumps({"name": name}).encode())
+                self.names[k] = name
+            else:
+                try:
+                    await self.names_kv.delete(k)
+                except Exception:  # noqa: BLE001
+                    pass
+                self.names.pop(k, None)
+            log.info("camera %s/%s named %r", site, cam, name)
+            return web.json_response({"site": site, "camera": cam, "name": names.label(self.names, site, cam)})
 
         @r.get("/api/live/{site}/{camera}")
         async def live(req):

@@ -421,3 +421,20 @@ def test_alerter_pushes_to_app_and_forgets_gone_devices(monkeypatch):
     sinks = a.push("t", "x", None, {"event_id": "e9", "site": "s"})
     assert sinks == ["app"] and a.gone == {"k2"}
     assert ("new", "https://console/app/events/e9") in sent
+
+
+def test_camera_names_in_alerts(monkeypatch):
+    from cvkit_verify import names
+    assert names.label({"site1.a": "Front gate"}, "site1", "a") == "Front gate"
+    assert names.label({}, "site1", "a") == "a"
+    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"])]))
+    v.key = "k"
+    v.names = {"site1.axis-81-2": "Hall"}
+    monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
+        model, True, real=True, label="person", confidence=0.9, description="someone"))
+    titles = []
+    monkeypatch.setattr(alerts.Alerter, "push", lambda self, title, *a: titles.append(title) or [])
+    js = FakeJS()
+    asyncio.run(v.process(js, [start("axis-81-2", "person", 0.7, "e1")]))
+    al = [d for s, d in js.published if s.startswith("alerts.")][0]
+    assert titles == ["cvkit site1: person on Hall"] and al["camera_names"] == ["Hall"] and al["cameras"] == ["axis-81-2"]

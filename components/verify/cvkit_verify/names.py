@@ -1,0 +1,43 @@
+"""Friendly camera names, set in cvkit-console and used by everything that shows a camera.
+
+NATS KV ``cvkit_cameras``: key ``<site>.<camera>`` -> {"name": "Parking area"}. Camera ids stay the NATS subject tokens;
+the name is only for people. Unnamed cameras show their id.
+"""
+
+from __future__ import annotations
+
+import json
+
+BUCKET = "cvkit_cameras"
+
+
+def key(site: str, camera: str) -> str:
+    return f"{site}.{camera}"
+
+
+async def bucket(js):
+    try:
+        return await js.key_value(BUCKET)
+    except Exception:  # noqa: BLE001
+        return await js.create_key_value(bucket=BUCKET, history=5, description="camera friendly names (cvkit-console)")
+
+
+async def load(kv) -> dict[str, str]:
+    """{"<site>.<camera>": name} for every named camera."""
+    try:
+        keys = await kv.keys()
+    except Exception:  # noqa: BLE001  empty bucket
+        return {}
+    out = {}
+    for k in keys:
+        try:
+            n = str(json.loads((await kv.get(k)).value).get("name", "")).strip()
+        except Exception:  # noqa: BLE001
+            continue
+        if n:
+            out[k] = n
+    return out
+
+
+def label(names: dict[str, str], site: str, camera: str) -> str:
+    return names.get(key(site, camera)) or camera

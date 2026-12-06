@@ -45,7 +45,7 @@ import requests
 from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageType, StreamConfig
 from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
-from . import fcm, vision
+from . import fcm, names, vision
 from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
@@ -96,6 +96,7 @@ class Verifier:
         self.cloud = {"enabled": True, "sample_pct": 0.0}   # from KV ``cloud``; see the module doc
         self.tasks: set[asyncio.Task] = set()
         self.alerter.fcm = fcm.FCM.from_env()
+        self.names: dict[str, str] = {}
 
     def group_of(self, site: str, cam: str) -> str:
         return f"{site}.{self.cam_group.get(cam, cam)}"
@@ -131,6 +132,7 @@ class Verifier:
         except Exception:  # noqa: BLE001
             self.push_kv = await js.create_key_value(bucket=fcm.BUCKET, history=1,
                                                      description="viewer app devices for push (cvkit-console)")
+        self.names_kv = await names.bucket(js)
         await self.refresh_model()
 
     async def refresh_devices(self) -> None:
@@ -181,6 +183,10 @@ class Verifier:
             log.info("cloud %s -> %s", self.cloud, c)
         self.cloud = c
         await self.refresh_devices()
+        try:
+            self.names = await names.load(self.names_kv)
+        except Exception:  # noqa: BLE001  keep the last names
+            pass
         try:
             e = await self.kv.get("rules")
         except Exception:  # noqa: BLE001  no key: keep the config rules
@@ -354,12 +360,13 @@ class Verifier:
         if not rule:
             return
         cams = sorted({d["camera"] for d in docs})
-        title = f"cvkit {rep['site']}: {label} on {', '.join(cams)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
+        shown = [names.label(getattr(self, "names", {}), rep["site"], c) for c in cams]
+        title = f"cvkit {rep['site']}: {label} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
         text = (v.description if (v and v.ok) else
                 f"Hailo saw {rep['label']} ({conf:.0%})" if hailo else f"Tier 1 saw {rep['label']} ({reason})")
         local = dt.datetime.fromisoformat(rep["ts"]).astimezone(self.alerter.tz).strftime("%H:%M:%S")
         text = f"{local} {text}"
-        alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": rep["site"], "cameras": cams,
+        alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": rep["site"], "cameras": cams, "camera_names": shown,
                  "label": label, "status": status, "text": text, "event_id": rep["event_id"], "ts": rep["ts"],
                  "snapshot": rep.get("snapshot"), "verdict": verdict}
         sinks = await asyncio.to_thread(self.alerter.push, title, text, jpeg, alert)

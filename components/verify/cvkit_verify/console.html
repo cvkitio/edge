@@ -339,11 +339,14 @@ function show(tab) {
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
+// friendly names: FACETS.names["<site>/<camera>"]; unnamed cameras show their id
+const camName = (site, cam) => (FACETS.names || {})[site + "/" + cam] || cam;
+const camNameAny = cam => { const n = FACETS.names || {}; const k = Object.keys(n).find(k => k.endsWith("/" + cam) && (!SITE() || k.startsWith(SITE() + "/"))); return k ? n[k] : cam; };
 function camsForSite() { return SITE() ? (FACETS.site_cameras[SITE()] || []) : FACETS.cameras; }
 function fillCameraSelects() {
   for (const [id, all] of [["f-camera", "All cameras"], ["a-camera", "Whole site"]]) {
     const cur = $("#" + id).value;
-    $("#" + id).innerHTML = `<option value="">${all}</option>` + camsForSite().map(c => `<option>${esc(c)}</option>`).join("");
+    $("#" + id).innerHTML = `<option value="">${all}</option>` + camsForSite().map(c => `<option value="${esc(c)}">${esc(camNameAny(c))}</option>`).join("");
     if (camsForSite().includes(cur)) $("#" + id).value = cur;
   }
 }
@@ -374,7 +377,7 @@ function card(e) {
   el.className = "card ev"; el.tabIndex = 0; el.dataset.id = e.event_id;
   el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="/api/snapshot/${encodeURIComponent(e.event_id)}" onerror="this.style.visibility='hidden'">
     <div class="body">
-      <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera)}</span></div>
+      <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera_name || e.camera)}</span></div>
       <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
         <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>
         ${e.review && e.review.mark ? `<span class="pill mark">${MARK[e.review.mark]}</span>` : ""}</div>
@@ -404,7 +407,7 @@ function openEvent(id) {
   const v = e.verdict || {};
   $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
     (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
-  $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera}`;
+  $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera_name || e.camera}`;
   $("#d-desc").textContent = v.description || e.reason || "";
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
@@ -480,7 +483,12 @@ async function loadCameras() {
       `<span class="pill ${c.live ? "alert" : "unverified"}" title="${esc(c.last_error || "")}">${esc(c.state || "unknown")}</span>`;
     t.innerHTML = `<div class="live">${c.live ? `<div class="none">Loading…</div>` : `<div class="none">No live still for this camera</div>`}</div>
       <div class="body">
-        <div class="row"><span class="name">${esc(c.camera)}</span>${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
+        <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
+          <button class="btn rename" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
+          ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
+        <form class="rename-form row" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
+          <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
+        ${c.name && c.name !== c.camera ? `<div class="muted mono" style="font-size:12px">${esc(c.camera)}</div>` : ""}
         <div class="row">${st}${c.gate === "open" ? `<span class="pill mark">motion</span>` : ""}
           ${c.fps != null ? `<span class="muted" style="font-size:13px">${c.fps} fps</span>` : ""}
           ${c.gate_duty != null ? `<span class="muted" style="font-size:13px">gate open ${Math.round(c.gate_duty * 100)}%</span>` : ""}</div>
@@ -488,6 +496,17 @@ async function loadCameras() {
           <span class="pill ${ev.state}">${STATE[ev.state]}</span>` : "No recent events"}</div>
       </div>`;
     const a = $("a.link", t); if (a) a.onclick = () => { $("#f-camera").value = c.camera; show("events"); };
+    const form = $(".rename-form", t);
+    $(".rename", t).onclick = () => { form.hidden = false; $("input", form).focus(); };
+    $("[data-cancel]", form).onclick = () => { form.hidden = true; };
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      try {
+        await api(`/api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}/name`, {method: "PUT",
+          headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: $("input", form).value})});
+        FACETS = await api("/api/facets"); fillCameraSelects(); loadCameras();
+      } catch (err) { $("input", form).setCustomValidity(err.message); $("input", form).reportValidity(); }
+    };
     if (c.live) { $(".live", t).onclick = () => openLive(c); live.push([t, c]); }
     grid.appendChild(t);
   }
@@ -495,7 +514,7 @@ async function loadCameras() {
   tick(); camTimer = setInterval(tick, 5000);
 }
 function openLive(c) {
-  $("#live-name").textContent = c.camera; $("#live-img").removeAttribute("src"); $("#live-age").textContent = "";
+  $("#live-name").textContent = c.name || c.camera; $("#live-img").removeAttribute("src"); $("#live-age").textContent = "";
   const one = async () => {
     try {
       const r = await fetch(liveUrl(c, 1280), {cache: "no-store"});
@@ -585,11 +604,11 @@ async function loadAnalytics() {
   const cmax = niceMax(Math.max(1, ...cams.flatMap(([, s]) => d.buckets.map((_, i) => SERIES.reduce((a, [k]) => a + s[k][i], 0)))));
   $("#a-cams").innerHTML = cams.length ? "" : `<div class="empty">No activity in this range.</div>`;
   for (const [cam, s] of cams) { const el = document.createElement("div"); el.className = "chart"; $("#a-cams").appendChild(el);
-    bars(el, cam, d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
+    bars(el, camNameAny(cam), d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
   const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
   $("#a-funnel").innerHTML = `<tr><th>Camera</th><th class="num">Motion</th><th class="num">Detections</th><th class="num">Kept</th>
     <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Hailo only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
-    Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(c)}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
+    Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(camNameAny(c))}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
       <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${x.hailo_only}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
       <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td><td class="num">${usd(x.cost)}</td>
       <td class="num">${x.real + x.rejected + x.unverified ? usd(x.cost / (x.real + x.rejected + x.unverified)) : "–"}</td></tr>`).join("");
@@ -747,7 +766,7 @@ async function loadHealth() {
        <td class="num">${(l.in_msgs || 0).toLocaleString()}</td><td class="num">${gb(l.in_bytes)}</td></tr>`).join("")
       : `<tr><td colspan="5"><span class="pill alert">no edge boxes linked</span></td></tr>`);
   const camHead = `<tr><th>Site</th><th>Camera</th><th>Last event</th><th class="num">Events kept</th></tr>`;
-  const camRow = c => `<tr><td>${esc(c.site)}</td><td>${esc(c.camera)}</td><td title="${esc(fmtTime(c.last))}">${esc(ago(c.last))}</td>
+  const camRow = c => `<tr><td>${esc(c.site)}</td><td>${esc(camName(c.site, c.camera))}</td><td title="${esc(fmtTime(c.last))}">${esc(ago(c.last))}</td>
       <td class="num">${c.events.toLocaleString()}</td></tr>`;
   const week = Date.now() - 2 * 86400e3;
   const recent = d.cameras.filter(c => c.last && new Date(c.last) >= week), stale = d.cameras.filter(c => !(c.last && new Date(c.last) >= week));
