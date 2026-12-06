@@ -458,7 +458,11 @@ $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
   try {
-    const r = await fetch(`/api/snapshot/${encodeURIComponent(id)}/zoom`);
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+    let r;
+    try { r = await fetch(`/api/snapshot/${encodeURIComponent(id)}/zoom`, {signal: ctl.signal}); }
+    catch (e) { throw new Error(e.name === "AbortError" ? "took longer than 30 s; try again" : e.message); }
+    finally { clearTimeout(timer); }
     if (!r.ok) throw new Error(await r.text());
     const blob = await r.blob();
     if (current.event_id !== id) return;
@@ -466,7 +470,9 @@ $("#d-zoom").onclick = async () => {
     $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
       "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
     $("#d-zoomed").hidden = false;
-  } catch (err) { $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; $("#d-zoomed").hidden = false; }
+    $("#d-zoomed").scrollIntoView({behavior: "smooth", block: "nearest"});
+  } catch (err) { $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; $("#d-zoomed").hidden = false;
+    $("#d-zoomed").scrollIntoView({behavior: "smooth", block: "nearest"}); }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };
 $("#d-clip").onclick = () => {

@@ -169,6 +169,10 @@ def test_events_list_and_event_dialog(server, page):
     assert "Event id" in page.locator("#d-kv").inner_text()
     page.click("#d-clip")                                                  # no clip: explains, doesn't crash
     page.wait_for_function("document.querySelector('#d-clip-note').textContent.length > 0")
+    page.click("#d-zoom")                                                  # no snapshot here: says so, button comes back
+    page.wait_for_function("!document.querySelector('#d-zoomed').hidden")
+    assert "Couldn't enlarge" in page.locator("#d-zoom-note").inner_text()
+    assert not page.locator("#d-zoom").is_disabled()
     page.click("#d-debug")
     page.wait_for_selector("#dbg-dlg[open]")
     page.wait_for_selector("#dbg-table tr")
