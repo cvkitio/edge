@@ -78,9 +78,10 @@ class App:
             await js.update_stream(sc)
 
     async def _publisher(self, js) -> None:
-        site = self.cfg.site
+        site_of = {c.name: c.site for c in self.cfg.cameras}
         while True:
             r = await self.queue.get()
+            site = site_of.get(r.camera, self.cfg.site)
             for m in r.motion:
                 doc = {"schema": "cvkit.motion.v1", "site": site, "camera": r.camera, "edge": self.cfg.edge, **m}
                 try:
@@ -112,7 +113,7 @@ class App:
                     log.error("publish failed for %s: %s", e.event_id, ex)
 
     async def _status(self, nc) -> None:
-        subj = f"edge.status.{self.cfg.site}.{self.cfg.edge}"
+        """One heartbeat per site this box serves, listing that site's cameras."""
         prev = {c.cam.name: (0, 0, 0.0, time.monotonic()) for c in self.cams}
         while True:
             await asyncio.sleep(self.cfg.status_interval_s)
@@ -138,18 +139,20 @@ class App:
                     "last_error": c.stats.last_error,
                 }
                 prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
-            doc = {"edge": self.cfg.edge, "site": self.cfg.site, "model": self.cfg.model,
-                   "uptime_s": round(time.time() - self.started), "published": self.published,
-                   "publish_errors": self.publish_errors, "queue": self.queue.qsize(),
-                   "tier1": {"slots": len(self.pool.all_slots()),
-                             "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
-                             "waiting": len(self.pool.waiting), "denied": self.pool.denied},
-                   "cameras": cams}
-            log.info("status tier1=%s %s", json.dumps(doc["tier1"]), json.dumps(cams))
-            try:
-                await nc.publish(subj, json.dumps(doc).encode())
-            except Exception as ex:
-                log.warning("status publish failed: %s", ex)
+            tier1 = {"slots": len(self.pool.all_slots()),
+                     "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
+                     "waiting": len(self.pool.waiting), "denied": self.pool.denied}
+            log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
+            for site in sorted({c.site for c in self.cfg.cameras}):
+                doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
+                       "uptime_s": round(time.time() - self.started), "published": self.published,
+                       "publish_errors": self.publish_errors, "queue": self.queue.qsize(), "tier1": tier1,
+                       "cameras": {n: v for n, v in cams.items()
+                                   if next(c.site for c in self.cfg.cameras if c.name == n) == site}}
+                try:
+                    await nc.publish(f"edge.status.{site}.{self.cfg.edge}", json.dumps(doc).encode())
+                except Exception as ex:
+                    log.warning("status publish failed: %s", ex)
 
     async def _thumbs(self, nc) -> None:
         """Answer edge.thumb.<site>.<camera> with a JPEG of that camera's latest keyframe."""
@@ -162,7 +165,10 @@ class App:
                 await nc.publish(msg.reply, data, headers=headers)
 
         async def on_req(msg):
-            cam = cams.get(msg.subject.rsplit(".", 1)[-1])
+            _, _, site, name = msg.subject.split(".", 3)
+            cam = cams.get(name)
+            if cam is not None and cam.cam.site != site:
+                cam = None
             try:
                 width = min(1920, max(160, int(msg.data or 640)))
             except ValueError:
@@ -180,7 +186,8 @@ class App:
                 return
             await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}"})
 
-        await nc.subscribe(f"edge.thumb.{self.cfg.site}.*", cb=on_req)
+        for site in sorted({c.site for c in self.cfg.cameras}):
+            await nc.subscribe(f"edge.thumb.{site}.*", cb=on_req)
 
     async def run(self) -> None:
         Gst.init(None)

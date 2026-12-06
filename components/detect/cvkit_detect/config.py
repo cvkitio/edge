@@ -22,6 +22,7 @@ class Camera:
     loop: bool = True  # files only: rebuild and replay at end of file
     codec: str = "h264"  # h264 | h265: what the camera sends (Tier 0 parses it without decoding)
     gate: dict = field(default_factory=dict)  # per-camera overrides of [gate]
+    site: str = ""  # the site this camera belongs to, when one box serves several; default: the top-level site
 
     def __post_init__(self):
         if self.codec not in ("h264", "h265"):
@@ -90,6 +91,9 @@ def load(path: str | os.PathLike) -> Config:
         **{f"snapshot_{k}": v for k, v in snap.items()},
     )
     for c in cams:
+        c.site = c.site or cfg.site
+        if not c.site.replace("-", "").replace("_", "").isalnum():
+            raise ValueError(f"camera {c.name}: site {c.site!r} must be letters, digits, - and _")
         c.gate_config(gate)  # validate overrides now, not when the camera starts
         if not c.name.replace("-", "").replace("_", "").isalnum():
             raise ValueError(f"camera name {c.name!r}: use letters, digits, - and _ (it becomes a NATS subject token)")
