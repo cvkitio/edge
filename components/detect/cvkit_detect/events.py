@@ -60,6 +60,7 @@ class _Track:
     last_moved: float = -1e18  # last time it moved min_move within the past window_s
     hist: list = field(default_factory=list)  # (t, cx, cy) over the last window_s
     seen_before: bool = False  # overlaps an object reported recently: silent unless it really moves
+    improved: bool = False  # its best confidence went up this frame (the pipeline keeps that frame)
 
 
 def _centre(b: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -202,6 +203,7 @@ class EventTracker:
             if d.confidence >= t.max_confidence:
                 t.max_confidence = d.confidence
                 t.best_bbox = d.bbox
+                t.improved = True
             if t.seen_before and t.moved >= p.repeat_move:
                 t.seen_before = False      # it left its old spot: that's news again
                 self._note(now, t, "moved away from the remembered spot: counts again")
@@ -225,6 +227,15 @@ class EventTracker:
             else:
                 self._note(now, t, "no event: " + self._why_not(t))
         return events
+
+    def take_improved(self) -> list[str]:
+        """Event ids whose track reached a new best confidence since the last call (for the best snapshot)."""
+        out = []
+        for t in self._tracks.values():
+            if t.improved and t.event_id:
+                out.append(t.event_id)
+            t.improved = False
+        return out
 
     def moving(self, now: float) -> bool:
         """True if any track moved within the last move_window_s (keeps the Tier 0 gate open).

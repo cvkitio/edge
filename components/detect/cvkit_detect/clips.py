@@ -48,6 +48,7 @@ class ClipRecorder:
         self.ring: deque = deque()          # (t, au, key) since a keyframe at least pre_s ago
         self.clip: _Clip | None = None
         self.on_done = on_done              # called with the clip's metadata dict after it's written
+        self.source = "sub"                 # "main" when fed from the camera's full-resolution stream
         self.lock = threading.Lock()
 
     def feed(self, now: float, au: bytes, key: bool) -> None:
@@ -97,7 +98,7 @@ class ClipRecorder:
         d = os.path.join(self.cfg.dir, self.site, self.camera)
         name = time.strftime("%Y%m%dT%H%M%S", time.gmtime(c.started)) + f"_{c.events[0][:8]}"
         meta = {"schema": "cvkit.clip.v1", "site": self.site, "camera": self.camera, "events": c.events,
-                "start": c.started, "end": c.frames[-1][0], "frames": len(c.frames),
+                "start": c.started, "end": c.frames[-1][0], "frames": len(c.frames), "source": self.source,
                 "file": os.path.join(self.site, self.camera, name + ".mp4")}
         threading.Thread(target=self._write, args=(d, name, c, meta), daemon=True, name=f"clip-{self.camera}").start()
 

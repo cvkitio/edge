@@ -107,6 +107,14 @@ def ingest_description(cam: Camera) -> str:
             "appsink name=ingest emit-signals=true sync=false max-buffers=30 drop=false")
 
 
+def main_description(cam: Camera) -> str:
+    """The camera's full-resolution stream, compressed only: it feeds the clip buffer and is never decoded here."""
+    codec = cam.main_codec or cam.codec
+    return (f'rtspsrc location="{cam.main_url}" protocols=tcp latency=200 ! rtp{codec}depay ! '
+            f'{codec}parse config-interval=-1 ! {_caps(codec)} ! '
+            "appsink name=main emit-signals=true sync=false max-buffers=60 drop=true")
+
+
 def tier1_description(cfg: Config, codec: str, fps: int) -> str:
     return (
         f'appsrc name=src is-live=true format=time do-timestamp=true caps="{_caps(codec)}" '
@@ -285,9 +293,14 @@ class CameraPipeline:
         self.tracker.on_note = lambda now, tid, label, outcome: self.debug.add(
             now, "track", track=tid, label=label, outcome=outcome)
         self.clips: ClipRecorder | None = None
+        self.main: Gst.Pipeline | None = None
+        self._main_last = 0.0    # when the full-resolution stream last delivered a frame
         if cfg.clips.enabled and not cam.is_file:
-            self.clips = ClipRecorder(cfg.clips, cam.site, cam.name, cam.codec, on_done=self._clip_done)
+            codec = (cam.main_codec or cam.codec) if cam.main_url else cam.codec
+            self.clips = ClipRecorder(cfg.clips, cam.site, cam.name, codec, on_done=self._clip_done)
+            self.clips.source = "main" if cam.main_url else "sub"
         self._waiting = False
+        self._best: dict[str, np.ndarray] = {}   # event id -> frame at its best confidence so far
         self.lock = threading.Lock()
         self.stats = CameraStats()
         self.gate = MotionGate(self.gcfg)
@@ -308,6 +321,9 @@ class CameraPipeline:
         self.ingest = Gst.parse_launch(ingest_description(self.cam))
         self.ingest.get_by_name("ingest").connect("new-sample", self._on_au)
         self._gop, self._need_key = [], True
+        if self.cam.main_url and self.clips is not None and self.clips.source == "main":
+            self.main = Gst.parse_launch(main_description(self.cam))
+            self.main.get_by_name("main").connect("new-sample", self._on_main_au)
         self.gate = MotionGate(self.gcfg)  # re-learn the baseline after a reconnect
 
     def _clip_done(self, meta: dict) -> None:
@@ -325,6 +341,8 @@ class CameraPipeline:
     async def _teardown(self) -> None:
         ingest, self.ingest = self.ingest, None
         await _stop_pipeline(ingest, self.cam.name)
+        main, self.main = self.main, None
+        await _stop_pipeline(main, self.cam.name + " (main)")
         self._drop_slot()
         if self.clips:
             self.clips.flush()
@@ -338,6 +356,8 @@ class CameraPipeline:
         while not self._stopping:
             self._build()
             self.ingest.set_state(Gst.State.PLAYING)
+            if self.main is not None:
+                self.main.set_state(Gst.State.PLAYING)
             self.stats.state = "playing"
             ok = await self._watch_bus()
             await self._teardown()
@@ -365,8 +385,21 @@ class CameraPipeline:
         """Poll the ingest bus from asyncio (no GLib main loop needed). Returns True on clean EOS."""
         bus = self.ingest.get_bus()
         want = Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.WARNING
+        if self.clips is not None and self.cam.main_url and self.clips.source == "sub":
+            # a fresh rebuild retries the full-resolution stream
+            codec = self.cam.main_codec or self.cam.codec
+            self.clips = ClipRecorder(self.cfg.clips, self.cam.site, self.cam.name, codec, on_done=self._clip_done)
+            self.clips.source = "main"
+            self.main = Gst.parse_launch(main_description(self.cam))
+            self.main.get_by_name("main").connect("new-sample", self._on_main_au)
+            self.main.set_state(Gst.State.PLAYING)
+        self._main_last = time.time() if self.main is not None else 0.0
         last_frames, stall_since = -1, time.monotonic()
         while not self._stopping:
+            if self.main is not None:
+                mm = self.main.get_bus().timed_pop_filtered(0, Gst.MessageType.ERROR)
+                if mm is not None:
+                    self._main_failed(mm.parse_error()[0].message)
             msg = bus.timed_pop_filtered(0, want)
             if msg is None:
                 # Watchdog: an RTSP source can go silent without erroring.
@@ -424,8 +457,10 @@ class CameraPipeline:
             au = bytes(info.data)
         finally:
             buf.unmap(info)
-        if self.clips:
+        if self.clips and self.clips.source == "sub":
             self.clips.feed(now, au, key)
+        elif self.clips and now - self._main_last > 20 and self._main_last:
+            self._main_failed("full-resolution stream silent for 20 s")
         if key:
             self._gop = [(au, True)]
             self._key = (au, now)
@@ -461,6 +496,37 @@ class CameraPipeline:
             with self.lock:
                 self._emit(self.tracker.update(now, []), None)
         return Gst.FlowReturn.OK
+
+    def _on_main_au(self, sink) -> Gst.FlowReturn:
+        sample = sink.emit("pull-sample")
+        if sample is None:
+            return Gst.FlowReturn.OK
+        buf = sample.get_buffer()
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        try:
+            au = bytes(info.data)
+        finally:
+            buf.unmap(info)
+        self._main_last = time.time()
+        clips = self.clips
+        if clips is not None and clips.source == "main":
+            clips.feed(self._main_last, au, not buf.has_flags(Gst.BufferFlags.DELTA_UNIT))
+        return Gst.FlowReturn.OK
+
+    def _main_failed(self, why: str) -> None:
+        """Fall back to sub-stream clips until the next rebuild (one clip never mixes the two streams)."""
+        if self.clips is None or self.clips.source != "main":
+            return
+        log.warning("%s: %s; clips use the sub-stream for now", self.cam.name, why)
+        self.debug.add(time.time(), "clip", file="", seconds=0, events=[], note=f"full-resolution stream: {why}")
+        self.clips.flush()
+        self.clips = ClipRecorder(self.cfg.clips, self.cam.site, self.cam.name, self.cam.codec, on_done=self._clip_done)
+        self.clips.source = "sub"
+        main, self.main = self.main, None
+        if main is not None:
+            main.set_state(Gst.State.NULL)
 
     def _push(self, au: bytes, key: bool) -> None:
         slot = self.slot
@@ -504,6 +570,16 @@ class CameraPipeline:
             events = self.tracker.update(now, dets)
             if self.tracker.moving(now):
                 self.gate.tier1_moving(now)
+            improved = self.tracker.take_improved()
+            if improved:
+                ok, info = buf.map(Gst.MapFlags.READ)
+                if ok:
+                    try:
+                        best = np.ndarray((NET_H, NET_W, 3), np.uint8, info.data).copy()
+                    finally:
+                        buf.unmap(info)
+                    for eid in improved:
+                        self._best[eid] = best
             if events:
                 frame = None
                 if any(e.want_snapshot for e in events):
@@ -526,10 +602,13 @@ class CameraPipeline:
             if self.clips:
                 (self.clips.event_start if e.kind == "start" else self.clips.event_end)(e.event_id, now)
         snaps = {}
-        if frame is not None:
-            for e in events:
-                if e.want_snapshot:
-                    snaps[e.event_id] = self._snapshot(frame, e)
+        for e in events:
+            if e.kind == "start" and e.want_snapshot and frame is not None:
+                snaps[e.event_id] = self._snapshot(frame, e)
+            elif e.kind == "end":
+                best = self._best.pop(e.event_id, None)   # the track's best frame replaces the first one
+                if best is not None:
+                    snaps[e.event_id] = self._snapshot(best, e)
         self.loop.call_soon_threadsafe(self.on_result, Result(self.cam.name, events, snaps))
 
     def _snapshot(self, frame: np.ndarray, e: Event) -> bytes:

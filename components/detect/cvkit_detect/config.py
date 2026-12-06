@@ -23,6 +23,8 @@ class Camera:
     loop: bool = True  # files only: rebuild and replay at end of file
     codec: str = "h264"  # h264 | h265: what the camera sends (Tier 0 parses it without decoding)
     gate: dict = field(default_factory=dict)  # per-camera overrides of [gate]
+    main_url: str = ""  # optional full-resolution stream for clips (plates, faces, zoom); detection stays on url
+    main_codec: str = ""  # codec of main_url; default: same as codec
     site: str = ""  # the site this camera belongs to, when one box serves several; default: the top-level site
 
     def __post_init__(self):

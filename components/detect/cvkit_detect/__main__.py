@@ -109,7 +109,7 @@ class App:
                     if jpg:
                         subj = f"snapshots.{site}.{r.camera}.{e.event_id}"
                         await js.publish(subj, jpg, headers={
-                            "Nats-Msg-Id": f"{e.event_id}:snapshot",
+                            "Nats-Msg-Id": f"{e.event_id}:snapshot:{e.kind}",   # end = the track's best frame
                             "Content-Type": "image/jpeg",
                             "Cvkit-Event-Id": e.event_id,
                         })

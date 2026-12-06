@@ -120,3 +120,13 @@ def test_different_object_elsewhere_still_reports():
     tr.update(5.0, [])
     other = _jitter_track(tr, 2, 50.0, box=(0.6, 0.6, 0.8, 0.9))
     assert [e.kind for e in other] == ["start"]
+
+
+def test_take_improved_reports_new_best_confidence_once():
+    tr = EventTracker(EventPolicy(min_frames=1, min_move=0))
+    (start,) = tr.update(0.0, [det(conf=0.6)])
+    assert tr.take_improved() == [start.event_id]
+    tr.update(0.1, [det(conf=0.5)])
+    assert tr.take_improved() == []
+    tr.update(0.2, [det(conf=0.9)])
+    assert tr.take_improved() == [start.event_id]
