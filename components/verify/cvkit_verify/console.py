@@ -164,6 +164,19 @@ class Index:
         return out, more
 
 
+def thumbnail(jpeg: bytes, width: int) -> bytes:
+    """A smaller JPEG for list views (event cards are ~260 px wide; the snapshot is 960)."""
+    import io
+    from PIL import Image
+    im = Image.open(io.BytesIO(jpeg))
+    if im.width <= width:
+        return jpeg
+    im = im.convert("RGB").resize((width, max(1, round(im.height * width / im.width))), Image.LANCZOS)
+    out = io.BytesIO()
+    im.save(out, "JPEG", quality=75, optimize=True)
+    return out.getvalue()
+
+
 def state_of(d: dict, alerted: bool) -> str:
     """alert | real | rejected | hailo (cloud off: the Hailo decided) | unverified (the model couldn't be asked)."""
     if alerted:
@@ -231,6 +244,7 @@ class Console:
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
         self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
+        self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
@@ -819,9 +833,23 @@ class Console:
 
         @r.get("/api/snapshot/{eid}")
         async def snap(req):
-            jpeg = await self.snapshot(req.match_info["eid"])
-            if jpeg is None:
-                raise web.HTTPNotFound(text="snapshot no longer kept")
+            eid = req.match_info["eid"]
+            try:
+                w = int(req.query.get("w", 0))
+            except ValueError:
+                w = 0
+            if w and (eid, w) in self.thumbs:          # small versions for event cards, cached
+                self.thumbs.move_to_end((eid, w))
+                jpeg = self.thumbs[(eid, w)]
+            else:
+                jpeg = await self.snapshot(eid)
+                if jpeg is None:
+                    raise web.HTTPNotFound(text="snapshot no longer kept")
+                if w:
+                    jpeg = await asyncio.get_running_loop().run_in_executor(None, thumbnail, jpeg, max(120, min(w, 960)))
+                    self.thumbs[(eid, w)] = jpeg
+                    while len(self.thumbs) > 2000:
+                        self.thumbs.popitem(last=False)
             return web.Response(body=jpeg, content_type="image/jpeg",
                                 headers={"Cache-Control": "private, max-age=86400"})
 
@@ -987,7 +1015,16 @@ class Console:
             return web.Response(text="ok" if self.nc.is_connected else "nats down",
                                 status=200 if self.nc.is_connected else 503)
 
-        app = web.Application(client_max_size=1 << 20)
+        @web.middleware
+        async def compress(req, handler):
+            resp = await handler(req)
+            ct = getattr(resp, "content_type", "") or ""
+            if isinstance(resp, web.Response) and not isinstance(resp, web.FileResponse) and (
+                    ct.startswith("text/") or ct == "application/json") and "gzip" in req.headers.get("Accept-Encoding", ""):
+                resp.enable_compression()
+            return resp
+
+        app = web.Application(client_max_size=1 << 20, middlewares=[compress])
         app.add_routes(r)
         return app
 

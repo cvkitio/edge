@@ -163,6 +163,7 @@ def test_events_list_and_event_dialog(server, page):
     page.wait_for_selector(".ev")
     assert page.locator(".ev").count() == 4
     assert "Parking area" in page.locator("#ev-grid").inner_text()       # friendly name, not the id
+    assert "?w=" in page.locator(".ev img.thumb").first.get_attribute("src")   # cards ask for small thumbnails
     page.locator(".ev").first.click()
     page.wait_for_selector("#dlg[open]")
     assert "Event id" in page.locator("#d-kv").inner_text()

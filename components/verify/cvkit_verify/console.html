@@ -394,7 +394,7 @@ function card(e) {
   const conf = e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : "";
   const el = document.createElement("div");
   el.className = "card ev"; el.tabIndex = 0; el.dataset.id = e.event_id;
-  el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="/api/snapshot/${encodeURIComponent(e.event_id)}" onerror="this.style.visibility='hidden'">
+  el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="/api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 560 : 320}" onerror="this.style.visibility='hidden'">
     <div class="body">
       <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera_name || e.camera)}</span></div>
       <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
@@ -591,7 +591,12 @@ async function loadCameras() {
     if (c.live) { $(".live", t).onclick = () => openLive(c); live.push([t, c]); }
     grid.appendChild(t);
   }
-  const tick = () => { if (document.visibilityState === "visible") live.forEach(([t, c]) => refreshStill(t, c, 640)); };
+  // refresh only tiles on screen, at the size they're shown
+  const onScreen = new Set();
+  const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? onScreen.add(e.target) : onScreen.delete(e.target)));
+  live.forEach(([t]) => io.observe(t));
+  const tick = () => { if (document.visibilityState === "visible") live.forEach(([t, c]) => {
+    if (onScreen.has(t) || !t.dataset.loaded) { t.dataset.loaded = 1; refreshStill(t, c, Math.min(640, Math.round(t.clientWidth * devicePixelRatio))); } }); };
   tick(); camTimer = setInterval(tick, 5000);
 }
 function openLive(c) {

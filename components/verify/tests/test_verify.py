@@ -438,3 +438,15 @@ def test_camera_names_in_alerts(monkeypatch):
     asyncio.run(v.process(js, [start("axis-81-2", "person", 0.7, "e1")]))
     al = [d for s, d in js.published if s.startswith("alerts.")][0]
     assert titles == ["cvkit site1: person on Hall"] and al["camera_names"] == ["Hall"] and al["cameras"] == ["axis-81-2"]
+
+
+def test_thumbnail_shrinks_large_snapshots():
+    import io
+    from PIL import Image
+    from cvkit_verify.console import thumbnail
+    big = io.BytesIO()
+    Image.new("RGB", (960, 540), (40, 90, 140)).save(big, "JPEG", quality=90)
+    small = thumbnail(big.getvalue(), 320)
+    assert Image.open(io.BytesIO(small)).size == (320, 180) and len(small) < len(big.getvalue())
+    tiny = io.BytesIO(); Image.new("RGB", (200, 100)).save(tiny, "JPEG")
+    assert thumbnail(tiny.getvalue(), 320) == tiny.getvalue()        # never upscales
