@@ -14,6 +14,13 @@ frame since it was first seen) before it starts an event. A fire extinguisher
 YOLO calls a person, or a parked forklift, never moves, so it never becomes an
 event however long it is detected.
 
+A parked car or a stack of crates still jitters a few percent from frame to frame, and the
+Hailo tracker hands out new track ids whenever a camera gets a detection slot back, so the
+same still object would come back as a new event every few minutes. The tracker therefore
+remembers objects it reported (label family and box) for ``repeat_window_s``: a new track
+overlapping a remembered box by ``repeat_iou`` is the same object and stays silent, unless
+it really moves (``repeat_move`` of the frame), e.g. the car drives off.
+
 Nothing here touches GStreamer, Hailo or NATS, so it can be unit-tested on any
 machine. Time is passed in explicitly for the same reason.
 """
@@ -51,10 +58,26 @@ class _Track:
     moved: float = 0.0  # furthest the centre has been from origin (normalised)
     last_moved: float = -1e18  # last time it moved min_move within the past window_s
     hist: list = field(default_factory=list)  # (t, cx, cy) over the last window_s
+    seen_before: bool = False  # overlaps an object reported recently: silent unless it really moves
 
 
 def _centre(b: tuple[float, float, float, float]) -> tuple[float, float]:
     return ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+
+
+FAMILY = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle", "motorcycle": "vehicle"}
+
+
+def _family(label: str) -> str:
+    return FAMILY.get(label, label)
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
 
 
 @dataclass
@@ -65,6 +88,9 @@ class EventPolicy:
     lost_after_s: float = 3.0
     min_move: float = 0.02  # centre displacement (fraction of frame) before a track counts; 0 disables
     move_window_s: float = 2.0  # "still moving" means min_move within this window
+    repeat_iou: float = 0.5  # a new track this much on a recently reported box (same family) is the same object
+    repeat_window_s: float = 4 * 3600  # how long a reported object is remembered after it was last seen
+    repeat_move: float = 0.08  # a remembered object that moves this far (centre, fraction of frame) is news again
 
 
 @dataclass
@@ -112,6 +138,21 @@ class EventTracker:
 
     policy: EventPolicy = field(default_factory=EventPolicy)
     _tracks: dict[int, _Track] = field(default_factory=dict)
+    _known: list = field(default_factory=list)  # [family, bbox, last_seen] of objects already reported
+
+    def _remember(self, t: _Track) -> None:
+        fam, box = _family(t.label), t.best_bbox
+        for k in self._known:
+            if k[0] == fam and _iou(k[1], box) >= self.policy.repeat_iou:
+                k[1], k[2] = box, max(k[2], t.last_seen)
+                return
+        self._known.append([fam, box, t.last_seen])
+
+    def _seen_before(self, now: float, label: str, bbox) -> bool:
+        p = self.policy
+        self._known = [k for k in self._known if now - k[2] <= p.repeat_window_s]
+        fam = _family(label)
+        return any(k[0] == fam and _iou(k[1], bbox) >= p.repeat_iou for k in self._known)
 
     def update(self, now: float, detections: list[Detection]) -> list[Event]:
         events: list[Event] = []
@@ -127,6 +168,7 @@ class EventTracker:
                     events.append(self._end(t))
                 t = _Track(d.track_id, d.label, first_seen=now, last_seen=now, frames=0,
                            origin=_centre(d.bbox))
+                t.seen_before = p.repeat_iou > 0 and self._seen_before(now, d.label, d.bbox)
                 self._tracks[d.track_id] = t
             t.last_seen = now
             t.frames += 1
@@ -137,11 +179,16 @@ class EventTracker:
             while t.hist and now - t.hist[0][0] > p.move_window_s:
                 t.hist.pop(0)
             _, hx, hy = t.hist[0]
-            if ((cx - hx) ** 2 + (cy - hy) ** 2) ** 0.5 >= p.min_move:
+            if ((cx - hx) ** 2 + (cy - hy) ** 2) ** 0.5 >= p.min_move and (not t.seen_before or t.moved >= p.repeat_move):
                 t.last_moved = now
             if d.confidence >= t.max_confidence:
                 t.max_confidence = d.confidence
                 t.best_bbox = d.bbox
+            if t.seen_before and t.moved >= p.repeat_move:
+                t.seen_before = False      # it left its old spot: that's news again
+            if t.seen_before:
+                t.best_bbox = d.bbox       # keep the memory fresh while it sits there
+                continue
             if t.event_id is None and t.frames >= p.min_frames and t.moved >= p.min_move:
                 t.event_id = str(uuid.uuid4())
                 events.append(
@@ -151,6 +198,8 @@ class EventTracker:
 
         for tid in [tid for tid, t in self._tracks.items() if now - t.last_seen > p.lost_after_s]:
             t = self._tracks.pop(tid)
+            if t.event_id or t.seen_before:
+                self._remember(t)
             if t.event_id:
                 events.append(self._end(t))
         return events
@@ -166,6 +215,9 @@ class EventTracker:
     def flush(self) -> list[Event]:
         """End every open event, e.g. on shutdown or stream loss."""
         events = [self._end(t) for t in self._tracks.values() if t.event_id]
+        for t in self._tracks.values():
+            if t.event_id or t.seen_before:
+                self._remember(t)
         self._tracks.clear()
         return events
 
