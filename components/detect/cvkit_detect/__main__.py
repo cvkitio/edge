@@ -68,7 +68,7 @@ class App:
     async def _ensure_stream(self, js) -> None:
         sc = StreamConfig(
             name=self.cfg.stream,
-            subjects=["events.detect.>", "events.motion.>", "snapshots.>"],
+            subjects=["events.detect.>", "events.motion.>", "events.clip.>", "snapshots.>"],
             storage=StorageType.FILE,
             max_age=self.cfg.stream_max_age_days * 86400,
             max_bytes=self.cfg.stream_max_bytes,
