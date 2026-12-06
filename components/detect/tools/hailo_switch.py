@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import time
 
@@ -93,9 +94,13 @@ def main():
             ideal = na * statistics.mean(alone_a) + (na // every) * statistics.mean(alone_b)
             bursts[every] = {"a_fps": round(na / dt, 1), "overhead_pct": round(100 * (dt - ideal) / dt, 1)}
         out["bursts"] = bursts
-    print(json.dumps(out, indent=1))
-    if a.json:
-        json.dump(out, open(a.json, "w"), indent=1)
+        # Report before tearing down: releasing configured models crashes HailoRT 4.23 on the Pi (the same
+        # teardown bug cvkit-detect avoids), so exit straight after writing, like the service does.
+        print(json.dumps(out, indent=1), flush=True)
+        if a.json:
+            with open(a.json, "w") as f:
+                json.dump(out, f, indent=1)
+        os._exit(0)
 
 
 if __name__ == "__main__":

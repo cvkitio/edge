@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,6 +101,9 @@ class GateConfig:
     floor_min_bytes: int = 100     # ...if also above floor + this many bytes (0 disables the floor rule)
     floor_rise: float = 0.002      # per-frame rise rate of the floor (fall rate is 0.3)
     max_open_s: float = 120.0      # close (and re-learn the baseline) after this long open
+    relearn_idle_s: float = 0.0    # >0: open this long with no moving Tier 1 track -> the scene is busy with
+                                   # something YOLO ignores (trees in wind, rain): close and raise the floor
+    relearn_pct: float = 0.9       # ...to this percentile of the recent P-frame sizes
     unexpected_idr: bool = False   # treat back-to-back IDRs as motion (off: Axis inserts them)
     trace_dir: str = ""            # if set, append per-frame t,bytes,key,z,gate CSV per camera
 
@@ -175,6 +179,8 @@ class MotionGate:
         self.last_reason = ""
         self.floor = 0.0  # quiet-scene P-frame size
         self._above = 0   # consecutive P-frames above the floor threshold
+        self._recent: deque = deque(maxlen=200)   # recent P-frame sizes, for relearn_idle_s
+        self.relearns = 0
 
     def feed(self, now: float, nbytes: int, keyframe: bool) -> str | None:
         """Process one access unit. Returns "open", "close" or None."""
@@ -183,6 +189,7 @@ class MotionGate:
         self.last_z = z
         above = False
         if not keyframe:
+            self._recent.append(nbytes)
             if self.floor <= 0:
                 self.floor = float(nbytes)
             above = (c.floor_min_bytes > 0
@@ -207,6 +214,14 @@ class MotionGate:
             self._close(now)
             self.insp.reset()
             self.floor = 0.0  # re-learn: the scene may have changed for good
+            return "close"
+        if (c.relearn_idle_s > 0 and now - self.opened_at > c.relearn_idle_s
+                and now - self.last_tier1 > c.relearn_idle_s and len(self._recent) > 50):
+            # Busy but nothing Tier 1 cares about has moved: take the current level as the scene's quiet.
+            self.floor = float(sorted(self._recent)[int(c.relearn_pct * (len(self._recent) - 1))])
+            self.relearns += 1
+            self.last_reason = "relearn"
+            self._close(now)
             return "close"
         if self.insp.active:
             return None

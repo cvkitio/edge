@@ -71,7 +71,7 @@ camera ──RTSP sub-stream──▶ cvkit-edge-01 (Pi 5 + Hailo-8L)
                             nats-server (leaf node, JetStream domain edge01)
                               stream EDGE_DETECT: events.detect.>, snapshots.>
                               │ leaf link, outbound only
-                              ▼ 10.3.0.33:7422
+                              ▼ <hub>:7422
                             NATS hub on nas01 k3s (namespace cvkit, domain hub)
                               stream DETECT  ◀── sources EDGE_DETECT from each edge
                               │
@@ -132,14 +132,14 @@ Prerequisites (already done on cvkit-edge-01): Raspberry Pi OS trixie,
 server_name: cvkit-edge-01
 listen: 127.0.0.1:4222
 jetstream { domain: edge01, store_dir: /var/lib/nats-server, max_file_store: 8GB }
-leafnodes { remotes = [ { urls: ["nats-leaf://leaf:<password>@10.3.0.33:7422"] } ] }
+leafnodes { remotes = [ { urls: ["nats-leaf://leaf:<password>@<hub>:7422"] } ] }
 ```
 
 Then, from the repo:
 
 ```sh
-components/detect/deploy/sync.sh pi@10.3.0.51   # detect + the emd inspector source
-ssh pi@10.3.0.51 'sudo bash cvkit-detect/deploy/install.sh'
+components/detect/deploy/sync.sh pi@<edge>   # detect + the emd inspector source
+ssh pi@<edge> 'sudo bash cvkit-detect/deploy/install.sh'
 ```
 
 This creates the `cvkit` user, a venv at `/opt/cvkit/venv` (using the OS
@@ -180,3 +180,27 @@ cd components/detect && python -m pytest
 letterbox maths and the Tier 0 gate. The gate tests compile the real
 `emd_inspector.c` with gcc. The pipeline itself is tested on the box against
 the sample clip and live cameras.
+
+## Detector backends (Pi, Mac, PC, Linux, NAS)
+
+Tier 1 is pluggable (`cvkit_detect/detectors/`), so cvkit runs on hardware people already have:
+
+| `[model] backend` | Runs on | Notes |
+|---|---|---|
+| `hailo` (default) | Raspberry Pi 5 + AI HAT (Hailo-8L/8) | `hailonet` + `hailotracker` inside GStreamer; `hef = …` |
+| `onnx` | anything with ONNX Runtime: Mac (CoreML), NVIDIA (CUDA/TensorRT), Windows GPUs (DirectML), Intel (OpenVINO), any CPU | `onnx_model = "yolox_tiny.onnx"`, `onnx_format = "yolox" \| "yolov8"`, `onnx_providers = ["auto"]`; boxes get track ids from `tracker.IoUTracker` |
+
+How fast is my machine? `python -m cvkit_detect.bench --model yolox_tiny.onnx` (needs only numpy, opencv and onnxruntime) prints fps and how many cameras that supports at 17% and 50% gate duty. Measured on nas01 (Xeon Silver 4208, CPU only, FP32): YOLOX-s 640 8.5 fps, YOLOX-tiny 416 28.9 fps, YOLOX-nano 416 50.4 fps.
+
+Linux trial in Docker (no Hailo; Tier 0 + ONNX Runtime + a local NATS JetStream server in one container):
+
+```sh
+docker build -f detect/docker/Dockerfile -t cvkit-detect components/
+docker run -d --name cvkit -v ./cvkit:/config -v cvkit-data:/data -p 4222:4222 cvkit-detect
+```
+
+`tools/hailo_switch.py` measures the Hailo model-switch cost. On the Hailo-8L (Pi 5, HailoRT 4.23, 7 Dec 2026): switching back to the detector costs about 5.3 ms and to a second model 1.2–3.2 ms; running a second model once every 5 detector frames costs 7–14% of detector throughput, once every 25 frames 1–7%.
+
+### Outdoor scenes (trees in wind)
+
+Frame sizes alone can't tell trees from people: on two outdoor home cameras (69-minute shadow run, 8 moving objects) keeping every object leaves the gate open 81–96% of the time whatever the thresholds. `[gate] relearn_idle_s = 10` closes the gate when it has been open that long with no moving Tier 1 track and raises the quiet floor to the busy level: in replay, duty fell from 96% to 62% with all 8 objects still caught, and the indoor run was unchanged (98.1% recall, 17% duty). It is off by default until it has more outdoor data behind it.

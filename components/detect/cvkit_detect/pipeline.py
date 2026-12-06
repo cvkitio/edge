@@ -2,7 +2,8 @@
 
     Tier 0 (always on, no decode)                     Tier 1 (only while the gate is open)
     rtspsrc ! depay ! parse ! appsink  ──AUs──▶ gate ──▶ appsrc ! parse ! decode ! letterbox 640
-         │ per AU: bytes + keyframe flag          │           ! hailonet ! hailofilter ! hailotracker
+         │ per AU: bytes + keyframe flag          │           ! detector (hailonet+hailotracker, or appsink ->
+         │                                        │             ONNX Runtime + IoUTracker; see detectors/)
          └──▶ emd inspector (motion.py) ──────────┘           ! appsink ──▶ EventTracker
                                                                    │ moving tracks keep the gate open
                                                                    ▼
@@ -49,7 +50,6 @@ from typing import Callable
 
 import cv2
 import gi
-import hailo
 import numpy as np
 
 gi.require_version("Gst", "1.0")
@@ -58,9 +58,36 @@ from gi.repository import Gst  # noqa: E402
 from .clips import ClipRecorder  # noqa: E402
 from .config import Camera, Config  # noqa: E402
 from .debuglog import DebugLog  # noqa: E402
+from .detectors import Detector, make_detector  # noqa: E402
 from .events import Detection, Event, EventTracker  # noqa: E402
 from .geometry import NET_H, NET_W, letterbox_geometry, unletterbox  # noqa: E402
 from .motion import MotionGate  # noqa: E402
+from .tracker import IoUTracker  # noqa: E402
+
+hailo = None   # TAPPAS bindings, imported only for backend "hailo" so other machines don't need them
+_detector: Detector | None = None
+_detector_lock = threading.Lock()
+
+
+def detector_for(cfg: Config) -> Detector | None:
+    """The shared in-process detector (one model instance for all slots), or None for hailo."""
+    global _detector, hailo
+    if cfg.backend == "hailo":
+        if hailo is None:
+            import hailo as _h
+            hailo = _h
+        return None
+    with _detector_lock:
+        if _detector is None:
+            _detector = make_detector(cfg.backend, model=cfg.onnx_model, format=cfg.onnx_format,
+                                      providers=cfg.onnx_providers, score_threshold=cfg.nms_score_threshold,
+                                      threads=cfg.onnx_threads)
+        return _detector
+
+
+def net_size(cfg: Config) -> tuple[int, int]:
+    d = detector_for(cfg)
+    return d.input_size if d is not None else (NET_W, NET_H)
 
 log = logging.getLogger(__name__)
 
@@ -115,22 +142,29 @@ def main_description(cam: Camera) -> str:
             "appsink name=main emit-signals=true sync=false max-buffers=60 drop=true")
 
 
-def tier1_description(cfg: Config, codec: str, fps: int) -> str:
-    return (
+def tier1_description(cfg: Config, codec: str, fps: int, net: tuple[int, int] = (NET_W, NET_H)) -> str:
+    """decode -> letterbox -> detector. decodebin picks the best decoder the machine has (vtdec on a Mac,
+    nvh264dec, vah264dec, d3d11h264dec, v4l2 on a Pi) by rank, so nothing here is platform-specific."""
+    head = (
         f'appsrc name=src is-live=true format=time do-timestamp=true caps="{_caps(codec)}" '
         "max-bytes=8000000 block=false ! "
         f"{codec}parse ! decodebin ! videoconvert name=conv ! "
         # A file plays at its own rate; drop down to the configured fps.
         f"videorate drop-only=true max-rate={fps} ! "
-        f"videoscale ! video/x-raw,format=RGB,width={NET_W},height={NET_H},pixel-aspect-ratio=1/1 ! "
+        f"videoscale ! video/x-raw,format=RGB,width={net[0]},height={net[1]},pixel-aspect-ratio=1/1 ! "
         "queue leaky=downstream max-size-buffers=3 ! "
-        f'hailonet hef-path="{cfg.hef}" batch-size=1 vdevice-group-id=1 force-writable=true '
-        f"nms-score-threshold={cfg.nms_score_threshold} ! "
-        "queue leaky=no max-size-buffers=3 ! "
-        f'hailofilter so-path="{cfg.postprocess_so}" function-name={cfg.postprocess_fn} qos=false ! '
-        "hailotracker class-id=-1 keep-tracked-frames=3 keep-new-frames=3 keep-lost-frames=10 ! "
-        "appsink name=sink emit-signals=true max-buffers=2 drop=true sync=false"
     )
+    if cfg.backend == "hailo":
+        return head + (
+            f'hailonet hef-path="{cfg.hef}" batch-size=1 vdevice-group-id=1 force-writable=true '
+            f"nms-score-threshold={cfg.nms_score_threshold} ! "
+            "queue leaky=no max-size-buffers=3 ! "
+            f'hailofilter so-path="{cfg.postprocess_so}" function-name={cfg.postprocess_fn} qos=false ! '
+            "hailotracker class-id=-1 keep-tracked-frames=3 keep-new-frames=3 keep-lost-frames=10 ! "
+            "appsink name=sink emit-signals=true max-buffers=2 drop=true sync=false"
+        )
+    # In-process backends: frames come out raw and the detector runs on this slot's streaming thread.
+    return head + "appsink name=sink emit-signals=true max-buffers=2 drop=true sync=false"
 
 
 async def _stop_pipeline(p: Gst.Pipeline | None, what: str) -> None:
@@ -160,7 +194,7 @@ class Tier1Slot:
         self.frames = 0
 
     def build(self) -> None:
-        self.pipeline = Gst.parse_launch(tier1_description(self.cfg, self.codec, self.fps))
+        self.pipeline = Gst.parse_launch(tier1_description(self.cfg, self.codec, self.fps, net_size(self.cfg)))
         self.pipeline.get_by_name("sink").connect("new-sample", self._on_sample)
         self.appsrc = self.pipeline.get_by_name("src")
         self.pipeline.set_state(Gst.State.PLAYING)
@@ -245,6 +279,7 @@ class Tier1Pool:
 
     @staticmethod
     def _give(slot: Tier1Slot, cam: "CameraPipeline") -> None:
+        cam.box_tracker.reset()   # track ids never carry over between slot sessions (as with hailotracker)
         slot.owner = cam
         slot.since = time.time()
         slot.session_rt = slot.running_time()
@@ -289,6 +324,9 @@ class CameraPipeline:
         self.cfg, self.cam, self.loop, self.on_result, self.pool = cfg, cam, loop, on_result, pool
         self.gcfg = cam.gate_config(cfg.gate)
         self.tracker = EventTracker(cfg.policy)
+        self.detector = detector_for(cfg)          # None: the Hailo pipeline detects and tracks
+        self.net = self.detector.input_size if self.detector else (NET_W, NET_H)
+        self.box_tracker = IoUTracker()            # track ids for in-process backends
         self.debug = DebugLog()
         self.tracker.on_note = lambda now, tid, label, outcome: self.debug.add(
             now, "track", track=tid, label=label, outcome=outcome)
@@ -555,14 +593,27 @@ class CameraPipeline:
         self.stats.tier1_frames += 1
         if size:
             self.stats.source_size = size
+        nw, nh = self.net
         dets = []
-        for d in hailo.get_roi_from_buffer(buf).get_objects_typed(hailo.HAILO_DETECTION):
-            ids = d.get_objects_typed(hailo.HAILO_UNIQUE_ID)
-            if not ids:
-                continue
-            b = d.get_bbox()
-            box = unletterbox((b.xmin(), b.ymin(), b.xmin() + b.width(), b.ymin() + b.height()), size)
-            dets.append(Detection(ids[0].get_id(), d.get_label(), d.get_confidence(), box))
+        if self.detector is None:
+            for d in hailo.get_roi_from_buffer(buf).get_objects_typed(hailo.HAILO_DETECTION):
+                ids = d.get_objects_typed(hailo.HAILO_UNIQUE_ID)
+                if not ids:
+                    continue
+                b = d.get_bbox()
+                box = unletterbox((b.xmin(), b.ymin(), b.xmin() + b.width(), b.ymin() + b.height()), size)
+                dets.append(Detection(ids[0].get_id(), d.get_label(), d.get_confidence(), box))
+        else:
+            ok, info = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                return
+            try:
+                rgb = np.ndarray((nh, nw, 3), np.uint8, info.data)
+                raw = self.detector.detect(rgb)
+            finally:
+                buf.unmap(info)
+            for d in self.box_tracker.update(raw):
+                dets.append(Detection(d.track_id, d.label, d.confidence, unletterbox(d.bbox, size, self.net)))
         self.stats.detections += len(dets)
         self.debug.frame(now, [(d.track_id, d.label, d.confidence) for d in dets], self.cfg.policy.min_confidence)
 
@@ -575,7 +626,7 @@ class CameraPipeline:
                 ok, info = buf.map(Gst.MapFlags.READ)
                 if ok:
                     try:
-                        best = np.ndarray((NET_H, NET_W, 3), np.uint8, info.data).copy()
+                        best = np.ndarray((nh, nw, 3), np.uint8, info.data).copy()
                     finally:
                         buf.unmap(info)
                     for eid in improved:
@@ -586,7 +637,7 @@ class CameraPipeline:
                     ok, info = buf.map(Gst.MapFlags.READ)
                     if ok:
                         try:
-                            frame = np.ndarray((NET_H, NET_W, 3), np.uint8, info.data).copy()
+                            frame = np.ndarray((nh, nw, 3), np.uint8, info.data).copy()
                         finally:
                             buf.unmap(info)
                 self._emit(events, frame)
@@ -612,8 +663,8 @@ class CameraPipeline:
         self.loop.call_soon_threadsafe(self.on_result, Result(self.cam.name, events, snaps))
 
     def _snapshot(self, frame: np.ndarray, e: Event) -> bytes:
-        sw, sh = self.stats.source_size or (NET_W, NET_H)
-        px, py, cw, ch = letterbox_geometry(self.stats.source_size)
+        sw, sh = self.stats.source_size or self.net
+        px, py, cw, ch = letterbox_geometry(self.stats.source_size, self.net)
         frame = frame[round(py):round(py + ch), round(px):round(px + cw)]  # drop the padding
         w = self.cfg.snapshot_width
         h = max(1, round(w * sh / sw))

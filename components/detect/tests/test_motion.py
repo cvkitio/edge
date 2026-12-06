@@ -91,3 +91,33 @@ def test_busy_scene_still_opens_on_floor(lib):
             t += secs
     kinds = [e for _, e in evs]
     assert kinds.count("open") >= 5 and kinds.count("open") - kinds.count("close") in (0, 1)
+
+
+def test_relearn_closes_on_busy_scene_nothing_moving(lib):
+    """Trees in wind: frames stay well above the quiet floor but Tier 1 never sees a moving object. With
+    relearn_idle_s the gate closes after that long and the floor jumps to the busy level, so the same
+    wind no longer reopens it; a real burst above that level still does."""
+    g = MotionGate(GateConfig(relearn_idle_s=10.0, max_open_s=120.0), lib)
+    t = 0.0
+    for _ in range(100):                 # quiet: ~60 B P-frames
+        g.feed(t, 60, False); t += 0.1
+    events = []
+    for i in range(400):                 # wind: 600-900 B for 40 s, no Tier 1 feedback
+        ev = g.feed(t, 600 + (i * 37) % 300, False); t += 0.1
+        if ev:
+            events.append((round(t, 1), ev))
+    assert events[0][1] == "open" and ("close" in [e for _, e in events])
+    assert g.relearns >= 1 and g.floor >= 600
+    assert sum(1 for _, e in events if e == "open") <= 3          # doesn't flap open/closed every frame
+    g.feed(t, 5000, False); ev = g.feed(t + 0.1, 5000, False)      # a person: far above the wind
+    assert g.is_open
+
+
+def test_relearn_off_by_default_keeps_old_behaviour(lib):
+    g = MotionGate(GateConfig(), lib)
+    t = 0.0
+    for _ in range(100):
+        g.feed(t, 60, False); t += 0.1
+    for i in range(400):
+        g.feed(t, 600 + (i * 37) % 300, False); t += 0.1
+    assert g.relearns == 0 and g.is_open                           # held open until max_open_s

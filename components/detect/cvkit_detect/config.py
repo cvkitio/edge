@@ -48,6 +48,11 @@ class Config:
     stream: str = "EDGE_DETECT"
     stream_max_age_days: float = 7
     stream_max_bytes: int = 4 * 1024**3
+    backend: str = "hailo"    # hailo (Pi + AI HAT, in-pipeline) | onnx (ONNX Runtime: CoreML, CUDA, DirectML, OpenVINO, CPU)
+    onnx_model: str = ""      # backend onnx: path to a YOLOX or YOLOv8/11 .onnx file
+    onnx_format: str = "yolox"  # yolox | yolov8 (input and output conventions differ)
+    onnx_providers: list[str] = field(default_factory=lambda: ["auto"])
+    onnx_threads: int = 0     # 0 = onnxruntime's default
     hef: str = "/usr/share/hailo-models/yolov8s_h8l.hef"
     postprocess_so: str = f"{POSTPROCESS_DIR}/libyolo_hailortpp_post.so"
     postprocess_fn: str = "filter"
@@ -63,7 +68,7 @@ class Config:
 
     @property
     def model(self) -> str:
-        return Path(self.hef).stem
+        return Path(self.onnx_model if self.backend == "onnx" else self.hef).stem
 
 
 def load(path: str | os.PathLike) -> Config:
@@ -96,6 +101,11 @@ def load(path: str | os.PathLike) -> Config:
         **model,
         **{f"snapshot_{k}": v for k, v in snap.items()},
     )
+    from .detectors import BACKENDS
+    if cfg.backend not in BACKENDS:
+        raise ValueError(f"{path}: model.backend must be one of {BACKENDS}, not {cfg.backend!r}")
+    if cfg.backend == "onnx" and not cfg.onnx_model:
+        raise ValueError(f"{path}: model.backend = \"onnx\" needs model.onnx_model (a .onnx file)")
     for c in cams:
         c.site = c.site or cfg.site
         if not c.site.replace("-", "").replace("_", "").isalnum():
