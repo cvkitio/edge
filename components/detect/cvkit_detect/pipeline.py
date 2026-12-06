@@ -55,7 +55,9 @@ import numpy as np
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
+from .clips import ClipRecorder  # noqa: E402
 from .config import Camera, Config  # noqa: E402
+from .debuglog import DebugLog  # noqa: E402
 from .events import Detection, Event, EventTracker  # noqa: E402
 from .geometry import NET_H, NET_W, letterbox_geometry, unletterbox  # noqa: E402
 from .motion import MotionGate  # noqa: E402
@@ -73,6 +75,7 @@ class Result:
     events: list[Event] = field(default_factory=list)
     snapshots: dict[str, bytes] = field(default_factory=dict)  # event_id -> JPEG
     motion: list[dict] = field(default_factory=list)  # Tier 0 gate open/close
+    clips: list[dict] = field(default_factory=list)  # clips written (metadata)
 
 
 @dataclass
@@ -278,6 +281,13 @@ class CameraPipeline:
         self.cfg, self.cam, self.loop, self.on_result, self.pool = cfg, cam, loop, on_result, pool
         self.gcfg = cam.gate_config(cfg.gate)
         self.tracker = EventTracker(cfg.policy)
+        self.debug = DebugLog()
+        self.tracker.on_note = lambda now, tid, label, outcome: self.debug.add(
+            now, "track", track=tid, label=label, outcome=outcome)
+        self.clips: ClipRecorder | None = None
+        if cfg.clips.enabled and not cam.is_file:
+            self.clips = ClipRecorder(cfg.clips, cam.site, cam.name, cam.codec, on_done=self._clip_done)
+        self._waiting = False
         self.lock = threading.Lock()
         self.stats = CameraStats()
         self.gate = MotionGate(self.gcfg)
@@ -300,16 +310,24 @@ class CameraPipeline:
         self._gop, self._need_key = [], True
         self.gate = MotionGate(self.gcfg)  # re-learn the baseline after a reconnect
 
+    def _clip_done(self, meta: dict) -> None:
+        self.debug.add(time.time(), "clip", file=meta["file"], seconds=round(meta["end"] - meta["start"], 1),
+                       events=meta["events"])
+        self.loop.call_soon_threadsafe(self.on_result, Result(self.cam.name, clips=[meta]))
+
     def _drop_slot(self) -> None:
         slot, self.slot = self.slot, None
         if slot:
             self.pool.release(slot, self)
+            self.debug.add(time.time(), "slot", action="released", slot=slot.name)
         self.pool.leave_queue(self)
 
     async def _teardown(self) -> None:
         ingest, self.ingest = self.ingest, None
         await _stop_pipeline(ingest, self.cam.name)
         self._drop_slot()
+        if self.clips:
+            self.clips.flush()
         if self.gate.is_open:
             self.gate._close(time.time())
             self._motion("close", time.time())
@@ -406,6 +424,8 @@ class CameraPipeline:
             au = bytes(info.data)
         finally:
             buf.unmap(info)
+        if self.clips:
+            self.clips.feed(now, au, key)
         if key:
             self._gop = [(au, True)]
             self._key = (au, now)
@@ -421,7 +441,12 @@ class CameraPipeline:
             self.slot = self.pool.acquire(self)
             if self.slot is None:
                 self.waits += 1
+                if not self._waiting:
+                    self._waiting = True
+                    self.debug.add(now, "slot", action="waiting: every detection slot is busy")
             else:
+                self._waiting = False
+                self.debug.add(now, "slot", action="got", slot=self.slot.name)
                 self._need_key = True
                 for frame, k in self._gop[:-1]:  # replay from the last keyframe
                     self._push(frame, k)
@@ -454,6 +479,8 @@ class CameraPipeline:
                "open_s": round(now - g.opened_at, 2) if kind == "close" else 0.0, "mode": self.gcfg.mode,
                "reason": g.last_reason if kind == "open" else ""}
         log.debug("%s motion %s %s", self.cam.name, kind, doc["reason"])
+        self.debug.add(now, "gate", action=kind, z=doc["z"], floor=doc["floor"], reason=doc["reason"],
+                       open_s=doc["open_s"])
         self.loop.call_soon_threadsafe(self.on_result, Result(self.cam.name, motion=[doc]))
 
     # -- Tier 1: called on a slot's streaming thread -----------------------
@@ -471,6 +498,7 @@ class CameraPipeline:
             box = unletterbox((b.xmin(), b.ymin(), b.xmin() + b.width(), b.ymin() + b.height()), size)
             dets.append(Detection(ids[0].get_id(), d.get_label(), d.get_confidence(), box))
         self.stats.detections += len(dets)
+        self.debug.frame(now, [(d.track_id, d.label, d.confidence) for d in dets], self.cfg.policy.min_confidence)
 
         with self.lock:
             events = self.tracker.update(now, dets)
@@ -491,6 +519,12 @@ class CameraPipeline:
         if not events:
             return
         self.stats.events += len(events)
+        now = time.time()
+        for e in events:
+            self.debug.add(now, "event", action=e.kind, event_id=e.event_id, label=e.label,
+                           confidence=round(e.max_confidence, 2))
+            if self.clips:
+                (self.clips.event_start if e.kind == "start" else self.clips.event_end)(e.event_id, now)
         snaps = {}
         if frame is not None:
             for e in events:

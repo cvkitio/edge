@@ -230,6 +230,7 @@ class Console:
         self.counts = Counts()
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
@@ -701,6 +702,64 @@ class Console:
         async def cameras(req):
             site = req.query.get("site", "")
             return web.json_response({"cameras": [c for c in self.cameras() if not site or c["site"] == site]})
+
+        async def edge_request(subject: str, body: dict, timeout: float = 6):
+            m = await self.nc.request(subject, json.dumps(body).encode(), timeout=timeout)
+            err = (m.headers or {}).get("Cvkit-Error")
+            if err:
+                raise web.HTTPNotFound(text=err)
+            return m
+
+        @r.get("/api/debug/{site}/{camera}")
+        async def debug(req):
+            """What the edge detector saw and decided for one camera (kept on the edge for 15 minutes)."""
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera")
+            try:
+                since = float(req.query.get("since") or time.time() - 600)
+            except ValueError:
+                since = time.time() - 600
+            try:
+                m = await edge_request(f"edge.debug.{site}.{cam}", {"since": since})
+            except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                raise web.HTTPGatewayTimeout(text="the edge box didn't answer (offline, or older software)") from None
+            d = json.loads(m.data)
+            d["name"] = names.label(self.names, site, cam)
+            return web.json_response(d)
+
+        @r.get("/api/events/{eid}/clip")
+        async def event_clip(req):
+            """The MP4 clip that covers an event, fetched from its edge box in chunks (cached for a few)."""
+            eid = req.match_info["eid"]
+            if eid in self.clip_cache:
+                self.clip_cache.move_to_end(eid)
+                data = self.clip_cache[eid]
+            else:
+                d = self.index.events.get(eid)
+                if not d:
+                    raise web.HTTPNotFound(text="unknown event")
+                site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
+                try:
+                    m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
+                    clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
+                    if clip is None:
+                        raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
+                    chunks, off = [], 0
+                    while True:
+                        m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
+                        chunks.append(m.data)
+                        off += len(m.data)
+                        if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
+                            break
+                    data = b"".join(chunks)
+                except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                    raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+                self.clip_cache[eid] = data
+                while len(self.clip_cache) > 8:
+                    self.clip_cache.popitem(last=False)
+            return web.Response(body=data, content_type="video/mp4",
+                                headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "none"})
 
         @r.put("/api/cameras/{site}/{camera}/name")
         async def set_name(req):

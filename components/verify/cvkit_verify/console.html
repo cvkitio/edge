@@ -146,6 +146,11 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   border-radius: 6px; white-space: nowrap; z-index: 3; box-shadow: var(--shadow); }
 .zoom { display: grid; gap: 6px; padding: 0 16px 16px; }
 .zoom img { max-width: 100%; image-rendering: auto; border-radius: 8px; background: #000; justify-self: start; }
+.dbg td { padding: 6px 8px; font-size: 13.5px; } .dbg td.when { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
+.dbg .k { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
+.dbg .k.event { background: var(--good-bg); color: var(--good); } .dbg .k.track { background: var(--warn-bg); color: var(--warn); }
+.dbg .k.gate { background: var(--info-bg); color: var(--accent); }
+#dbg-dlg { width: min(900px, 96vw); }
 .big-live { width: 100%; display: block; background: #000; }
 </style>
 </head>
@@ -285,7 +290,10 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
       <dl class="kv" id="d-kv"></dl>
-      <div><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button></div>
+      <div class="row"><button class="btn" id="d-clip">Play clip</button><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button>
+        <button class="btn" id="d-debug">What happened</button></div>
+      <video id="d-video" controls playsinline hidden style="width:100%;border-radius:8px;background:#000"></video>
+      <div class="muted" id="d-clip-note" style="font-size:13px"></div>
       <div>
         <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
         <div class="row">
@@ -304,6 +312,17 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <div class="muted" id="d-zoom-note" style="font-size:13px"></div>
     <img id="d-zoom-img" alt="Enlarged detection box">
   </div>
+</div></dialog>
+
+<dialog id="dbg-dlg"><div style="position:relative;padding:16px">
+  <button class="btn close" id="dbg-close" aria-label="Close">Close</button>
+  <h2 id="dbg-title" style="margin:0 0 4px">What happened</h2>
+  <div class="row" style="margin-bottom:8px">
+    <select id="dbg-range" aria-label="Time range"><option value="300">Last 5 minutes</option><option value="600" selected>Last 10 minutes</option><option value="900">Last 15 minutes</option></select>
+    <button class="btn" id="dbg-refresh">Refresh</button><span class="muted" id="dbg-note" style="font-size:13px"></span></div>
+  <p class="muted" style="font-size:13px;margin:0 0 8px">Straight from the edge box (it keeps 15 minutes): motion gate, detection slots, what YOLO saw each second,
+    and why each track did or didn't become an event.</p>
+  <div class="scroll"><table id="dbg-table" class="dbg"></table></div>
 </div></dialog>
 
 <dialog id="live-dlg"><div style="position:relative">
@@ -419,6 +438,7 @@ function openEvent(id) {
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
   $("#d-zoomed").hidden = true; $("#d-zoom").disabled = !e.claim.bbox;
+  const v = $("#d-video"); v.pause(); v.removeAttribute("src"); v.hidden = true; $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
   $("#dlg").showModal();
@@ -449,8 +469,66 @@ $("#d-zoom").onclick = async () => {
   } catch (err) { $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; $("#d-zoomed").hidden = false; }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };
-$("#dlg-close").onclick = () => $("#dlg").close();
+$("#d-clip").onclick = () => {
+  const v = $("#d-video"), id = current.event_id;
+  $("#d-clip-note").textContent = "Fetching the clip from the edge box…";
+  v.onloadeddata = () => { $("#d-clip-note").textContent = "Recorded on the edge from before the detection until it ended."; };
+  v.onerror = async () => { try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play it." : await r.text(); } catch (e) { $("#d-clip-note").textContent = "Couldn't fetch it."; } v.hidden = true; };
+  v.src = `/api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
+};
+$("#d-debug").onclick = () => {
+  const t = new Date(current.ts).getTime() / 1000;
+  if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }
+  openDebug(current.site, current.camera, current.camera_name, t - 120);
+};
+$("#dlg-close").onclick = () => { $("#d-video").pause(); $("#dlg").close(); };
 $("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+
+// ---- what happened (edge debug timeline)
+let DBG = null;
+const hms = t => new Date(t * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false});
+function dbgRows(entries) {
+  const rows = []; let run = null;   // collapse quiet detector seconds into one row
+  const flush = () => { if (run) { rows.push([run.t0, "frames", `Detector running, nothing above threshold for ${run.s} s (${run.n} frames)` + (Object.keys(run.low).length ? `; below threshold: ${Object.entries(run.low).map(([l, c]) => l + " " + c).join(", ")}` : "")]); run = null; } };
+  for (const e of entries) {
+    if (e.kind === "frames" && !Object.keys(e.best).length) {
+      if (!run) run = {t0: e.t, s: 0, n: 0, low: {}};
+      run.s++; run.n += e.n; for (const [l, c] of Object.entries(e.low)) run.low[l] = Math.max(run.low[l] || 0, c); continue;
+    }
+    flush();
+    let text = "";
+    if (e.kind === "frames") text = "Saw " + Object.entries(e.best).map(([l, c]) => `${l} ${c}`).join(", ") + (e.tracks.length ? ` (track ${e.tracks.join(", ")})` : "") + ` · ${e.n} frames` + (Object.keys(e.low).length ? `; below threshold: ${Object.entries(e.low).map(([l, c]) => l + " " + c).join(", ")}` : "");
+    else if (e.kind === "gate") text = e.action === "open" ? `Motion gate opened${e.reason ? " (" + e.reason + ")" : ""}, z ${e.z}` : `Motion gate closed after ${e.open_s} s`;
+    else if (e.kind === "slot") text = e.action === "got" ? `Got a detection slot (${e.slot})` : e.action === "released" ? `Gave the detection slot back` : e.action;
+    else if (e.kind === "track") text = `Track ${e.track} ${e.label}: ${e.outcome}`;
+    else if (e.kind === "event") text = `Event ${e.action}: ${e.label} ${e.confidence}`;
+    else if (e.kind === "clip") text = `Clip written (${e.seconds} s)`;
+    rows.push([e.t, e.kind, text]);
+  }
+  flush();
+  return rows;
+}
+async function loadDebug() {
+  const {site, camera, name, since} = DBG;
+  const from = since || Date.now() / 1000 - +$("#dbg-range").value;
+  $("#dbg-note").textContent = "Asking the edge box…";
+  try {
+    const d = await api(`/api/debug/${encodeURIComponent(site)}/${encodeURIComponent(camera)}?since=${from}`);
+    const rows = dbgRows(d.entries).reverse();
+    $("#dbg-table").innerHTML = rows.length ? rows.map(([t, k, text]) => `<tr><td class="when">${esc(hms(t))}</td><td><span class="k ${k}">${esc(k)}</span></td><td>${esc(text)}</td></tr>`).join("")
+      : `<tr><td class="muted">Nothing recorded in this window: the motion gate stayed closed, so the detector didn't run.</td></tr>`;
+    $("#dbg-note").textContent = `${d.entries.length} entries, newest first`;
+  } catch (err) { $("#dbg-table").innerHTML = ""; $("#dbg-note").textContent = "Couldn't get it: " + err.message; }
+}
+function openDebug(site, camera, name, since) {
+  DBG = {site, camera, name, since};
+  $("#dbg-title").textContent = `What happened · ${name || camera}`;
+  $("#dbg-range").disabled = !!since;
+  $("#dbg-dlg").showModal(); loadDebug();
+}
+$("#dbg-range").onchange = loadDebug; $("#dbg-refresh").onclick = loadDebug;
+$("#dbg-close").onclick = () => $("#dbg-dlg").close();
+$("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").close(); };
 
 // ---- cameras
 let camTimer = null, liveTimer = null;
@@ -496,6 +574,9 @@ async function loadCameras() {
           <span class="pill ${ev.state}">${STATE[ev.state]}</span>` : "No recent events"}</div>
       </div>`;
     const a = $("a.link", t); if (a) a.onclick = () => { $("#f-camera").value = c.camera; show("events"); };
+    const dbgBtn = document.createElement("button"); dbgBtn.className = "btn"; dbgBtn.textContent = "What happened";
+    dbgBtn.style.cssText = "padding:2px 8px;font-size:12.5px"; dbgBtn.onclick = () => openDebug(c.site, c.camera, c.name);
+    if (c.live) $(".rename", t).after(dbgBtn);
     const form = $(".rename-form", t);
     $(".rename", t).onclick = () => { form.hidden = false; $("input", form).focus(); };
     $("[data-cancel]", form).onclick = () => { form.hidden = true; };

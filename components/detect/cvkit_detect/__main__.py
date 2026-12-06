@@ -14,6 +14,10 @@ and, not stored, a heartbeat every status_interval_s:
 It also answers requests for a still of each camera (see thumbs.py):
 
     edge.thumb.<site>.<camera>                  request -> JPEG of the latest keyframe
+    edge.debug.<site>.<camera>                  request {"since": ts} -> JSON timeline (debuglog.py)
+    edge.clips.<site>.<camera>                  request {"since": ts} -> JSON list of clips on this box
+    edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
+    events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from gi.repository import Gst  # noqa: E402
 
 from . import config as config_mod  # noqa: E402
 from . import pipeline as pipeline_mod  # noqa: E402
+from . import clips as clips_mod  # noqa: E402
 from . import thumbs  # noqa: E402
 from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 
@@ -82,6 +87,12 @@ class App:
         while True:
             r = await self.queue.get()
             site = site_of.get(r.camera, self.cfg.site)
+            for m in r.clips:
+                try:
+                    await js.publish(f"events.clip.{site}.{r.camera}", json.dumps(m).encode(),
+                                     headers={"Nats-Msg-Id": f"clip:{m['file']}"})
+                except Exception as ex:
+                    log.warning("clip publish failed for %s: %s", r.camera, ex)
             for m in r.motion:
                 doc = {"schema": "cvkit.motion.v1", "site": site, "camera": r.camera, "edge": self.cfg.edge, **m}
                 try:
@@ -154,6 +165,57 @@ class App:
                 except Exception as ex:
                     log.warning("status publish failed: %s", ex)
 
+    async def _debug_api(self, nc) -> None:
+        """Debug timeline and clips, served on request so nothing crosses the link unless someone looks."""
+        cams = {(c.cam.site, c.cam.name): c for c in self.cams}
+        root = os.path.realpath(self.cfg.clips.dir)
+        CHUNK = 512 * 1024
+
+        async def reply(msg, data: bytes, headers: dict | None = None) -> None:
+            if msg.reply:
+                await nc.publish(msg.reply, data, headers=headers)
+
+        def args(msg) -> dict:
+            try:
+                return json.loads(msg.data or b"{}")
+            except ValueError:
+                return {}
+
+        async def on_debug(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            c = cams.get((site, name))
+            if c is None:
+                await reply(msg, b"", {"Cvkit-Error": "unknown camera"})
+                return
+            since = float(args(msg).get("since") or time.time() - 600)
+            await reply(msg, json.dumps({"camera": name, "site": site, "now": time.time(),
+                                         "entries": c.debug.since(since)[-3000:]}).encode())
+
+        async def on_clips(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            since = float(args(msg).get("since") or 0)
+            await reply(msg, json.dumps(clips_mod.list_clips(self.cfg.clips.dir, site, name, since)).encode())
+
+        async def on_clip(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            a = args(msg)
+            path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
+            if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
+                    or not os.path.isfile(path):
+                await reply(msg, b"", {"Cvkit-Error": "no such clip"})
+                return
+            off, size = int(a.get("offset") or 0), min(CHUNK, int(a.get("size") or CHUNK))
+            total = os.path.getsize(path)
+            with open(path, "rb") as f:
+                f.seek(off)
+                data = f.read(size)
+            await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": "video/mp4"})
+
+        for site in sorted({c.site for c in self.cfg.cameras}):
+            await nc.subscribe(f"edge.debug.{site}.*", cb=on_debug)
+            await nc.subscribe(f"edge.clips.{site}.*", cb=on_clips)
+            await nc.subscribe(f"edge.clip.{site}.*", cb=on_clip)
+
     async def _thumbs(self, nc) -> None:
         """Answer edge.thumb.<site>.<camera> with a JPEG of that camera's latest keyframe."""
         cams = {c.cam.name: c for c in self.cams}
@@ -212,6 +274,7 @@ class App:
         pub = asyncio.create_task(self._publisher(js))
         status = asyncio.create_task(self._status(nc))
         await self._thumbs(nc)
+        await self._debug_api(nc)
 
         await stop.wait()
         log.info("stopping")

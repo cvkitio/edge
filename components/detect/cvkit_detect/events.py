@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
+from typing import Callable
 from datetime import datetime, timezone
 
 SCHEMA = "cvkit.detect.v1"
@@ -139,6 +140,21 @@ class EventTracker:
     policy: EventPolicy = field(default_factory=EventPolicy)
     _tracks: dict[int, _Track] = field(default_factory=dict)
     _known: list = field(default_factory=list)  # [family, bbox, last_seen] of objects already reported
+    on_note: Callable | None = None  # on_note(now, track_id, label, outcome): why a track did or didn't become an event
+
+    def _note(self, now: float, t: "_Track", outcome: str) -> None:
+        if self.on_note:
+            self.on_note(now, t.track_id, t.label, outcome)
+
+    def _why_not(self, t: "_Track") -> str:
+        p = self.policy
+        if t.seen_before:
+            return "stayed where an object was already reported (not a new event)"
+        if t.frames < p.min_frames:
+            return f"seen in {t.frames} frame(s), needs {p.min_frames}"
+        if t.moved < p.min_move:
+            return f"didn't move ({t.moved:.3f} of the frame, needs {p.min_move})"
+        return "ended before qualifying"
 
     def _remember(self, t: _Track) -> None:
         fam, box = _family(t.label), t.best_bbox
@@ -170,6 +186,8 @@ class EventTracker:
                            origin=_centre(d.bbox))
                 t.seen_before = p.repeat_iou > 0 and self._seen_before(now, d.label, d.bbox)
                 self._tracks[d.track_id] = t
+                if t.seen_before:
+                    self._note(now, t, "matches an object reported earlier: silent unless it moves")
             t.last_seen = now
             t.frames += 1
             cx, cy = _centre(d.bbox)
@@ -186,11 +204,13 @@ class EventTracker:
                 t.best_bbox = d.bbox
             if t.seen_before and t.moved >= p.repeat_move:
                 t.seen_before = False      # it left its old spot: that's news again
+                self._note(now, t, "moved away from the remembered spot: counts again")
             if t.seen_before:
                 t.best_bbox = d.bbox       # keep the memory fresh while it sits there
                 continue
             if t.event_id is None and t.frames >= p.min_frames and t.moved >= p.min_move:
                 t.event_id = str(uuid.uuid4())
+                self._note(now, t, "event")
                 events.append(
                     Event("start", t.event_id, t.track_id, t.label, d.confidence, t.max_confidence,
                           d.bbox, t.frames, t.first_seen, now, want_snapshot=True)
@@ -202,6 +222,8 @@ class EventTracker:
                 self._remember(t)
             if t.event_id:
                 events.append(self._end(t))
+            else:
+                self._note(now, t, "no event: " + self._why_not(t))
         return events
 
     def moving(self, now: float) -> bool:

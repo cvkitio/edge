@@ -8,6 +8,7 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .clips import ClipConfig
 from .events import EventPolicy
 from .motion import GateConfig
 
@@ -56,6 +57,7 @@ class Config:
     status_interval_s: float = 30
     policy: EventPolicy = field(default_factory=EventPolicy)
     gate: GateConfig = field(default_factory=GateConfig)
+    clips: ClipConfig = field(default_factory=ClipConfig)
 
     @property
     def model(self) -> str:
@@ -80,11 +82,13 @@ def load(path: str | os.PathLike) -> Config:
         model["slot_max_s"] = model.pop("slot_max_s")
     snap = raw.pop("snapshot", {})
     gate = GateConfig(**raw.pop("gate", {}))
+    clips = ClipConfig(**raw.pop("clips", {}))
     cfg = Config(
         site=raw.pop("site"),
         cameras=cams,
         policy=EventPolicy(**pol),
         gate=gate,
+        clips=clips,
         **{k: v for k, v in raw.items()},
         **{f"nats_{k}" if k == "url" else k: v for k, v in nats.items()},
         **model,
