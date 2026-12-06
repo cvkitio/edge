@@ -139,7 +139,7 @@ class App:
                     "fps": round((c.stats.frames - f0) / dt, 2),
                     "tier1_fps": round((c.stats.tier1_frames - t10) / dt, 2),
                     "gate": "open" if c.gate.is_open else "closed",
-                    "gate_duty": round(min(1.0, (open_s - open0) / dt), 3),
+                    "gate_duty": round(max(0.0, min(1.0, (open_s - open0) / dt)), 3),   # the gate is rebuilt on restart
                     "gate_opens": c.gate.opens,
                     "frames": c.stats.frames,
                     "tier1_frames": c.stats.tier1_frames,
