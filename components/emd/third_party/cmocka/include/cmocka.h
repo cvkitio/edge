@@ -96,7 +96,7 @@ static inline void _cmocka_fail(const char *file, int line, const char *msg) {
 
 #define assert_string_equal(a, b) do { \
     if (strcmp((a), (b)) != 0) { \
-        char _cm_buf[512]; \
+        char _cm_buf[1100]; /* two 511-char strings + text */ \
         snprintf(_cm_buf, sizeof(_cm_buf), \
                  "assert_string_equal: \"%s\" != \"%s\"", (a), (b)); \
         _cmocka_fail(__FILE__, __LINE__, _cm_buf); \

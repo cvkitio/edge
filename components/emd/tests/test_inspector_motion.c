@@ -180,10 +180,16 @@ static void test_unexpected_idr(void **state) {
     in.pts_90khz         = 600 * 3003ULL;
 
     emd_inspector_result_t res;
+    /* A lone IDR after P-frames is an ordinary keyframe (the encoder may
+     * insert them on its own schedule), so it does not fire ... */
     bool fired = emd_inspector_process(&s, &cfg, &in, &res);
+    assert_false(fired);
 
-    /* Unexpected IDR should trigger */
+    /* ... but a second IDR straight after it is a scene-change signal. */
+    in.pts_90khz += 3003;
+    fired = emd_inspector_process(&s, &cfg, &in, &res);
     assert_true(fired);
+    assert_non_null(strstr(res.reason, "unexpected_idr"));
 }
 
 /* --------------------------------------------------------------------- */

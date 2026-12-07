@@ -12,6 +12,9 @@ project(emd
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+# Strict C11 hides POSIX declarations (clock_gettime, nanosleep, gmtime_r,
+# getaddrinfo, ...). Ask for POSIX.1-2008 explicitly rather than GNU C.
+add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
 # ---------------------------------------------------------------------------
 # Build types
