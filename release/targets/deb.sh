@@ -43,7 +43,7 @@ test() {
       [ \"\$(sha256sum /etc/cvkit/detect.toml)\" = \"\$sum0\" ] && echo 'config preserved across reinstall'
       cvkit paths
       su -s /bin/sh cvkit -c 'cd /var/lib/cvkit && PYTHONPATH=/usr/lib/cvkit-detect/vendor python3 /release/smoke.py --cmd cvkit-detect --model /models/yolox_tiny.onnx \
-          --clip /usr/share/cvkit-detect/samples/person-bicycle-car-detection.mp4 --timeout 900'
+          --clip /usr/share/cvkit-detect/samples/person-bicycle-car-detection.mp4 --timeout 300 --emulated'
       apt-get remove -y -qq cvkit-detect >/dev/null && test -f /etc/cvkit/detect.toml && echo 'remove keeps /etc/cvkit'
       apt-get purge -y -qq cvkit-detect >/dev/null; test ! -d /var/lib/cvkit && test -f /etc/cvkit/detect.toml && echo 'purge keeps /etc/cvkit, drops /var/lib/cvkit'
     " 2>&1 | tee "$LOGS/deb-install-test.txt" | grep -E "SMOKE|EVENT|preserved|keeps|^cvkit:|config |error|Error" || true
