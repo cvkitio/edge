@@ -268,6 +268,8 @@ class App:
         stop = asyncio.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
+        from . import memdump   # SIGUSR2: write what the memory is made of (diagnostics only)
+        loop.add_signal_handler(signal.SIGUSR2, lambda: memdump.dump(os.path.join(self.cfg.clips.dir, "..", "memdump")))
 
         pool_task = asyncio.create_task(self.pool.run(stop.is_set), name="tier1-pool")
         await asyncio.sleep(0.5)  # let the slots reach PLAYING before cameras borrow them
