@@ -11,6 +11,7 @@ from pathlib import Path
 from .clips import ClipConfig
 from .events import EventPolicy
 from .motion import GateConfig
+from .motionvectors import MVConfig
 
 POSTPROCESS_DIR = "/usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes"
 
@@ -65,6 +66,7 @@ class Config:
     policy: EventPolicy = field(default_factory=EventPolicy)
     gate: GateConfig = field(default_factory=GateConfig)
     clips: ClipConfig = field(default_factory=ClipConfig)
+    mv: MVConfig = field(default_factory=MVConfig)
 
     @property
     def model(self) -> str:
@@ -90,12 +92,14 @@ def load(path: str | os.PathLike) -> Config:
     snap = raw.pop("snapshot", {})
     gate = GateConfig(**raw.pop("gate", {}))
     clips = ClipConfig(**raw.pop("clips", {}))
+    mv = MVConfig(**raw.pop("mv", {}))
     cfg = Config(
         site=raw.pop("site"),
         cameras=cams,
         policy=EventPolicy(**pol),
         gate=gate,
         clips=clips,
+        mv=mv,
         **{k: v for k, v in raw.items()},
         **{f"nats_{k}" if k == "url" else k: v for k, v in nats.items()},
         **model,

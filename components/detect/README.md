@@ -204,3 +204,22 @@ docker run -d --name cvkit -v ./cvkit:/config -v cvkit-data:/data -p 4222:4222 c
 ### Outdoor scenes (trees in wind)
 
 Frame sizes alone can't tell trees from people: on two outdoor home cameras (69-minute shadow run, 8 moving objects) keeping every object leaves the gate open 81–96% of the time whatever the thresholds. `[gate] relearn_idle_s = 10` closes the gate when it has been open that long with no moving Tier 1 track and raises the quiet floor to the busy level: in replay, duty fell from 96% to 62% with all 8 objects still caught, and the indoor run was unchanged (98.1% recall, 17% duty). It is off by default until it has more outdoor data behind it.
+
+### Travel or sway: motion vectors (shadow)
+
+The encoder has already worked out where every block moved, and that tells swaying from travelling. Over a few seconds, leaves, IR noise and insects go back and forth, so their motion vectors cancel out. A person or a car keeps going one way, so theirs add up. `motionvectors.py` decodes the H.264 sub-stream only while the gate is open (PyAV with `+export_mvs`, in its own thread). Per cell of a 32-column grid it computes **efficiency = |Σ vectors| ÷ Σ |vector|** over 4 s, removing the camera's own shake (the median vector) first. Active cells are then classed as:
+
+- **travel:** 4-second efficiency ≥ 0.6
+- **sway:** each 0.5 s chunk is coherent but the 4 s window cancels out
+- **jitter:** neither
+
+On the 6 Dec home clips (one night and morning, two cameras), the 10 real people had a best box efficiency of 0.47–0.97, and 9 of them scored 0.74 or more. None of the 46 night re-detections of parked cars (IR noise and insects) scored above 0.28. That is one site and a small sample, so treat it as a lead, not a threshold.
+
+It changes no decision yet. Where its scores appear:
+
+- **Event start** carries `mv` (`active` cells, `travel` share, median `eff`, `sway` share) for the box as it qualified.
+- **Event end** carries the best score over the event's life.
+- **Each gate close** (`events.motion`) carries an episode summary: largest travel blob, mean sway and jitter cells.
+- **The heartbeat** carries `mv.sway_frac`: the share of the frame that keeps swaying. This is a learned scene feature for the context bandits.
+
+Replay saved clips with `tools/mv_replay.py` (it also draws overlays). Settings are under `[mv]`, and `enabled = false` turns it off. libavcodec exports motion vectors for H.264 only, so H.265 cameras get no scores. Cost on the Pi: one software decode of the sub-stream while the gate is open, reported as `mv.ms_per_frame` in the heartbeat.

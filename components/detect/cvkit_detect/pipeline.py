@@ -56,6 +56,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
 from .appearance import AppearanceMemory  # noqa: E402
+from .motionvectors import MotionVectorProbe  # noqa: E402
 from .clips import ClipRecorder  # noqa: E402
 from .config import Camera, Config  # noqa: E402
 from .debuglog import DebugLog  # noqa: E402
@@ -348,6 +349,10 @@ class CameraPipeline:
         self.lock = threading.Lock()
         self.stats = CameraStats()
         self.gate = MotionGate(self.gcfg)
+        # shadow: H.264 motion vectors while the gate is open, travel vs sway (motionvectors.py)
+        self.mv = MotionVectorProbe(cfg.mv, cam.codec, cam.name) if cfg.mv.enabled else None
+        self._mv_best: dict[str, dict] = {}   # event id -> its best motion-vector score so far
+        self._mv_scored = 0.0
         self.ingest: Gst.Pipeline | None = None
         self.slot: Tier1Slot | None = None
         self._gop: list[tuple[bytes, bool]] = []  # encoded frames since the last keyframe
@@ -392,7 +397,7 @@ class CameraPipeline:
             self.clips.flush()
         if self.gate.is_open:
             self.gate._close(time.time())
-            self._motion("close", time.time())
+            self._motion("close", time.time(), self.mv.stop(time.time()) if self.mv else None)
 
     async def run(self) -> None:
         """Run until stop(); rebuild with backoff on error (camera reboot, network blip)."""
@@ -490,7 +495,8 @@ class CameraPipeline:
 
         transition = self.gate.feed(now, n, key)
         if transition:
-            self._motion(transition, now)
+            mv = self.mv.stop(now) if transition == "close" and self.mv else None
+            self._motion(transition, now, mv)
         if self._trace:
             self._trace.write(f"{now:.3f},{n},{int(key)},{self.gate.last_z:.2f},{int(self.gate.is_open)}\n")
 
@@ -512,6 +518,11 @@ class CameraPipeline:
             self._gop.append((au, False))
             if len(self._gop) > 300:  # camera with a very long GOP: don't grow without bound
                 self._gop = []
+        if self.mv is not None and self.gate.is_open:
+            if self.mv.active:
+                self.mv.feed(au, key, now)
+            else:
+                self.mv.start(now, self._gop)   # from the last keyframe, this frame included
 
         want = self.gate.is_open or self.gcfg.mode != "on"
         if want and self.slot is not None and self.pool.should_yield(self.slot, now):
@@ -583,11 +594,13 @@ class CameraPipeline:
         if not slot.push(au, key):
             self._need_key = True
 
-    def _motion(self, kind: str, now: float) -> None:
+    def _motion(self, kind: str, now: float, mv: dict | None = None) -> None:
         g = self.gate
         doc = {"kind": kind, "ts": now, "z": round(g.last_z, 2), "floor": round(g.floor, 1),
                "open_s": round(now - g.opened_at, 2) if kind == "close" else 0.0, "mode": self.gcfg.mode,
                "reason": g.last_reason if kind == "open" else ""}
+        if mv is not None:
+            doc["mv"] = mv
         log.debug("%s motion %s %s", self.cam.name, kind, doc["reason"])
         self.debug.add(now, "gate", action=kind, z=doc["z"], floor=doc["floor"], reason=doc["reason"],
                        open_s=doc["open_s"])
@@ -646,6 +659,9 @@ class CameraPipeline:
             self._cur = None
             if self.tracker.moving(now):
                 self.gate.tier1_moving(now)
+            if self.mv is not None and now - self._mv_scored >= 1.0:
+                self._mv_scored = now
+                self._score_live()
             improved = self.tracker.take_improved()
             if improved:
                 ok, info = buf.map(Gst.MapFlags.READ)
@@ -667,14 +683,25 @@ class CameraPipeline:
                             buf.unmap(info)
                 self._emit(events, frame)
 
+    def _score_live(self) -> None:
+        """Once a second: score each reported track's current box; the end event carries the best."""
+        for eid, box in self.tracker.live_boxes():
+            sc = self.mv.score_box(box)
+            if sc and sc["active"] and sc["eff"] >= self._mv_best.get(eid, {}).get("eff", -1.0):
+                self._mv_best[eid] = sc
+
     def _emit(self, events: list[Event], frame: np.ndarray | None) -> None:
         if not events:
             return
         self.stats.events += len(events)
         now = time.time()
         for e in events:
+            if self.mv is not None and e.mv is None:
+                # start: the box as it qualified; end: the best score over the event's life
+                best = self._mv_best.pop(e.event_id, None) if e.kind == "end" else None
+                e.mv = best or self.mv.score_box(e.bbox)
             self.debug.add(now, "event", action=e.kind, event_id=e.event_id, label=e.label,
-                           confidence=round(e.max_confidence, 2))
+                           confidence=round(e.max_confidence, 2), mv=e.mv)
             if self.clips:
                 (self.clips.event_start if e.kind == "start" else self.clips.event_end)(e.event_id, now)
         snaps = {}

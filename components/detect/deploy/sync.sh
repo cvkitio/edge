@@ -6,7 +6,7 @@ HOST=${1:?usage: sync.sh user@edge}
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 # Pre-deploy gate: the detector's tests must pass (SKIP_TESTS=1 skips).
 if [ -z "${SKIP_TESTS:-}" ]; then
-  (cd "$HERE" && uv run -q --no-project --with pytest --with numpy --with onnxruntime --with opencv-python-headless python -m pytest -q tests) || { echo "tests failed: not syncing" >&2; exit 1; }
+  (cd "$HERE" && uv run -q --no-project --with pytest --with numpy --with onnxruntime --with opencv-python-headless --with av python -m pytest -q tests) || { echo "tests failed: not syncing" >&2; exit 1; }
 fi
 EMD="$HERE/../emd"
 rsync -a --delete --exclude native --exclude __pycache__ --exclude .pytest_cache "$HERE/" "$HOST:cvkit-detect/"

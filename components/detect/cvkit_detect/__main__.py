@@ -149,6 +149,7 @@ class App:
                     "restarts": c.stats.restarts,
                     "source_size": c.stats.source_size,
                     "last_error": c.stats.last_error,
+                    **({"mv": c.mv.stats()} if c.mv is not None else {}),
                 }
                 prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
             tier1 = {"slots": len(self.pool.all_slots()),

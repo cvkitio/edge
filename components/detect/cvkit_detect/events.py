@@ -71,6 +71,7 @@ class _Track:
     memory_box: tuple | None = None  # the remembered box it matched
     first_bbox: tuple | None = None  # its box when first seen (did it arrive from elsewhere?)
     improved: bool = False  # its best confidence went up this frame (the pipeline keeps that frame)
+    last_bbox: tuple | None = None  # its box in the latest frame
 
 
 def _centre(b: tuple[float, float, float, float]) -> tuple[float, float]:
@@ -129,6 +130,7 @@ class Event:
     first_seen: float
     last_seen: float
     want_snapshot: bool = False
+    mv: dict | None = None   # motion-vector scores of the box (shadow; see motionvectors.py)
 
     def to_dict(self, *, site: str, camera: str, edge: str, model: str) -> dict:
         def iso(t: float) -> str:
@@ -152,6 +154,7 @@ class Event:
             "max_confidence": round(self.max_confidence, 3),
             "bbox": [round(v, 4) for v in self.bbox],
             "frames": self.frames,
+            **({"mv": self.mv} if self.mv is not None else {}),
         }
 
 
@@ -226,6 +229,7 @@ class EventTracker:
                     self._note(now, t, "matches an object reported earlier: silent unless it moves")
             t.last_seen = now
             t.frames += 1
+            t.last_bbox = d.bbox
             cx, cy = _centre(d.bbox)
             dist = ((cx - t.origin[0]) ** 2 + (cy - t.origin[1]) ** 2) ** 0.5
             t.moved = max(t.moved, dist)
@@ -281,6 +285,10 @@ class EventTracker:
             else:
                 self._note(now, t, "no event: " + self._why_not(t))
         return events
+
+    def live_boxes(self) -> list[tuple[str, tuple]]:
+        """(event id, latest box) of every track that has been reported and is still being seen."""
+        return [(t.event_id, t.last_bbox) for t in self._tracks.values() if t.event_id and t.last_bbox]
 
     def take_improved(self) -> list[str]:
         """Event ids whose track reached a new best confidence since the last call (for the best snapshot)."""

@@ -12,7 +12,7 @@
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 
-DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-venv python3-opencv gstreamer1.0-libav gcc libc6-dev >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-venv python3-opencv python3-av gstreamer1.0-libav gcc libc6-dev >/dev/null
 
 id cvkit >/dev/null 2>&1 || useradd --system --home-dir /var/lib/cvkit --shell /usr/sbin/nologin cvkit
 install -d -o cvkit -g cvkit -m 0750 /var/lib/cvkit /var/lib/cvkit/samples

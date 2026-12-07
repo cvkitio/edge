@@ -41,6 +41,13 @@ min_frames = 5         # frames a track must persist before a start event
 lost_after_s = 3.0     # unseen this long -> end event
 min_move = 0.02        # box centre must travel 2% of the frame: static objects never become events
 
+# Shadow: score whether motion travels (people, cars) or sways (trees, IR noise) from the H.264 motion
+# vectors, while the gate is open. Adds an `mv` block to events and gate closes; changes no decision.
+[mv]
+enabled = true
+long_s = 4.0           # longer than a branch's sway period
+travel_eff = 0.6
+
 [snapshot]
 width = 960
 quality = 80
