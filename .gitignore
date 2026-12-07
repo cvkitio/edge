@@ -64,3 +64,5 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 components/verify/evals/results/
+dist/
+release/local.env

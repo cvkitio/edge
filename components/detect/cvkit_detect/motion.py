@@ -25,12 +25,25 @@ from __future__ import annotations
 
 import ctypes
 import os
+import sys
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
 LIB_ENV = "CVKIT_EMD_INSPECTOR"
-LIB_PATHS = ("/opt/cvkit/lib/libemd_inspector.so",)
+# The shared library's file name on this OS (built by deploy/install.sh, the Docker image, the .deb, or
+# release/build_inspector.sh for the macOS and Windows bundles).
+LIB_NAME = {"win32": "emd_inspector.dll", "darwin": "libemd_inspector.dylib"}.get(sys.platform, "libemd_inspector.so")
+LIB_PATHS = ("/opt/cvkit/lib/libemd_inspector.so", "/usr/lib/cvkit-detect/libemd_inspector.so")
+
+
+def _candidates() -> list[str]:
+    out = [os.environ.get(LIB_ENV, "")]
+    home = os.environ.get("CVKIT_HOME")   # a release bundle's root (set by its launcher)
+    if home:
+        out.append(os.path.join(home, "lib", LIB_NAME))
+    out += [*LIB_PATHS, str(Path(__file__).with_name(LIB_NAME))]
+    return [c for c in out if c]
 
 
 class _State(ctypes.Structure):
@@ -73,8 +86,7 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
     global _lib
     if _lib is not None and path is None:
         return _lib
-    candidates = [path] if path else [os.environ.get(LIB_ENV), *LIB_PATHS,
-                                      str(Path(__file__).with_name("libemd_inspector.so"))]
+    candidates = [path] if path else _candidates()
     for c in candidates:
         if c and Path(c).exists():
             lib = ctypes.CDLL(c)
@@ -84,7 +96,7 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
             if path is None:
                 _lib = lib
             return lib
-    raise FileNotFoundError(f"libemd_inspector.so not found (set {LIB_ENV}); tried {candidates}")
+    raise FileNotFoundError(f"{LIB_NAME} not found (set {LIB_ENV}); tried {candidates}")
 
 
 @dataclass

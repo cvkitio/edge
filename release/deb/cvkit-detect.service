@@ -1,0 +1,36 @@
+[Unit]
+Description=cvkit-detect: camera object detection -> NATS JetStream
+Documentation=https://github.com/cvkitio/edge/blob/main/components/detect/INSTALL.md
+Wants=network-online.target
+# Ordering only: on a box with a system nats-server (e.g. a leaf node of a hub) start after it. Without
+# one, cvkit-detect starts its own (/etc/cvkit/detect.toml: [nats] embedded = "auto").
+After=network-online.target nats-server.service hailort.service
+
+[Service]
+Type=simple
+User=cvkit
+Group=cvkit
+# CAMERA_USER / CAMERA_PASS for ${...} in camera URLs (written by `sudo cvkit setup`); optional.
+EnvironmentFile=-/etc/cvkit/cameras.env
+ExecStart=/usr/bin/cvkit-detect --config /etc/cvkit/detect.toml
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+LimitNOFILE=65536
+# GStreamer registry cache lives in the service's own state dir.
+Environment=XDG_CACHE_HOME=/var/cache/cvkit-detect
+# Print every thread's Python stack if a native plugin crashes.
+Environment=PYTHONFAULTHANDLER=1
+CacheDirectory=cvkit-detect
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/cache/cvkit-detect /var/lib/cvkit
+# HailoRT writes hailort.log to the working dir and ~/.hailo.
+WorkingDirectory=/var/lib/cvkit
+# The Hailo needs /dev/hailo0 (mode 0666 via Hailo's udev rule).
+DeviceAllow=/dev/hailo0 rw
+
+[Install]
+WantedBy=multi-user.target

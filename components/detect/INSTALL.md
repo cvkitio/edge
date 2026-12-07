@@ -4,13 +4,22 @@ cvkit-detect watches IP cameras and reports people, vehicles and animals as even
 server. It reads each camera's compressed stream all the time (no decoding) and only decodes and runs
 the detector when a camera's frames say something moved. Pick the section for your machine.
 
-| Machine | Detector | Status | Section |
+| Machine | Download | Detector | Section |
 |---|---|---|---|
-| Raspberry Pi 5 + Hailo-8L / Hailo-8 AI HAT | Hailo (YOLOv8s) | Production | [Raspberry Pi](#raspberry-pi-5--hailo) |
-| Any Linux PC or NAS, x86-64 or arm64 | ONNX Runtime, CPU | Tested end to end | [Docker](#linux-docker) |
-| A Kubernetes cluster | ONNX Runtime, CPU | Same image as Docker; first cluster install under test | [Kubernetes](#kubernetes) |
-| Mac (Apple Silicon) | ONNX Runtime + CoreML (Neural Engine) | Detector and tests only; run the service in Docker for now | [macOS](#macos) |
-| Windows 10/11 | ONNX Runtime, CPU (DirectML untested) | Detector and tests only; run the service in WSL2 + Docker for now | [Windows](#windows) |
+| Raspberry Pi 5 + Hailo-8L / Hailo-8 AI HAT | `cvkit-detect_<version>_arm64.deb` | Hailo (YOLOv8s) | [Raspberry Pi](#raspberry-pi-5--hailo) |
+| Any Linux PC or NAS, x86-64 or arm64 | `cvkit-detect-<version>-docker-<amd64\|arm64>.tar.gz` + `compose.yaml` | ONNX Runtime, CPU | [Docker](#linux-docker) |
+| A Kubernetes cluster | the Docker image | ONNX Runtime, CPU | [Kubernetes](#kubernetes) |
+| Mac (Apple silicon) | `cvkit-detect-<version>-macos-arm64.tar.gz` | ONNX Runtime + CoreML (Neural Engine) | [macOS](#macos) |
+| Windows 10/11 x64 | `cvkit-detect-<version>-windows-x64.zip` | ONNX Runtime, DirectML or CPU | [Windows](#windows) |
+
+Downloads are on the project's [GitHub releases](https://github.com/cvkitio/edge/releases) page, with a
+`SHA256SUMS` file. Check what you downloaded before running it:
+`sha256sum -c SHA256SUMS --ignore-missing` (Linux), `shasum -a 256 -c SHA256SUMS --ignore-missing`
+(macOS), or `Get-FileHash <file>` (Windows) and compare. Every download runs a first-time setup that
+finds your cameras (see below), asks for their username and password, stores them only on that machine,
+and then shows detections as they happen plus a one-line summary every 30 s. `demo` runs the bundled
+sample video, so you can see detections before setting up any camera. How the artefacts are built and
+tested: [release/build.sh](../../release/build.sh).
 
 What every install needs:
 
@@ -64,7 +73,26 @@ Cameras listed by hand keep their names; discovered ones with the same name are 
 
 ## Linux (Docker)
 
-Needs Docker on an x86-64 or arm64 machine with at least 2 free cores.
+Needs Docker on an x86-64 or arm64 machine with at least 2 free cores. Download
+`cvkit-detect-<version>-docker-<arch>.tar.gz` (amd64 for most PCs and NAS boxes, arm64 for ARM boards)
+and `compose.yaml`, then:
+
+```sh
+docker load -i cvkit-detect-<version>-docker-amd64.tar.gz      # gives cvkit-detect:<version>
+docker tag cvkit-detect:<version> cvkit-detect:latest
+mkdir -p cvkit && docker compose run --rm cvkit setup --cidr 192.168.1.0/24   # your camera network
+docker compose up -d && docker compose logs -f
+```
+
+`setup` scans the network, asks for the camera login, and writes `./cvkit/detect.toml` and
+`./cvkit/cameras.env` (mode 0600). Without a config the container runs the demo video. The compose file
+uses host networking, so NATS JetStream is on `127.0.0.1:4222`; events are under `events.detect.>`.
+
+The image has no GPL code: it builds its own LGPL FFmpeg (H.264/H.265 decoders only) for GStreamer and
+PyAV, and copies in only the GStreamer plugins the pipeline uses. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Build the image yourself
 
 ```sh
 git clone https://github.com/cvkitio/edge.git && cd edge/components
@@ -189,9 +217,53 @@ deployments, or name those cameras by hand.
 
 ## Raspberry Pi 5 + Hailo
 
-Production setup. Needs Raspberry Pi OS (Debian trixie, 64-bit) with the AI HAT's `hailo-all`
-package, and `nats-server`. See [README.md, "Install on an edge box"](README.md#install-on-an-edge-box)
-for the NATS leaf configuration that forwards events to a hub. Then, from a checkout:
+Needs Raspberry Pi OS (Debian trixie, 64-bit) with the AI HAT's `hailo-all` package
+(`sudo apt install hailo-all`). Download `cvkit-detect_<version>_arm64.deb`, then:
+
+```sh
+sudo apt install ./cvkit-detect_<version>_arm64.deb    # pulls GStreamer, OpenCV and PyAV from the OS
+sudo cvkit setup                                       # find cameras, ask for their login
+sudo systemctl restart cvkit-detect
+journalctl -u cvkit-detect -f
+```
+
+The package:
+
+- creates the `cvkit` user and the `cvkit-detect` systemd unit, and starts it;
+- writes `/etc/cvkit/detect.toml` only if it doesn't exist (the demo video until `cvkit setup` runs);
+  upgrades and `apt purge` never change it or `/etc/cvkit/cameras.env`;
+- starts its own NATS JetStream server on `127.0.0.1:4222` (store in `/var/lib/cvkit/nats`) when nothing
+  answers there. If the box already runs `nats-server`, for example as a leaf node of a hub (see
+  [README.md, "Install on an edge box"](README.md#install-on-an-edge-box)), cvkit-detect uses that one.
+
+Without a Hailo, the package still installs (`hailo-all` is a recommendation). Set
+`model.backend = "onnx"` and `model.onnx_model` in `/etc/cvkit/detect.toml`, and
+`sudo apt install python3-onnxruntime`.
+
+Keep the kernel on 6.12: on 6.18 the Hailo dropped off PCIe.
+
+Licences: the package itself contains no FFmpeg. `hailo-all` depends on `gstreamer1.0-libav` and
+`python3-opencv`, which bring in Debian's FFmpeg; Debian builds it with GPL parts enabled.
+
+### Upgrading a Pi installed with install.sh
+
+The `.deb` replaces the `/opt/cvkit/venv` install. Your `/etc/cvkit/detect.toml` and its credentials are
+kept as they are.
+
+```sh
+sudo cp -a /etc/cvkit /root/cvkit-etc-backup-$(date +%F)          # keep a copy of the config
+sudo systemctl stop cvkit-detect
+sudo mv /etc/systemd/system/cvkit-detect.service /root/cvkit-detect.service.install-sh   # the old unit shadows the packaged one
+sudo apt install ./cvkit-detect_<version>_arm64.deb                # installs, enables and starts the new unit
+systemctl cat cvkit-detect | head -3                               # must show /usr/lib/systemd/system/cvkit-detect.service
+journalctl -u cvkit-detect -f                                      # cameras "playing", events as before
+```
+
+Drop-ins in `/etc/systemd/system/cvkit-detect.service.d/` still apply. Once it runs well, remove the old
+venv and inspector with `sudo rm -rf /opt/cvkit/venv /opt/cvkit/lib`. To go back: `sudo apt remove
+cvkit-detect`, move the old unit back, `sudo systemctl daemon-reload && sudo systemctl start cvkit-detect`.
+
+### From source (install.sh)
 
 ```sh
 components/detect/deploy/sync.sh pi@<edge>              # runs the tests, copies the code
@@ -211,13 +283,31 @@ sudo systemctl restart cvkit-detect
 journalctl -u cvkit-detect -f
 ```
 
-Keep the kernel on 6.12: on 6.18 the Hailo dropped off PCIe.
-
 ## macOS
 
-The full service runs on macOS in Docker for now, as in the Linux section; Docker on a Mac has no
-Neural Engine. A native macOS service, with GStreamer from Homebrew and the detector on the Neural
-Engine, is not built yet. The detector, its tests and the benchmark already run natively:
+Apple silicon, macOS 15 or later. Download `cvkit-detect-<version>-macos-arm64.tar.gz`, then in Terminal:
+
+```sh
+cd ~/Downloads && tar xzf cvkit-detect-<version>-macos-arm64.tar.gz
+cd cvkit-detect-<version>-macos-arm64 && ./cvkit          # first run: find cameras, ask for the login, start
+./cvkit demo                                              # or: the sample video, no cameras needed
+```
+
+Everything is inside that folder (Python, GStreamer, ONNX Runtime with CoreML, nats-server, the models).
+Your config and camera login go to `~/Library/Application Support/cvkit/` (`./cvkit paths`), so a newer
+release can be unpacked next to the old one. Events are on NATS at `127.0.0.1:4222`.
+
+The bundle isn't signed yet. Downloaded with a browser, macOS quarantines it and refuses to run it
+("cannot be opened because the developer cannot be verified"). Clear the flag once:
+`xattr -dr com.apple.quarantine cvkit-detect-<version>-macos-arm64`. Downloads with `curl` aren't
+quarantined.
+
+The bundle has no PyAV (every PyAV wheel includes GPL x264/x265), so the motion-vector shadow scores
+(`[mv]`) are off. Detection, gating, events, clips and stills don't need them.
+
+### From source
+
+The detector, its tests and the benchmark run in a plain venv:
 
 ```sh
 cd edge/components/detect
@@ -226,20 +316,65 @@ python3 -m venv .venv && .venv/bin/pip install numpy opencv-python-headless onnx
 .venv/bin/python -m cvkit_detect.bench --model yolox_s.onnx --providers CoreML -n 100
 ```
 
+To build the whole bundle: `python3 release/bundle.py --target macos-arm64` (needs Xcode's command line
+tools for the inspector library).
+
 On an M6 Mac mini, the CoreML provider ran YOLOX-s at 63 fps (36 cameras at 17% duty) and YOLOX-tiny
 at 167 fps. Results from every push are in the project's Mac CI.
 
 ## Windows
 
-The full service runs on Windows in WSL2 with Docker, as in the Linux section. Natively, the detector
-and its tests run with Python 3.12. Install the Microsoft Visual C++ 2015-2022 x64 redistributable first,
-or `import onnxruntime` fails with "DLL load failed".
+Windows 10 or 11, x64. Download `cvkit-detect-<version>-windows-x64.zip`, right-click it, choose
+**Extract All**, open the folder and double-click `cvkit.cmd`, or in PowerShell:
+
+```powershell
+Expand-Archive cvkit-detect-<version>-windows-x64.zip -DestinationPath $HOME\cvkit
+& "$HOME\cvkit\cvkit-detect-<version>-windows-x64\cvkit.cmd"          # first run: find cameras, ask for the login, start
+& "$HOME\cvkit\cvkit-detect-<version>-windows-x64\cvkit.cmd" demo     # or: the sample video
+```
+
+Everything is inside the folder (Python, GStreamer, ONNX Runtime with DirectML and CPU, nats-server, the
+models). The config and camera login go to `%APPDATA%\cvkit\`, data to `%LOCALAPPDATA%\cvkit\data`.
+If the PC lacks the Microsoft Visual C++ 2015-2022 runtime, `cvkit.cmd` installs it with `winget` first
+(Windows asks for permission). Windows Firewall may ask about `nats-server.exe`: it listens on
+127.0.0.1 only, so you can choose **Cancel**.
+
+The zip isn't code-signed yet, so SmartScreen may warn ("Windows protected your PC"): choose
+**More info**, then **Run anyway**. As on macOS, there's no PyAV, so the `[mv]` scores are off.
+
+To start cvkit at logon, create a scheduled task that runs `cvkit.cmd run` "At log on" for your user
+(Task Scheduler, or `schtasks /Create /SC ONLOGON /TN cvkit /TR "<folder>\cvkit.cmd run"`).
+
+### From source
+
+The detector and its tests run with Python 3.12. Install the Microsoft Visual C++ 2015-2022 x64
+redistributable first, or `import onnxruntime` fails with "DLL load failed".
 
 ```powershell
 py -3.12 -m venv .venv; .venv\Scripts\pip install numpy opencv-python-headless onnxruntime nats-py pytest
 .venv\Scripts\python -m pytest -q tests\test_detectors.py tests\test_events.py
 .venv\Scripts\python -m cvkit_detect.bench --model yolox_nano.onnx -n 100
 ```
+
+To build the whole bundle on Linux: `python3 release/bundle.py --target windows-x64` (needs
+`x86_64-w64-mingw32-gcc` for the inspector DLL; `release/targets/windows.sh build` runs it in a container).
+
+## Signing and notarisation (not done yet)
+
+No signing certificates exist for cvkit yet, so every artefact is unsigned. What each platform needs:
+
+- **macOS:** an Apple Developer Program membership (US$99 a year) for a **Developer ID Application**
+  certificate. Every Mach-O file in the bundle (Python, the GStreamer and ONNX Runtime libraries,
+  nats-server, the inspector) must be signed with the hardened runtime, then the archive submitted with
+  `xcrun notarytool` and stapled. A notarised build needs a `.pkg` or `.dmg` (a stapled ticket can't be
+  attached to a `.tar.gz`). The hardened runtime may need `com.apple.security.cs.disable-library-validation`,
+  because Python loads libraries that other teams signed.
+- **Windows:** a code-signing certificate (an OV certificate on a hardware token, or Azure Trusted
+  Signing) to `signtool sign` the `.exe` and `.dll` files and an installer. SmartScreen reputation builds
+  up over downloads; an EV certificate no longer skips it.
+- **Debian package:** sign `SHA256SUMS` with a project GPG key, or publish an apt repository with a
+  signed `Release` file so `apt` checks it.
+- **Container image:** sign it with `cosign` when it is pushed to a registry.
 
 ## Troubleshooting
 

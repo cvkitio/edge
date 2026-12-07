@@ -1,0 +1,9 @@
+#!/bin/sh
+# Purge removes the state dir (event store, clips) but keeps /etc/cvkit: it holds the admin's cameras
+# and credentials, which dpkg never created as conffiles. Remove it by hand if wanted.
+set -e
+#DEBHELPER#
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/cvkit /var/cache/cvkit-detect
+  echo "cvkit-detect: kept /etc/cvkit (your config and camera login); delete it by hand if you don't need it."
+fi
