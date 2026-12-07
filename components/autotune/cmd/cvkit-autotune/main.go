@@ -71,10 +71,10 @@ Falls back to the edge agent HTTP event log when --nats is not provided.
 
 Examples:
   # NATS (preferred — gets all fields including clip_url, z_timeline_url)
-  cvkit-autotune scan --nats nats://emd-agent.au01-0.internal:4222 --site au01-0 --camera axis_81_1 --since 7d
+  cvkit-autotune scan --nats nats://emd-agent.site1-0.internal:4222 --site site1-0 --camera axis_81_1 --since 7d
 
   # HTTP fallback
-  cvkit-autotune scan --agent http://emd-agent.au01-0.internal:8080 --camera axis_81_1 --since 7d`,
+  cvkit-autotune scan --agent http://emd-agent.site1-0.internal:8080 --camera axis_81_1 --since 7d`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 
@@ -139,7 +139,7 @@ Examples:
 		},
 	}
 	cmd.Flags().StringVar(&natsURL, "nats", "", "NATS URL (e.g. nats://edge:4222) — reads from JetStream EVENTS stream")
-	cmd.Flags().StringVar(&site, "site", "", "Site/instance ID (required with --nats, e.g. au01-0)")
+	cmd.Flags().StringVar(&site, "site", "", "Site/instance ID (required with --nats, e.g. site1-0)")
 	cmd.Flags().StringVar(&agentURL, "agent", "", "Edge agent base URL (e.g. http://edge:8080) — HTTP fallback")
 	cmd.Flags().StringVar(&camera, "camera", "", "Camera name [required]")
 	cmd.Flags().StringVar(&since, "since", "7d", "History window (e.g. 24h, 7d)")

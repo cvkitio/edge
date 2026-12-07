@@ -1,0 +1,109 @@
+# cvkit-detect on Kubernetes (any x86-64 or arm64 cluster, CPU only): Tier 0 gate + ONNX detector + a local
+# NATS JetStream server, in one pod. Cameras are found at start-up by [discover] (see INSTALL.md, "Kubernetes").
+#
+# Before applying:
+#   1. Set the image below (build it from components/: docker build -f detect/docker/Dockerfile ...).
+#   2. Put your camera ranges in the ConfigMap's [discover] cidrs.
+#   3. Create the credentials Secret (never put them in this file):
+#        kubectl -n cvkit-detect create secret generic cvkit-cameras \
+#          --from-literal=CAMERA_USER="$(op read 'op://<vault>/<item>/username')" \
+#          --from-literal=CAMERA_PASS="$(op read 'op://<vault>/<item>/password')"
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cvkit-detect
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cvkit-detect-config
+  namespace: cvkit-detect
+data:
+  detect.toml: |
+    site = "site1"                       # letters, digits, - and _; becomes part of the NATS subjects
+    edge = "k8s"
+
+    [nats]
+    url = "nats://127.0.0.1:4222"        # the NATS server in the same pod
+
+    [model]
+    backend = "onnx"
+    onnx_model = "/opt/cvkit/models/yolox_tiny.onnx"   # yolox_s.onnx: more accurate, ~4x slower on CPU
+    onnx_format = "yolox"
+    onnx_providers = ["CPU"]
+    slots = 4
+
+    [gate]
+    mode = "on"
+
+    [clips]
+    dir = "/data/clips"
+
+    [events]
+    labels = ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"]
+    min_confidence = 0.5
+
+    # Cameras: scan these ranges for RTSP at every start and confirm each stream with the credentials
+    # from the cvkit-cameras Secret. ONVIF multicast discovery does not cross the pod network, so give ranges.
+    [discover]
+    cidrs = ["192.168.1.0/24"]
+    onvif = false
+    fps = 10
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cvkit-detect-data
+  namespace: cvkit-detect
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-detect
+  namespace: cvkit-detect
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate                       # one writer for the NATS store and clips
+  selector:
+    matchLabels: {app: cvkit-detect}
+  template:
+    metadata:
+      labels: {app: cvkit-detect}
+    spec:
+      securityContext:
+        runAsNonRoot: false
+      containers:
+        - name: cvkit-detect
+          image: cvkit-detect:latest     # CHANGE: your registry/cvkit-detect:<tag>
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef: {name: cvkit-cameras}
+          ports:
+            - {name: nats, containerPort: 4222}
+          volumeMounts:
+            - {name: config, mountPath: /config}
+            - {name: data, mountPath: /data}
+          resources:
+            requests: {cpu: "2", memory: 1Gi}
+            limits: {cpu: "6", memory: 4Gi}
+      volumes:
+        - name: config
+          configMap: {name: cvkit-detect-config}
+        - name: data
+          persistentVolumeClaim: {claimName: cvkit-detect-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cvkit-detect-nats
+  namespace: cvkit-detect
+spec:
+  selector: {app: cvkit-detect}
+  ports:
+    - {name: nats, port: 4222, targetPort: 4222}

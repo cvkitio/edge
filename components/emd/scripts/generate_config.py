@@ -23,7 +23,7 @@ def generate_toml(cameras_json, password):
 
 [agent]
 mode              = "single"
-instance_id       = "au01-0"
+instance_id       = "site1-0"
 data_dir          = "/var/lib/emd-agent"
 sd_notify         = false
 
@@ -37,7 +37,7 @@ creds_file        = "/etc/emd-agent/nats.creds"
 
 [publisher.mqtt]
 url               = "mqtt://mosquitto.default.svc.cluster.local:1883"
-client_id_prefix  = "emd-au01-0"
+client_id_prefix  = "emd-site1-0"
 qos               = 1
 
 [storage.primary]

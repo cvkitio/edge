@@ -1,0 +1,28 @@
+[project]
+name = "cvkit-detect"
+version = "0.1.0"
+description = "On-device object detection on a Hailo accelerator, publishing events to NATS JetStream"
+license = "MIT"
+requires-python = ">=3.11"
+# gi (GStreamer), hailo (TAPPAS), numpy and cv2 come from the OS packages on the
+# edge box (hailo-all, python3-opencv); the venv uses --system-site-packages.
+dependencies = ["nats-py>=2.9,<3"]
+
+[project.optional-dependencies]
+onnx = ["onnxruntime>=1.20,<2", "numpy", "opencv-python-headless"]   # backend "onnx" (Mac, PC, Linux, NAS)
+
+[project.scripts]
+cvkit-detect = "cvkit_detect.__main__:main"
+cvkit-discover = "cvkit_detect.discover:main"
+cvkit = "cvkit_detect.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["cvkit_detect", "cvkit_detect.detectors"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -1,0 +1,13 @@
+# Mac jobs run by mac-ci (the build host polls the branches, the Mac mini runs the script at the pushed commit).
+[detect]
+script = "ci/mac/detect.sh"
+branches = ["main", "feat/console"]
+paths = ["components/detect/**", "ci/mac/detect.sh"]
+timeout_min = 30
+
+# Release bundle for macOS: started by hand (release/targets/macos.sh -> `mac-ci run edge release-macos <sha>`).
+# No branch matches it, so pushes don't queue it.
+[release-macos]
+script = "ci/mac/release-macos.sh"
+branches = ["release-manual-only"]
+timeout_min = 60

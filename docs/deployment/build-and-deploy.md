@@ -1,9 +1,9 @@
-# Build and Deploy to au01-0 K8s Cluster
+# Build and Deploy to site1-0 K8s Cluster
 
 ## Prerequisites
 
 - Docker (for building x86 image)
-- kubectl configured for au01-0 cluster
+- kubectl configured for site1-0 cluster
 - Access to cameras on VLAN 81/82 from cluster
 - Camera credentials (username/password)
 

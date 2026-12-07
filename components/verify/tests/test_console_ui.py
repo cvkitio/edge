@@ -1,0 +1,261 @@
+"""Browser tests of the console UI against the real console backend with sample data (no NATS, no edge).
+
+Runs headless Chromium through Playwright. Every test fails on any uncaught page error or console error, so a
+script that doesn't parse (the 6 Dec 'v already declared' outage) can't ship. deploy.sh runs these before building.
+
+  uv run --with pytest --with playwright pytest -q tests/test_console_ui.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import glob
+import json
+import os
+import socket
+import threading
+import time
+
+import pytest
+
+pw = pytest.importorskip("playwright.sync_api")
+
+CHROME = (os.environ.get("CVKIT_UI_CHROME")
+          or next(iter(sorted(glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome")))), ""))
+if not CHROME:
+    pytest.skip("no Chromium found (set CVKIT_UI_CHROME)", allow_module_level=True)
+
+
+class FakeEntry:
+    def __init__(self, value, revision=1):
+        self.value, self.revision = value, revision
+
+
+class FakeKV:
+    def __init__(self, data=None):
+        self.data = dict(data or {})
+        self.puts = []
+
+    async def get(self, k):
+        if k not in self.data:
+            raise KeyError(k)
+        return FakeEntry(self.data[k])
+
+    async def put(self, k, v):
+        self.data[k] = v
+        self.puts.append((k, v))
+        return len(self.puts)
+
+    async def update(self, k, v, last=0):
+        return await self.put(k, v)
+
+    async def delete(self, k):
+        self.data.pop(k, None)
+
+    async def keys(self):
+        if not self.data:
+            raise RuntimeError("no keys")
+        return list(self.data)
+
+
+class FakeMsg:
+    def __init__(self, data, headers=None):
+        self.data, self.headers = data, headers or {}
+
+
+class FakeNC:
+    is_connected = True
+
+    async def request(self, subject, payload, timeout=5):
+        if subject.startswith("edge.debug."):
+            now = time.time()
+            return FakeMsg(json.dumps({"entries": [
+                {"t": now - 30, "kind": "gate", "action": "open", "z": 4.2, "floor": 900, "reason": "size", "open_s": 0},
+                {"t": now - 29, "kind": "slot", "action": "got", "slot": "tier1-h264-0"},
+                {"t": now - 28.0, "kind": "frames", "n": 10, "best": {}, "tracks": [], "low": {"car": 0.31}},
+                {"t": now - 27.0, "kind": "frames", "n": 10, "best": {"person": 0.81}, "tracks": [7], "low": {}},
+                {"t": now - 26, "kind": "track", "track": 7, "label": "person", "outcome": "event"},
+                {"t": now - 25, "kind": "event", "action": "start", "event_id": "e1", "label": "person", "confidence": 0.81},
+                {"t": now - 10, "kind": "clip", "file": "home/cam/x.mp4", "seconds": 16.2, "events": ["e1"]}]}).encode())
+        if subject.startswith("edge.clips."):
+            return FakeMsg(b"[]")
+        if subject.startswith("edge.thumb."):
+            return FakeMsg(b"", {"Cvkit-Error": "no recent picture"})
+        raise asyncio.TimeoutError()
+
+
+def make_console():
+    from cvkit_verify.console import Console, ConsoleConfig
+    c = Console(ConsoleConfig())
+    c.nc, c.vkv, c.names_kv, c.push_kv, c.kv = FakeNC(), FakeKV(), FakeKV(), FakeKV(), FakeKV()
+    c.names = {"home.tapo-parking": "Parking area"}
+
+    class NoJS:   # JetStream isn't there in tests: every call fails like a stopped server would
+        def __getattr__(self, name):
+            async def fail(*a, **k):
+                raise RuntimeError("no JetStream in tests")
+            return fail
+    c.js = NoJS()
+    c.storage = {"checked": dt.datetime.now(dt.timezone.utc).isoformat(), "items": [
+        {"kind": "stream", "where": "hub", "name": "DETECT", "bytes": 2e9, "limit": 8e9, "pct": 25.0,
+         "max_age_s": 30 * 86400, "growth_bps": 1000.0, "levels_off": 4e9}]}
+    now = time.time()
+    for i, (cam, label, real, status) in enumerate([("tapo-parking", "car", True, "verified"),
+                                                    ("hik-2386", "person", True, "verified"),
+                                                    ("tapo-parking", "truck", False, "verified"),
+                                                    ("hik-2386", "person", None, "hailo")]):
+        ts = dt.datetime.fromtimestamp(now - 60 * (i + 1), dt.timezone.utc).isoformat()
+        c.index.add(f"events.verified.home.{cam}", {
+            "event_id": f"e{i + 1}", "site": "home", "camera": cam, "ts": ts, "real": real, "status": status,
+            "claim": {"label": label, "confidence": 0.7, "bbox": [0.1, 0.1, 0.4, 0.6]},
+            "verdict": {"real": real, "label": label, "confidence": 0.9, "description": "test event"} if real is not None else None,
+            "model": "test/model", "cost": 0.0002, "mode": "hailo" if status == "hailo" else "cloud"})
+    c.index.add("alerts.home.hik-2386", {"event_id": "e2", "rule": "person after hours", "sinks": ["app"]})
+    c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
+        "tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "gate_duty": 0.4},
+        "hik-2386": {"state": "playing", "fps": 25.0, "gate": "closed", "gate_duty": 0.1}}}
+    c.verify_status = {"_received": now, "spent_today": 0.01, "budget": 2.0, "model": "test/model",
+                       "cloud": {"enabled": True, "sample_pct": 0.0}}
+    return c
+
+
+@pytest.fixture(scope="module")
+def server():
+    from aiohttp import web
+    c = make_console()
+    loop = asyncio.new_event_loop()
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+
+    async def start():
+        runner = web.AppRunner(c.app())
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", port).start()
+
+    loop.run_until_complete(start())
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    yield c, f"http://127.0.0.1:{port}"
+    loop.call_soon_threadsafe(loop.stop)
+
+
+@pytest.fixture()
+def page(server):
+    with pw.sync_playwright() as p:
+        b = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
+        pg = b.new_page(viewport={"width": 1280, "height": 900})
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+        pg.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}")
+              if m.type == "error" and "Failed to load resource" not in m.text else None)
+        pg.errors = errors
+        yield pg
+        b.close()
+        assert not errors, errors
+
+
+def test_events_list_and_event_dialog(server, page):
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    assert page.locator(".ev").count() == 4
+    assert "Parking area" in page.locator("#ev-grid").inner_text()       # friendly name, not the id
+    assert "?w=" in page.locator(".ev img.thumb").first.get_attribute("src")   # cards ask for small thumbnails
+    page.locator(".ev").first.click()
+    page.wait_for_selector("#dlg[open]")
+    assert "Event id" in page.locator("#d-kv").inner_text()
+    page.click("#d-clip")                                                  # no clip: explains, doesn't crash
+    page.wait_for_function("document.querySelector('#d-clip-note').textContent.length > 0")
+    page.click("#d-zoom")                                                  # no snapshot here: says so, button comes back
+    page.wait_for_function("!document.querySelector('#d-zoomed').hidden")
+    assert "Couldn't enlarge" in page.locator("#d-zoom-note").inner_text()
+    assert not page.locator("#d-zoom").is_disabled()
+    page.click("#d-debug")
+    page.wait_for_selector("#dbg-dlg[open]")
+    page.wait_for_selector("#dbg-table tr")
+    text = page.locator("#dbg-table").inner_text()
+    assert "Motion gate opened" in text and "Saw person 0.81" in text and "Clip written" in text
+
+
+def test_review_mark_saves(server, page):
+    c, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev").first.click()
+    page.click('[data-mark="correct"]')
+    page.wait_for_function("document.querySelector('#d-saved').textContent.includes('Saved')")
+    assert any(json.loads(v)["mark"] == "correct" for _, v in c.kv.puts)
+
+
+def test_cameras_rename_and_what_happened(server, page):
+    c, url = server
+    page.goto(url + "/#cameras")
+    page.wait_for_selector(".cam")
+    assert "Parking area" in page.locator("#cam-grid").inner_text()
+    tile = page.locator(".cam", has_text="hik-2386")
+    tile.locator("button.rename").click()
+    tile.locator(".rename-form input").fill("Front door")
+    tile.locator(".rename-form button[type=submit]").click()
+    page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('Front door')")
+    assert c.names.get("home.hik-2386") == "Front door"
+    page.locator(".cam", has_text="Front door").get_by_role("button", name="What happened").click()
+    page.wait_for_selector("#dbg-dlg[open] #dbg-table tr")
+
+
+def test_analytics_cloud_switch_and_cost(server, page):
+    c, url = server
+    page.goto(url + "/#analytics")
+    page.wait_for_selector("#a-stats .stat")
+    page.wait_for_selector("#a-cost-stats .stat")
+    assert "Per detection" in page.locator("#a-cost-stats").inner_text()
+    assert "Hailo right" in page.locator("#a-cmp").inner_text()
+    page.wait_for_function("document.querySelector('#c-status').textContent.length > 0")
+    page.uncheck("#c-on")
+    page.fill("#c-pct", "10")
+    page.on("dialog", lambda d: d.accept())
+    page.click("#c-save")
+    page.wait_for_function("document.querySelector('#c-msg').textContent.length > 0")
+    saved = json.loads(c.vkv.data["cloud"])
+    assert saved == {"enabled": False, "sample_pct": 10.0}
+
+
+def test_rules_storage_health_tabs_render(server, page):
+    _, url = server
+    page.goto(url + "/")
+    page.wait_for_selector(".ev")
+    for tab, sel in (("rules", "#rule-list"), ("storage", "#st-table"), ("health", "#h-cams")):
+        page.click(f'nav button[data-tab="{tab}"]')
+        page.wait_for_selector(f"section#{tab}:not([hidden])")
+        page.wait_for_timeout(300)
+        assert page.locator(sel).count() == 1
+
+
+def test_phone_width_has_no_horizontal_scroll(server, page):
+    _, url = server
+    page.set_viewport_size({"width": 400, "height": 860})
+    page.goto(url + "/")
+    for tab in ("events", "cameras", "analytics"):
+        page.click(f'nav button[data-tab="{tab}"]')
+        page.wait_for_timeout(500)
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), tab
+
+
+def test_events_page_picks_up_new_events_live(server, page):
+    c, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    n = page.locator(".ev").count()
+    now = time.time()
+    c.index.add("events.verified.home.hik-2386", {
+        "event_id": "live-1", "site": "home", "camera": "hik-2386",
+        "ts": dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(), "real": True, "status": "verified",
+        "claim": {"label": "person", "confidence": 0.8, "bbox": [0.2, 0.2, 0.3, 0.6]},
+        "verdict": {"real": True, "label": "person", "confidence": 0.9, "description": "someone at the door"},
+        "model": "test/model", "cost": 0.0001, "mode": "cloud"})
+    page.evaluate("pollEvents()")                     # what the 15 s timer does
+    page.wait_for_function(f"document.querySelectorAll('.ev').length === {n + 1}")
+    assert page.locator(".ev").first.get_attribute("data-id") == "live-1"
+    assert "live, updated" in page.locator("#ev-live").inner_text()

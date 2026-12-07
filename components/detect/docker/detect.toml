@@ -1,0 +1,29 @@
+# cvkit-detect on an ordinary Linux machine (Docker image): ONNX Runtime instead of a Hailo.
+# Copy to ./cvkit/detect.toml, add your cameras (sub-streams are best), and restart the container.
+
+site = "home"
+
+[nats]
+url = "nats://127.0.0.1:4222"        # the NATS server inside the container
+
+[model]
+backend = "onnx"
+onnx_model = "/opt/cvkit/models/yolox_tiny.onnx"   # or yolox_s.onnx (more accurate, ~4x slower on CPU)
+onnx_format = "yolox"
+onnx_providers = ["auto"]            # CPU here; CUDA/OpenVINO with a matching onnxruntime build
+slots = 2                            # frames from this many cameras are detected at once
+
+[gate]
+mode = "on"
+
+[clips]
+dir = "/data/clips"
+
+[events]
+labels = ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"]
+min_confidence = 0.5
+
+# [[camera]]
+# name = "driveway"
+# url = "rtsp://user:PASSWORD@192.168.1.60:554/stream2"
+# fps = 10
