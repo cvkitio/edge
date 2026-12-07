@@ -122,6 +122,10 @@ Cameras tab uses it.
 
 ## Install on an edge box
 
+For every platform (Pi, Linux Docker, Kubernetes, macOS, Windows) and for camera discovery, see
+[INSTALL.md](INSTALL.md). This section is the Pi detail.
+
+
 Prerequisites (already done on cvkit-edge-01): Raspberry Pi OS trixie,
 `hailo-all`, kernel held at 6.12 (the Hailo dropped off PCIe on 6.18), and
 `nats-server` configured as a leaf node of the hub. The leaf config is

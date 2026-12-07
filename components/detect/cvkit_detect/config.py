@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import urllib.parse
 import socket
 import tomllib
 from dataclasses import dataclass, field, replace
@@ -12,6 +14,7 @@ from .clips import ClipConfig
 from .events import EventPolicy
 from .motion import GateConfig
 from .motionvectors import MVConfig
+from .discover import DiscoverConfig
 
 POSTPROCESS_DIR = "/usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes"
 
@@ -67,17 +70,44 @@ class Config:
     gate: GateConfig = field(default_factory=GateConfig)
     clips: ClipConfig = field(default_factory=ClipConfig)
     mv: MVConfig = field(default_factory=MVConfig)
+    discover: DiscoverConfig | None = None
 
     @property
     def model(self) -> str:
         return Path(self.onnx_model if self.backend == "onnx" else self.hef).stem
 
 
-def load(path: str | os.PathLike) -> Config:
+def expand(s: str) -> str:
+    """${VAR} -> the environment variable, so camera credentials come from a Secret, not the config file.
+
+    Inside the user:password part of an rtsp:// URL the value is URL-encoded (a password may hold @ or /).
+    """
+    out, pos = [], 0
+    for m in re.finditer(r"\$\{(\w+)\}", s):
+        v = os.environ.get(m.group(1))
+        if v is None:
+            raise ValueError(f"environment variable {m.group(1)} is not set (used in a camera URL)")
+        rest = s[m.end():]
+        in_userinfo = "://" in s[:m.start()] and "@" in rest.split("/", 1)[0]
+        out += [s[pos:m.start()], urllib.parse.quote(v, safe="") if in_userinfo else v]
+        pos = m.end()
+    return "".join(out) + s[pos:]
+
+
+def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
     raw = tomllib.loads(Path(path).read_text())
+    disc = DiscoverConfig(**raw.pop("discover")) if "discover" in raw else None
     cams = [Camera(**c) for c in raw.pop("camera", [])]
+    if disc is not None and run_discovery:
+        from .discover import discover, to_toml
+        have = {c.name for c in cams}
+        found = [f for f in discover(disc) if f.name not in have]
+        for blk in tomllib.loads(to_toml(found, disc.fps, main=disc.main)).get("camera", []):
+            cams.append(Camera(**blk))
+    for c in cams:
+        c.url, c.main_url = expand(c.url), expand(c.main_url)
     if not cams:
-        raise ValueError(f"{path}: at least one [[camera]] is required")
+        raise ValueError(f"{path}: no cameras: add [[camera]] blocks, or a [discover] section that finds some")
     if len({c.name for c in cams}) != len(cams):
         raise ValueError(f"{path}: camera names must be unique")
     pol = raw.pop("events", {})
@@ -100,6 +130,7 @@ def load(path: str | os.PathLike) -> Config:
         gate=gate,
         clips=clips,
         mv=mv,
+        discover=disc,
         **{k: v for k, v in raw.items()},
         **{f"nats_{k}" if k == "url" else k: v for k, v in nats.items()},
         **model,

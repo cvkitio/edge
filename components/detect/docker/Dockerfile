@@ -19,7 +19,7 @@ RUN gcc -O2 -shared -fPIC -I /src/include /src/emd_inspector.c -lm -o /libemd_in
 FROM debian:trixie-slim
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 CVKIT_EMD_INSPECTOR=/opt/cvkit/lib/libemd_inspector.so
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 python3-venv python3-gi python3-numpy python3-opencv \
+      python3 python3-venv python3-gi python3-numpy python3-opencv python3-av \
       gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0 \
       gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
       gstreamer1.0-vaapi ca-certificates tini \
