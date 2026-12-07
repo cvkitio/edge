@@ -90,27 +90,48 @@ Apache-2.0 YOLOX tiny and s models, and the motion inspector.
 Written for k3s (single node, CPU only); any cluster with a default StorageClass works the same way. One pod runs the detector and its own NATS server. Cameras are
 discovered at start-up.
 
-1. **Build and push the image** to a registry the cluster can pull from:
+1. **Build and push the image** from a clean checkout of a known commit (no image is published yet).
+   `git archive` keeps untracked files in your working tree out of the image:
 
    ```sh
-   cd edge/components
-   docker build -f detect/docker/Dockerfile -t <registry>/cvkit-detect:<tag> .
-   docker push <registry>/cvkit-detect:<tag>
+   git clone https://github.com/cvkitio/edge.git && cd edge
+   TAG=$(git rev-parse --short HEAD)
+   rm -rf /tmp/cvkit-build && mkdir /tmp/cvkit-build && git archive HEAD components | tar -x -C /tmp/cvkit-build
+   cd /tmp/cvkit-build/components
+   docker build -f detect/docker/Dockerfile -t <registry>/cvkit-detect:$TAG .
+   docker push <registry>/cvkit-detect:$TAG
    ```
 
-   A cluster-local registry works. For one on a NodePort, `kubectl port-forward` it to
-   `localhost:<port>` and push to `localhost:<port>/cvkit-detect:<tag>`, because Docker allows plain
-   HTTP to localhost. Then reference the image by the name the nodes pull from.
-
-2. **Edit `detect/deploy/k8s/cvkit-detect.yaml`:**
-   - set `image:`
-   - in the ConfigMap, set `site` and the `[discover] cidrs` ranges of your cameras
-
-3. **Create the namespace and the credentials Secret.** The values come from your secret store and are
-   never written to a file:
+   **A cluster-local registry on k3s** (a NodePort, here 32000): forward it to the *same* local port, so
+   the name you push to is the name the nodes pull. Docker allows plain HTTP to localhost.
 
    ```sh
-   kubectl create namespace cvkit-detect
+   kubectl -n <registry-namespace> port-forward svc/registry 32000:5000 &   # must print "Forwarding from 127.0.0.1:32000"
+   docker tag <registry>/cvkit-detect:$TAG localhost:32000/cvkit-detect:$TAG
+   docker push localhost:32000/cvkit-detect:$TAG
+   curl -s localhost:32000/v2/cvkit-detect/tags/list                       # your tag must be listed
+   ```
+
+   If the port-forward fails ("address already in use"), the push goes to whatever already listens on
+   that port: stop that first. In the manifest, use `image: localhost:32000/cvkit-detect:<tag>`.
+
+2. **Copy the manifest out of the repo and edit the copy** (editing it in place conflicts on the next pull):
+
+   ```sh
+   cp detect/deploy/k8s/cvkit-detect.yaml ~/cvkit-detect.yaml
+   ```
+
+   - set `image:`
+   - in the ConfigMap, set `site` and the `[discover] cidrs` ranges of your cameras
+   - optional: `[mv] enabled = false` turns off the motion-vector scores (a sub-stream decode per camera
+     while its gate is open)
+
+3. **Create the credentials Secret.** The values come from your secret store and are never written to a
+   file. Check the item's field names first with `op item get <item> --vault <vault>`; if the item title
+   contains `:` or `/`, use its ID. The manifest creates the namespace, so create it the idempotent way:
+
+   ```sh
+   kubectl create namespace cvkit-detect --dry-run=client -o yaml | kubectl apply -f -
    kubectl -n cvkit-detect create secret generic cvkit-cameras \
      --from-literal=CAMERA_USER="$(op read 'op://<vault>/<item>/username')" \
      --from-literal=CAMERA_PASS="$(op read 'op://<vault>/<item>/password')"
@@ -119,14 +140,18 @@ discovered at start-up.
 4. **Apply the manifest and watch it start:**
 
    ```sh
-   kubectl apply -f detect/deploy/k8s/cvkit-detect.yaml
+   kubectl apply -f ~/cvkit-detect.yaml
    kubectl -n cvkit-detect rollout status deploy/cvkit-detect
    kubectl -n cvkit-detect logs -f deploy/cvkit-detect
    ```
 
-   At start you should see a `discover: N addresses answer` line, one `discover: <name> <maker> <model>
+   "Rolled out" only means the container started. Discovery and the first `status` line take another
+   30-40 s. You should see a `discover: N addresses answer` line, one `discover: <name> <maker> <model>
    <codec>` line per camera, then a `status` line every 30 s. In that line, each camera should show
    `"state": "playing"` and an `fps` close to the camera's frame rate.
+
+   To re-run discovery by hand inside the pod:
+   `kubectl -n cvkit-detect exec deploy/cvkit-detect -- python3 -m cvkit_detect.discover --cidr <range>`.
 
 5. **Check that events arrive.** Walk in front of a camera. The log shows a line such as
    `axis-1-20 start person track=3 conf=0.81`. Events are stored on the pod's NATS server, under
@@ -146,6 +171,19 @@ cross the pod network. Keep `onvif = false` and give `cidrs`.
 `python -m cvkit_detect.bench --model /opt/cvkit/models/yolox_tiny.onnx` inside the pod to measure fps on
 your nodes. On a 2019 Xeon Silver, YOLOX-tiny managed 29 fps, which is about 17 cameras at 17% duty.
 For more cameras, raise the CPU limit and `slots`, or use `yolox_nano`.
+
+Check the first few `status` lines. `slot_waits` climbing, `denied` rising in `tier1`, and the pod
+pinned at its CPU limit mean the detector can't keep up. In a test with 14 cameras, three cameras whose
+gate never closed (`gate_duty` 1.0) were enough to saturate the default 6-CPU limit with 4 slots. Your
+options:
+
+- raise the CPU limit and `slots`
+- switch to `yolox_nano`
+- find out why those gates stay open (see [Tuning Tier 0](README.md#tuning-tier-0))
+
+**Camera names** are `<maker>-<third octet>-<fourth octet>` of the address. Two ranges that share the
+last two octets (10.45.81.5 and 10.46.81.5) collide, and the second is skipped: scan them in separate
+deployments, or name those cameras by hand.
 
 **Removing it:** `kubectl delete namespace cvkit-detect`. This also deletes the event store and the clips.
 
@@ -210,5 +248,6 @@ py -3.12 -m venv .venv; .venv\Scripts\pip install numpy opencv-python-headless o
 | `environment variable CAMERA_PASS is not set` | The Secret or environment file isn't passed in (`-e`, `envFrom`, `EnvironmentFile`). |
 | `discover: no confirmed stream ... : <addresses>` | Wrong credentials, or the device isn't a camera. Check one with `ffprobe rtsp://...`. |
 | `no cameras` at start | Discovery found nothing. Check the `cidrs`, and that TCP 554 is reachable from the pod or host. |
+| Memory climbs steadily (tens of MB a minute) | An image older than b699c28 (the motion-vector decoder leaked). Rebuild, or set `[mv] enabled = false`. |
 | A camera stays `"state": "reconnecting"` | The camera refused the stream (session limit, wrong path) or the network dropped. |
 | `slot_waits` keeps rising | The detector can't keep up. Use a smaller model, more CPU or more `slots`. |
