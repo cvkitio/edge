@@ -349,7 +349,7 @@ class CameraPipeline:
         self.lock = threading.Lock()
         self.stats = CameraStats()
         self.gate = MotionGate(self.gcfg)
-        # shadow: H.264 motion vectors while the gate is open, travel vs sway (motionvectors.py)
+        # shadow: motion vectors while the gate is open, travel vs sway (motionvectors.py, libemd_mvprobe.so)
         self.mv = MotionVectorProbe(cfg.mv, cam.codec, cam.name) if cfg.mv.enabled else None
         self._mv_best: dict[str, dict] = {}   # event id -> its best motion-vector score so far
         self._mv_scored = 0.0
