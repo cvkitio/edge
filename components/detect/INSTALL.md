@@ -294,6 +294,8 @@ cd cvkit-detect-<version>-macos-arm64 && ./cvkit          # first run: find came
 ```
 
 Everything is inside that folder (Python, GStreamer, ONNX Runtime with CoreML, nats-server, the models).
+Video is decoded with VideoToolbox where GStreamer picks it, and the detector runs on the Neural Engine
+through CoreML.
 Your config and camera login go to `~/Library/Application Support/cvkit/` (`./cvkit paths`), so a newer
 release can be unpacked next to the old one. Events are on NATS at `127.0.0.1:4222`.
 
@@ -334,7 +336,9 @@ Expand-Archive cvkit-detect-<version>-windows-x64.zip -DestinationPath $HOME\cvk
 ```
 
 Everything is inside the folder (Python, GStreamer, ONNX Runtime with DirectML and CPU, nats-server, the
-models). The config and camera login go to `%APPDATA%\cvkit\`, data to `%LOCALAPPDATA%\cvkit\data`.
+models). Video is decoded in software for now: the GPU decoders (D3D11, NVDEC, Quick Sync) aren't in the
+bundle until they've been tested on a PC with a GPU. The detector uses DirectML when Windows has a
+DirectX 12 GPU, otherwise the CPU. The config and camera login go to `%APPDATA%\cvkit\`, data to `%LOCALAPPDATA%\cvkit\data`.
 If the PC lacks the Microsoft Visual C++ 2015-2022 runtime, `cvkit.cmd` installs it with `winget` first
 (Windows asks for permission). Windows Firewall may ask about `nats-server.exe`: it listens on
 127.0.0.1 only, so you can choose **Cancel**.
