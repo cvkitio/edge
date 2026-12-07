@@ -22,7 +22,10 @@ $env:CVKIT_DATA_DIR = Join-Path $PSScriptRoot 'demo-data'
 $p = Start-Process -FilePath "$b\cvkit.cmd" -ArgumentList 'demo' -RedirectStandardOutput demo-out.txt `
      -RedirectStandardError demo-err.txt -PassThru -WindowStyle Hidden
 Start-Sleep -Seconds 90
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*$Name*" } |
+# Stop what the demo started (cmd.exe running cvkit.cmd, python.exe, nats-server.exe), not this script,
+# whose own command line also names the bundle.
+Get-CimInstance Win32_Process |
+  Where-Object { $_.ProcessId -ne $PID -and ($_.ExecutablePath -like "$b\*" -or $_.CommandLine -like "*$b\cvkit.cmd*") } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 "---- cvkit.cmd demo (90 s) ----"
 $demo = Get-Content demo-out.txt, demo-err.txt

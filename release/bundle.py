@@ -157,6 +157,35 @@ def install_python_packages(target: str, cfg: dict, root: Path) -> Path:
     return site
 
 
+# GStreamer plugins the pipeline uses (pipeline.py, clips.py, thumbs.py). The wheels ship about 230; scanning
+# them all makes the first Gst.init take minutes, and unused plugins are dead weight. Hardware decoders:
+# VideoToolbox on macOS (applemedia: vtdec); on Windows, software decode until d3d11/nvcodec/qsv can be
+# tested on a PC with a GPU.
+KEEP_PLUGINS = {"coreelements", "app", "playback", "typefindfunctions", "videoconvertscale", "videorate", "pbtypes",
+                "rtsp", "rtp", "rtpmanager", "udp", "tcp", "isomp4", "matroska", "jpeg", "videoparsersbad",
+                "codectimestamper", "libav", "openh264"}
+KEEP_PLUGINS_OS = {"macos-arm64": {"applemedia"}, "windows-x64": set()}
+
+
+def prune_plugins(target: str, site: Path) -> None:
+    keep = KEEP_PLUGINS | KEEP_PLUGINS_OS[target]
+    kept, removed = [], 0
+    for d in site.glob("gstreamer_*/lib/gstreamer-1.0"):
+        for f in d.iterdir():
+            if f.suffix not in (".dll", ".dylib", ".so"):
+                continue
+            name = f.stem.removeprefix("lib").removeprefix("gst")
+            if name in keep:
+                kept.append(name)
+            else:
+                f.unlink()
+                removed += 1
+    missing = keep - set(kept) - {"tcp", "codectimestamper", "openh264", "pbtypes"}
+    if missing:
+        raise SystemExit(f"GStreamer plugins missing from the wheels: {sorted(missing)}")
+    print(f"  GStreamer plugins: kept {len(kept)} ({', '.join(sorted(kept))}), removed {removed}", flush=True)
+
+
 def collect_licences(root: Path, site: Path, nats_dir: Path, p: dict) -> None:
     lic = root / "licenses"
     lic.mkdir()
@@ -224,6 +253,11 @@ Licences: LICENSE (cvkit-detect, MIT), THIRD_PARTY_NOTICES.md and licenses/.
 """
 
 
+def write_text(path: Path, text: str, crlf: bool = False) -> None:
+    with open(path, "w", encoding="utf-8", newline="\r\n" if crlf else "\n") as f:   # Path.write_text(newline=) is 3.10+
+        f.write(text)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--target", required=True, choices=sorted(TARGETS))
@@ -248,6 +282,7 @@ def main() -> None:
                 p[f"PBS_SHA256_{key}"], f"cpython-{cfg['pbs']}.tar.gz")
     safe_extract_tar(pbs, root)   # -> root/python
     site = install_python_packages(a.target, cfg, root)
+    prune_plugins(a.target, site)
 
     nv = p["NATS_VERSION"]
     nats = fetch(f"https://github.com/nats-io/nats-server/releases/download/v{nv}/nats-server-v{nv}-{cfg['nats']}.{cfg['nats_ext']}",
@@ -286,14 +321,14 @@ def main() -> None:
     shutil.copy2(DETECT / "THIRD_PARTY_NOTICES.md", root / "THIRD_PARTY_NOTICES.md")
     (root / "VERSION").write_text(version + "\n")
     win = a.target.startswith("windows")
-    (root / "README.txt").write_text(README.format(
+    write_text(root / "README.txt", README.format(
         version=version, target=a.target, start="double-click cvkit.cmd, or run  .\\cvkit.cmd" if win else "./cvkit",
         demo=".\\cvkit.cmd demo" if win else "./cvkit demo", setup=".\\cvkit.cmd setup" if win else "./cvkit setup"),
-        newline="\r\n" if win else "\n")
+        crlf=win)
     if win:
-        (root / "cvkit.cmd").write_text(LAUNCHER_CMD, newline="\r\n")
+        write_text(root / "cvkit.cmd", LAUNCHER_CMD, crlf=True)
     else:
-        (root / "cvkit").write_text(LAUNCHER_SH)
+        write_text(root / "cvkit", LAUNCHER_SH)
         (root / "cvkit").chmod(0o755)
 
     out.mkdir(parents=True, exist_ok=True)
