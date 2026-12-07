@@ -169,3 +169,23 @@ Configured by the `[console]` table in the config (edges, disks, threshold). It 
 tailnet: the Service is ClusterIP and nas01 proxies it with
 `sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
 (https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).
+
+### A site's own console (reviewer role)
+
+The same console can run at a site, straight against the edge box's NATS, for the people who work there
+(`deploy/k8s-site.yaml`, `deploy/deploy-site.sh <site dir>`; the site dir with its config and names is never
+committed):
+
+- **No hub, no cvkit-verify needed.** `detect_stream` names the edge's stream (`EDGE_DETECT`). When
+  `verified_stream` is empty or names a stream that doesn't exist, events come from the Tier 1 start events
+  themselves (state *Detected*), the cloud switch is hidden and rules show as configured. Once cvkit-verify runs
+  there (`cvkit-site-verify`, off until the site has its own OpenRouter key) and writes VERIFIED, restart the
+  console and it shows verdicts.
+- **`role = "reviewer"`**: view every tab and mark events correct / false alarm with a note. Every other write
+  (rules, cloud switch, camera names, app devices and test pushes, anything added later) answers 403, and the
+  page hides those controls. `role = "owner"` (the default) is everything, as before.
+- **`sites = ["..."]`**: only those sites' events, cameras, analytics and health; other sites' cameras can't be
+  asked for stills, clips or timelines.
+- **On the LAN** through the node's Traefik with one shared login (basicAuth; the htpasswd line in Secret
+  `cvkit-site-console-auth`, the password itself in `cvkit-site-console-login` for the owner to hand out).
+  Plain HTTP on the site LAN: add a TLS certificate before exposing it any wider.
