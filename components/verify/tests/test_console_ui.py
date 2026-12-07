@@ -241,3 +241,21 @@ def test_phone_width_has_no_horizontal_scroll(server, page):
         page.click(f'nav button[data-tab="{tab}"]')
         page.wait_for_timeout(500)
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), tab
+
+
+def test_events_page_picks_up_new_events_live(server, page):
+    c, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    n = page.locator(".ev").count()
+    now = time.time()
+    c.index.add("events.verified.home.hik-2386", {
+        "event_id": "live-1", "site": "home", "camera": "hik-2386",
+        "ts": dt.datetime.fromtimestamp(now, dt.timezone.utc).isoformat(), "real": True, "status": "verified",
+        "claim": {"label": "person", "confidence": 0.8, "bbox": [0.2, 0.2, 0.3, 0.6]},
+        "verdict": {"real": True, "label": "person", "confidence": 0.9, "description": "someone at the door"},
+        "model": "test/model", "cost": 0.0001, "mode": "cloud"})
+    page.evaluate("pollEvents()")                     # what the 15 s timer does
+    page.wait_for_function(f"document.querySelectorAll('.ev').length === {n + 1}")
+    assert page.locator(".ev").first.get_attribute("data-id") == "live-1"
+    assert "live, updated" in page.locator("#ev-live").inner_text()

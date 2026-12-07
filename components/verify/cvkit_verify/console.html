@@ -67,6 +67,8 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
 .ev { cursor: pointer; display: flex; flex-direction: column; }
 .ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ev.new { animation: ev-new 8s ease-out; }
+@keyframes ev-new { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
 .thumb { aspect-ratio: 16/9; background: var(--surface-2); display: block; width: 100%; object-fit: cover; }
 .ev .body { padding: 10px 12px 12px; display: grid; gap: 4px; }
 .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -187,7 +189,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
         <option value="false_alarm">Marked false alarm</option><option value="correct">Marked correct</option>
       </select>
       <input id="f-day" type="date" aria-label="Day">
-      <span class="muted" id="ev-count"></span>
+      <span class="muted" id="ev-count"></span> <span class="muted" id="ev-live" style="font-size:13px"></span>
     </div>
     <div class="grid" id="ev-grid"></div>
     <div class="more"><button class="btn" id="ev-more" hidden>Load more</button></div>
@@ -354,6 +356,7 @@ function show(tab) {
   try { localStorage.setItem("cvkit-tab", tab); } catch (e) {}
   history.replaceState(null, "", "#" + tab);
   if (tab !== "cameras") stopCams();
+  if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
   ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
@@ -416,6 +419,36 @@ async function loadEvents(reset) {
   $("#ev-count").textContent = `${d.total.toLocaleString()} events kept`;
   if (!$("#ev-grid").children.length) $("#ev-grid").innerHTML = `<div class="empty">No events match.</div>`;
 }
+// Live: every 15 s while the Events tab is on screen, add new events at the top and update cards whose
+// state changed (pending -> verified). Paused while an event is open or the browser tab is hidden.
+let evTimer = null;
+async function pollEvents() {
+  if ($("#events").hidden || document.hidden || $("#dlg").open) return;
+  let d;
+  try { const p = filters(); p.set("limit", 60); d = await api("/api/events?" + p); }
+  catch (e) { $("#ev-live").textContent = "· live updates paused: " + e.message; return; }
+  const grid = $("#ev-grid"), fresh = [];
+  for (const e of d.events) {
+    const old = rows[e.event_id];
+    if (!old) { fresh.push(e); continue; }
+    if (old.state !== e.state || JSON.stringify(old.review) !== JSON.stringify(e.review) || old.verdict !== e.verdict && JSON.stringify(old.verdict) !== JSON.stringify(e.verdict)) {
+      rows[e.event_id] = e;
+      const el = grid.querySelector(`.ev[data-id="${CSS.escape(e.event_id)}"]`);
+      if (el) el.replaceWith(card(e));
+    }
+  }
+  if (fresh.length) {
+    const empty = grid.querySelector(".empty"); if (empty) empty.remove();
+    const before = grid.scrollHeight, y = window.scrollY;
+    for (const e of fresh.reverse()) { rows[e.event_id] = e; const c = card(e); c.classList.add("new"); grid.prepend(c); }
+    if (y > 50) window.scrollTo(0, y + grid.scrollHeight - before);   // don't jump what you're reading
+  }
+  $("#ev-count").textContent = `${d.total.toLocaleString()} events kept`;
+  $("#ev-live").textContent = `· live, updated ${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}` +
+    (fresh.length ? ` (${fresh.length} new)` : "");
+}
+function startEventsLive() { clearInterval(evTimer); evTimer = setInterval(pollEvents, 15000); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollEvents(); });
 ["f-camera", "f-status", "f-label", "f-review", "f-day"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
 $("#ev-more").onclick = () => loadEvents(false);
 
