@@ -230,6 +230,16 @@ class Counts:
             self.n[(site, cam, stage, int(t // 3600) * 3600)] += 1
 
 
+def snapshot_bbox(headers) -> list[float] | None:
+    """The box drawn on a snapshot, from its Cvkit-Bbox header (edge builds from 7 Dec on)."""
+    raw = (headers or {}).get("Cvkit-Bbox")
+    try:
+        b = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return [float(v) for v in b] if isinstance(b, list) and len(b) == 4 else None
+
+
 class Console:
     def __init__(self, cfg: ConsoleConfig):
         self.cfg = cfg
@@ -337,12 +347,19 @@ class Console:
                 continue
 
     async def snapshot(self, eid: str) -> bytes | None:
+        m = await self._snapshot_msg(eid)
+        return m.data if m else None
+
+    async def _snapshot_msg(self, eid: str, first: bool = False):
+        """The event's latest snapshot message (the track's best frame once it has ended), or its first one."""
         d = self.index.events.get(eid)
         subj = ((d or {}).get("snapshot") or {}).get("subject")
         if not subj:
             return None
         try:
-            return (await self.js.get_last_msg(self.cfg.detect_stream, subj, direct=True)).data
+            if first:
+                return await self.js.get_msg(self.cfg.detect_stream, seq=1, subject=subj, next=True)
+            return await self.js.get_last_msg(self.cfg.detect_stream, subj, direct=True)
         except Exception:  # noqa: BLE001  aged out of DETECT
             return None
 
@@ -392,8 +409,19 @@ class Console:
             self.zooms.move_to_end(eid)
             return self.zooms[eid]
         d = self.index.events.get(eid)
-        bbox = ((d or {}).get("claim") or {}).get("bbox")
-        jpeg = await self.snapshot(eid)
+        claim_bbox = ((d or {}).get("claim") or {}).get("bbox")
+        m = await self._snapshot_msg(eid)
+        if m is None:
+            return None
+        jpeg, bbox = m.data, snapshot_bbox(m.headers)
+        if bbox is None:
+            # Snapshots from before Cvkit-Bbox: the latest one may be the track's best frame, where the object has
+            # moved on from the start box (7 Dec: the zoom showed empty ground). Use the first snapshot, which
+            # matches the claim's box.
+            first = await self._snapshot_msg(eid, first=True)
+            if first is not None and first.data:
+                jpeg = first.data
+            bbox = claim_bbox
         if not jpeg or not bbox:
             return None
         res = await asyncio.get_running_loop().run_in_executor(None, superres.zoom, jpeg, bbox)

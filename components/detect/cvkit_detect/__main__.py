@@ -112,6 +112,7 @@ class App:
                             "Nats-Msg-Id": f"{e.event_id}:snapshot:{e.kind}",   # end = the track's best frame
                             "Content-Type": "image/jpeg",
                             "Cvkit-Event-Id": e.event_id,
+                            "Cvkit-Bbox": json.dumps([round(v, 4) for v in e.bbox]),   # the box drawn on this frame
                         })
                         payload["snapshot"] = {"subject": subj, "bytes": len(jpg)}
                     await js.publish(f"events.detect.{site}.{r.camera}", json.dumps(payload).encode(),

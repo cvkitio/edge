@@ -450,3 +450,10 @@ def test_thumbnail_shrinks_large_snapshots():
     assert Image.open(io.BytesIO(small)).size == (320, 180) and len(small) < len(big.getvalue())
     tiny = io.BytesIO(); Image.new("RGB", (200, 100)).save(tiny, "JPEG")
     assert thumbnail(tiny.getvalue(), 320) == tiny.getvalue()        # never upscales
+
+
+def test_zoom_uses_the_box_drawn_on_the_snapshot():
+    from cvkit_verify.console import snapshot_bbox
+    assert snapshot_bbox({"Cvkit-Bbox": "[0.27, 0.146, 0.3049, 0.2614]"}) == [0.27, 0.146, 0.3049, 0.2614]
+    assert snapshot_bbox({}) is None and snapshot_bbox(None) is None
+    assert snapshot_bbox({"Cvkit-Bbox": "not json"}) is None and snapshot_bbox({"Cvkit-Bbox": "[1, 2]"}) is None
