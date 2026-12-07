@@ -266,22 +266,35 @@ class MotionVectorProbe:
     def _run(self) -> None:
         import av
         ctx = None
+        decoding = False
         last_tick = 0.0
         while True:
             kind, now, au = self.q.get()
             if kind == "start":
-                ctx = av.CodecContext.create("h264", "r")
-                ctx.options = {"flags2": "+export_mvs"}
+                # One decoder per camera for the life of the probe, single-threaded (a sub-stream is small,
+                # and frame threads hold a set of frame buffers each), flushed between gate openings. A new
+                # threaded context per opening grew the process by ~60 MB/min on the Pi (PyAV 14.2).
+                if ctx is not None:
+                    try:
+                        ctx.flush_buffers()
+                    except Exception:  # noqa: BLE001
+                        ctx = None
+                if ctx is None:
+                    ctx = av.CodecContext.create("h264", "r")
+                    ctx.options = {"flags2": "+export_mvs"}
+                    ctx.thread_count = 1
+                    ctx.thread_type = "NONE"
                 with self.lock:
                     if self.field_ is not None:
                         self.field_.reset()
                     self.episode = _Episode(now)
                 last_tick = now
+                decoding = True
                 continue
             if kind == "stop":
-                ctx = None
+                decoding = False
                 continue
-            if ctx is None:
+            if ctx is None or not decoding:
                 continue
             t0 = time.perf_counter()
             try:
