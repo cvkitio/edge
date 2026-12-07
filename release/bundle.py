@@ -101,7 +101,9 @@ def safe_extract_tar(archive: Path, dest: Path, strip: int = 0) -> None:
                     m.linkname = str(Path(*Path(m.linkname).parts[strip:]))
             m.name = str(Path(*parts))
             members.append(m)
-        t.extractall(dest, members=members, filter="tar" if hasattr(tarfile, "data_filter") else None)
+        # Members are checked above; Python >= 3.12 (and backports) also take a filter.
+        kw = {"filter": "tar"} if hasattr(tarfile, "data_filter") else {}
+        t.extractall(dest, members=members, **kw)
 
 
 def safe_extract_zip(archive: Path, dest: Path) -> None:

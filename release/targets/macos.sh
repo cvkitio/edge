@@ -9,9 +9,10 @@ SHA=$(git -C "$REPO" rev-parse HEAD)
 if [ -n "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]; then
   echo "macos: the working tree has uncommitted changes; the Mac builds $SHA from GitHub, without them" >&2
 fi
-git -C "$REPO" branch -r --contains "$SHA" | grep -q . || { echo "macos: push $SHA first (mac-ci clones from GitHub)" >&2; exit 1; }
-BASE="${MAC_CI_RESULTS:?set MAC_CI_RESULTS to mac-ci's results folder for edge/release-macos}"
-before=$(ls -d "$BASE"/*-"${SHA:0:7}" 2>/dev/null | wc -l)
+gh api "repos/cvkitio/edge/commits/$SHA" --jq .sha >/dev/null 2>&1 \
+  || { echo "macos: push $SHA to GitHub first (mac-ci clones it from there)" >&2; exit 1; }
+BASE="${MAC_CI_RESULTS:?set MAC_CI_RESULTS to the mac-ci results folder for edge/release-macos}"
+before=$( (ls -d "$BASE"/*-"${SHA:0:7}" 2>/dev/null || true) | wc -l)
 say "macos: mac-ci run edge release-macos ${SHA:0:7}"
 mac-ci run edge release-macos "$SHA"
 deadline=$(( $(date +%s) + ${MAC_TIMEOUT_S:-5400} ))
