@@ -35,6 +35,11 @@ data:
     streams = ["EDGE_DETECT"]
 
     [[console.edge]]
+    name = "cvkit-edge-03 (k3s, x86 CPU, ONNX)"   # components/detect/deploy/k8s, leaf link to the hub
+    domain = "edge03"
+    streams = ["EDGE_DETECT"]
+
+    [[console.edge]]
     name = "cvkit-edge-02 (Jetson Nano)"
     site = "lab"                           # the office LAN camera (emd); not a customer site
     domain = "edge02"
