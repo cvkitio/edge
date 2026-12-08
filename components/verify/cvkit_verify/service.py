@@ -51,6 +51,10 @@ from .alerts import Alerter, Rule, dump_rules, parse_rules
 log = logging.getLogger("cvkit_verify")
 # Connection-level failures where the request most likely never reached the model.
 STALE_CONN = ("ConnectionError", "SSLError", "ChunkedEncodingError")
+# OpenRouter answers 402 when the key's credit or limit is used up. The fallback model uses the same key, so
+# trying it is pointless: run Hailo-only (as with the cloud off) and try the cloud again after CREDIT_RETRY_S.
+NO_CREDIT = "HTTP 402"
+CREDIT_RETRY_S = 900.0
 
 
 @dataclass
@@ -94,6 +98,7 @@ class Verifier:
         self.stats = defaultdict(int)
         self.budget_warned = False
         self.cloud = {"enabled": True, "sample_pct": 0.0}   # from KV ``cloud``; see the module doc
+        self.no_credit_until = 0.0                          # monotonic; > now while the key is out of credit
         self.tasks: set[asyncio.Task] = set()
         self.alerter.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}
@@ -106,6 +111,19 @@ class Verifier:
         if dt.date.today() != self.day:
             self.day, self.spent, self.budget_warned = dt.date.today(), 0.0, False
         return self.spent < self.cfg.max_usd_day
+
+    def _no_credit(self) -> bool:
+        return time.monotonic() < self.no_credit_until
+
+    def _note_no_credit(self, v: vision.Verdict | None) -> bool:
+        """True (and Hailo-only for CREDIT_RETRY_S) when OpenRouter said the key has no credit left."""
+        if v is None or v.ok or not v.error.startswith(NO_CREDIT):
+            return False
+        if not self._no_credit():
+            log.warning("OpenRouter key out of credit (%s); Hailo-only for %.0f min", v.error[:80], CREDIT_RETRY_S / 60)
+        self.no_credit_until = time.monotonic() + CREDIT_RETRY_S
+        self.stats["no_credit"] += 1
+        return True
 
     # -- NATS --------------------------------------------------------------
     async def setup(self, js) -> None:
@@ -225,6 +243,8 @@ class Verifier:
             v1 = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
             v1.cost += v.cost
             v = v1
+        if not v.ok and v.error.startswith(NO_CREDIT):
+            return v   # same key for the fallback: it would get 402 too
         if not v.ok and self.cfg.fallback and self.cfg.fallback != self.model:
             log.warning("%s failed (%s); trying %s", self.model, v.error, self.cfg.fallback)
             v2 = vision.verify(self.key, self.cfg.fallback, jpeg, claim, timeout=45, max_tokens=2000,
@@ -241,8 +261,9 @@ class Verifier:
             fam = vision.FAMILY.get(d["label"], d["label"])
             groups[(self.group_of(d["site"], d["camera"]), fam)].append(d)
         self.stats["events"] += len(batch)
-        if not self.cloud["enabled"]:
-            await asyncio.gather(*(self.hailo_only(js, k[0], d) for k, d in groups.items()))
+        if not self.cloud["enabled"] or self._no_credit():
+            reason = "cloud off" if not self.cloud["enabled"] else "cloud credit used up"
+            await asyncio.gather(*(self.hailo_only(js, k[0], d, reason) for k, d in groups.items()))
             return
 
         async def one(key, docs):
@@ -272,6 +293,10 @@ class Verifier:
                 else:
                     v = await asyncio.to_thread(self._check, jpeg, rep)
                     checks += 1
+                    if self._note_no_credit(v):
+                        self.stats["calls"] += 1
+                        await self.hailo_only(js, key[0], docs, "cloud credit used up", jpeg=jpeg)
+                        return
                     self.spent += v.cost
                     self.stats["calls"] += 1
                     status = "verified" if v.ok else "unverified"
@@ -286,15 +311,18 @@ class Verifier:
 
         await asyncio.gather(*(one(k, d) for k, d in groups.items()))
 
-    async def hailo_only(self, js, group: str, docs: list[dict]) -> None:
-        """Cloud off: the Hailo's detection decides. Optionally sample one in ``sample_pct`` for a shadow check."""
+    async def hailo_only(self, js, group: str, docs: list[dict], reason: str = "cloud off",
+                         jpeg: bytes | None = None) -> None:
+        """Cloud off (or no credit): the Hailo's detection decides. With the cloud off, optionally sample one in
+        ``sample_pct`` for a shadow check."""
         docs = sorted(docs, key=lambda d: -float(d.get("max_confidence") or d.get("confidence") or 0))
         rep = docs[0]
-        jpeg = await self.snapshot(js, rep)
+        if jpeg is None:
+            jpeg = await self.snapshot(js, rep)
         self.stats["hailo"] += len(docs)
-        await self.publish(js, group, docs, rep, None, "hailo", "cloud off", jpeg)
-        if (jpeg is None or not self.key or random.random() * 100 >= self.cloud["sample_pct"]
-                or not self._budget_left()):
+        await self.publish(js, group, docs, rep, None, "hailo", reason, jpeg)
+        if (jpeg is None or not self.key or self.cloud["enabled"] or self._no_credit()
+                or random.random() * 100 >= self.cloud["sample_pct"] or not self._budget_left()):
             return
         # In the background: the next window's alerts must not wait for a measurement.
         t = asyncio.create_task(self.shadow(js, group, rep, jpeg))
@@ -424,7 +452,7 @@ class Verifier:
                 last_status = now
                 self._budget_left()   # roll the day over even when idle
                 doc = {"model": self.model, "spent_today": round(self.spent, 4), "budget": self.cfg.max_usd_day,
-                       "cloud": self.cloud, **self.stats}
+                       "cloud": self.cloud, "no_credit": self._no_credit(), **self.stats}
                 log.info("status %s", json.dumps(doc))
                 await nc.publish("verify.status", json.dumps(doc).encode())
         await nc.drain()
