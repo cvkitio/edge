@@ -447,6 +447,30 @@ def test_owner_admin_tab_lists_sites_and_previews_files(server, page):
     page.wait_for_function("document.querySelector('#adm-msg').textContent.includes('cameras.env')")
 
 
+def test_owner_edits_detection_labels_for_one_camera(server, page):
+    from test_sites import RevKV
+    c, url = server
+    kv = RevKV()
+
+    async def labels_kv(site):
+        return kv
+    c.labels_kv = labels_kv
+    page.goto(url + "/#admin")
+    page.wait_for_selector("#lab-table tr:nth-child(3)")
+    assert "Whole site" in page.locator("#lab-table").inner_text() and "tapo-parking" in page.locator("#lab-table").inner_text()
+    page.click('[data-lab="tapo-parking"]')
+    page.wait_for_selector(".lab-ed")
+    for lab in ("car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"):
+        page.uncheck(f'.lab-ed [data-c="{lab}"]')
+    page.check('.lab-ed [data-c="person"]')
+    page.fill("#lab-mc", "0.7")
+    page.click("#lab-save")
+    page.wait_for_function("document.querySelector('#lab-msg').textContent.startsWith('Saved')")
+    import json as _j
+    assert _j.loads(kv.data["home.tapo-parking"][0]) | {"updated": 0} == {"labels": ["person"], "min_confidence": 0.7, "updated": 0}
+    assert "own list" in page.locator("#lab-table").inner_text()
+
+
 def test_reviewer_has_no_admin_tab(site_server, page):
     _, url = site_server
     page.goto(url + "/#admin")

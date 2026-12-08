@@ -187,6 +187,10 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .gen pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.45 "IBM Plex Mono", ui-monospace, monospace;
   white-space: pre; background: var(--surface); }
 .adm-form [hidden], nav button[hidden], #signout[hidden] { display: none !important; }
+.lab-ed td { background: var(--surface-2); }
+.lab-ed .checks { display: flex; gap: 10px 14px; flex-wrap: wrap; margin: 6px 0; }
+.lab-ed .checks label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+.chip { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); margin: 1px 2px 1px 0; }
 .confirm-row td { background: var(--warn-bg); }
 .site-cams { display: flex; gap: 4px; flex-wrap: wrap; }
 </style>
@@ -326,6 +330,12 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <h2>Sites</h2>
     <p class="muted" id="adm-note" style="font-size:13px;margin:-4px 0 10px"></p>
     <div class="card scroll"><table id="adm-sites"></table></div>
+    <h2 style="margin-top:22px">Detection labels</h2>
+    <p class="muted" style="font-size:13px;margin:-4px 0 10px">What counts as a detection, for a whole site or one camera. The edge box
+      applies a change within seconds, without a restart. A camera uses its own list, else its site's, else the edge box's detect.toml.</p>
+    <div class="row" style="margin-bottom:10px"><label class="row" style="gap:6px">Site <select id="lab-site" aria-label="Site for labels"></select></label>
+      <span class="muted" id="lab-msg" style="font-size:13px"></span></div>
+    <div class="card scroll"><table id="lab-table"></table></div>
     <h2 style="margin-top:22px">Add a site</h2>
     <form class="card adm-form" id="adm-form" autocomplete="off">
       <div class="banner">Fill this in to get the new site's files, ready to copy. <strong>Add to the hub</strong> then does the hub's
@@ -1069,7 +1079,66 @@ async function loadAdmin() {
     f.dataset.ready = "1";
   }
   drawAdmin();
+  const cur = $("#lab-site").value, names = ADM.sites.map(s => s.name);
+  $("#lab-site").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+  if (names.includes(cur)) $("#lab-site").value = cur; else if (SITE() && names.includes(SITE())) $("#lab-site").value = SITE();
+  loadLabels();
 }
+// detection labels (KV cvkit_labels on the site's own NATS)
+let LAB = null, labEdit = null;
+const chips = l => l ? l.map(x => `<span class="chip">${esc(x)}</span>`).join("") : `<span class="muted">not reported</span>`;
+const FROM = {camera: "own list", site: "the site's list", config: "detect.toml"};
+function labRow(kind, name, own, eff, rep, pending) {
+  const k = kind === "site" ? "" : name;
+  const src = kind === "site" ? (own ? "own list" : "detect.toml") : FROM[(eff || {}).from] || "";
+  const labels = kind === "site" ? (own ? own.labels : (LAB.default || {}).labels) : (eff || {}).labels;
+  const mc = kind === "site" ? (own && own.min_confidence != null ? own.min_confidence : (LAB.default || {}).min_confidence) : (eff || {}).min_confidence;
+  let html = `<tr><td><strong>${kind === "site" ? "Whole site" : esc(name)}</strong>${kind === "site" ? `<div class="muted" style="font-size:12px">every camera without its own list</div>` : ""}</td>
+    <td>${chips(labels)}</td><td class="num">${mc != null ? mc : ""}</td>
+    <td>${esc(src)}${pending ? ` <span class="pill unverified" title="The edge box last reported ${esc((rep.labels || []).join(", "))}">applying</span>` : ""}</td>
+    <td><button class="btn" data-lab="${esc(k)}" style="padding:2px 8px;font-size:12.5px">${own ? "Edit" : "Set own list"}</button></td></tr>`;
+  if (labEdit === k) {
+    const cur = new Set(own ? own.labels : labels || []);
+    const box = c => `<label><input type="checkbox" data-c="${esc(c)}" ${cur.has(c) ? "checked" : ""}> ${esc(c)}</label>`;
+    html += `<tr class="lab-ed"><td colspan="5"><div class="checks">${LAB.common.map(box).join("")}</div>
+      <details><summary class="muted" style="font-size:13px">More classes</summary><div class="checks">${LAB.classes.filter(c => !LAB.common.includes(c)).map(box).join("")}</div></details>
+      <div class="row" style="margin-top:8px"><label class="row" style="gap:6px;font-size:13px">Min confidence <input id="lab-mc" type="number" min="0" max="1" step="0.05" style="width:80px" value="${own && own.min_confidence != null ? own.min_confidence : ""}" placeholder="${mc != null ? mc : "0.5"}"></label>
+      <button class="btn primary" id="lab-save">Save</button>
+      ${own ? `<button class="btn" id="lab-inherit">${kind === "site" ? "Use detect.toml's list" : "Use the site's list"}</button>` : ""}
+      <button class="btn" id="lab-cancel">Cancel</button></div></td></tr>`;
+  }
+  return html;
+}
+function drawLabels() {
+  const head = `<tr><th>Applies to</th><th>Labels</th><th class="num">Min confidence</th><th>From</th><th></th></tr>`;
+  $("#lab-table").innerHTML = head + labRow("site", LAB.site, LAB.site_entry, null, null, false) +
+    LAB.cameras.map(c => labRow("camera", c.camera, c.override, c.effective, c.reported || {}, c.pending)).join("");
+  $("#lab-msg").textContent = LAB.unreachable || (LAB.edge_reports_labels ? "" : "This site's edge box doesn't report its labels yet (older cvkit-detect): lists are saved, and apply once it's updated.");
+  document.querySelectorAll("[data-lab]").forEach(b => b.onclick = () => { labEdit = b.dataset.lab; drawLabels(); });
+  const save = async (labels) => {
+    const cam = labEdit, row = cam ? LAB.cameras.find(c => c.camera === cam) : null;
+    const revision = cam ? row.revision : LAB.site_revision;
+    const mc = $("#lab-mc") ? $("#lab-mc").value : "";
+    try {
+      await api(`api/admin/labels/${encodeURIComponent(LAB.site)}` + (cam ? "/" + encodeURIComponent(cam) : ""), {method: "PUT",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({labels, min_confidence: mc === "" ? null : mc, revision})});
+      labEdit = null; await loadLabels(); $("#lab-msg").textContent = "Saved. The edge box applies it within seconds.";
+    } catch (err) { $("#lab-msg").textContent = "Not saved: " + err.message; }
+  };
+  if ($("#lab-save")) $("#lab-save").onclick = () => {
+    const l = [...document.querySelectorAll(".lab-ed [data-c]:checked")].map(i => i.dataset.c);
+    if (!l.length) { $("#lab-msg").textContent = "Pick at least one class."; return; }
+    save(l);
+  };
+  if ($("#lab-inherit")) $("#lab-inherit").onclick = () => save(null);
+  if ($("#lab-cancel")) $("#lab-cancel").onclick = () => { labEdit = null; drawLabels(); };
+}
+async function loadLabels() {
+  const site = $("#lab-site").value;
+  if (!site) { $("#lab-table").innerHTML = `<tr><td class="muted">No sites yet.</td></tr>`; return; }
+  LAB = await api("api/admin/labels/" + encodeURIComponent(site)); drawLabels();
+}
+$("#lab-site").onchange = () => { labEdit = null; loadLabels(); };
 function admBody() {
   const f = $("#adm-form");
   return {name: F("name").value.trim(), mode: F("mode").value, domain: F("domain").value.trim(), edge: F("edge").value.trim(),

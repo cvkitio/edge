@@ -27,7 +27,8 @@ services:
       - ./hub:/config:ro
       - hub-data:/data
     ports:
-      - "127.0.0.1:${MONITOR_PORT:-28422}:8222"                   # NATS monitor (leafz) for the checks
+      - "127.0.0.1:${MONITOR_PORT:-28422}:8222"  # NATS monitor (leafz) for the checks
+      - "127.0.0.1:${LEAF_PORT:-7422}:7422"      # the leaf listener, for an edge box run by hand with --network host
     depends_on: [streams]
 
   console:

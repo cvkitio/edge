@@ -2,6 +2,8 @@
 # Test docs/deployment/adding-a-site.md on one machine, with no real cameras and nothing on any cluster.
 #
 #   DETECT_IMAGE=cvkit-detect:<tag> [VERIFY_IMAGE=cvkit-verify:<tag>] ./run.sh up     start, add site-b, check
+#   DETECT_IMAGE=... ./run.sh hub        only the hub side (streams, hub, console, DETECT): add sites yourself,
+#                                        by hand (adding-a-site.md 6) or from the Admin tab
 #   ./run.sh check                                                                  run the checks again
 #   ./run.sh down                                                                   stop and delete everything
 #
@@ -64,7 +66,7 @@ for s in d['sites']:
   [ $ok = 0 ] && say "all checks passed; console: $CONSOLE/#admin" || { say "some checks failed"; return 1; }
 }
 
-up() {
+hub() {
   docker image inspect "$DETECT_IMAGE" >/dev/null || { echo "no image $DETECT_IMAGE: build it or set DETECT_IMAGE" >&2; exit 2; }
   mkdir -p $WORK/media $WORK/site-b
   say "1. secrets (throwaway leaf password, mode-600 files; never printed)"
@@ -91,6 +93,11 @@ up() {
   wait_for 90 "console answers" curl -fsS $CONSOLE/healthz
   wait_for 60 "hub's EDGE_DETECT exists (its detector has started)" nats_cli nats stream info EDGE_DETECT
   nats_cli sh /deploy/hub-streams.sh --local
+  say "hub ready: console $CONSOLE/#admin, leaf listener 127.0.0.1:${LEAF_PORT:-7422}, camera rtsp://streams:8554/loop"
+}
+
+up() {
+  hub
 
   say "4. site-b from the Admin API (what the Add site form sends)"
   body='{"name":"site-b","mode":"leaf","hub":"hub:7422","backend":"onnx","labels":["person","car","truck","bicycle"],
@@ -113,7 +120,8 @@ print(d['run'])"
 
 case "${1:-up}" in
   up) up ;;
+  hub) hub ;;
   check) check ;;
   down) dc --profile site-b --profile tools down -v --remove-orphans; rm -rf $WORK ;;
-  *) echo "usage: $0 up|check|down" >&2; exit 2 ;;
+  *) echo "usage: $0 up|hub|check|down" >&2; exit 2 ;;
 esac

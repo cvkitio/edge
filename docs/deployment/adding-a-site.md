@@ -14,6 +14,7 @@ Names in this document are placeholders. Replace them with your own:
 | `10.0.20.0/24` | the new site's camera subnet |
 | `<vault>`, `<hub leaf item>`, `<camera item>` | 1Password vault and items |
 | `cvkit` | the hub's Kubernetes namespace |
+| `<tag>` | a cvkit-detect release, e.g. `0.2.0`: the tags are listed at https://github.com/orgs/cvkitio/packages/container/package/cvkit-detect. Pin one in production rather than `latest`, so every site runs the version you tested |
 
 Contents:
 
@@ -31,6 +32,7 @@ Contents:
 12. [Troubleshooting](#12-troubleshooting)
 13. [Try it on one machine first](#13-try-it-on-one-machine-first)
 14. [Setting up Google and Microsoft sign-in](#14-setting-up-google-and-microsoft-sign-in)
+15. [Choosing what counts as a detection](#15-choosing-what-counts-as-a-detection)
 
 ## 1. How it fits together
 
@@ -150,9 +152,12 @@ Create it, or set its sources, with `components/detect/deploy/hub-streams.sh`. I
 list every linked site's domain each time:
 
 ```sh
-nats --js-domain hub stream info DETECT -j | jq -c '.config.sources'   # what it sources now (error: no DETECT yet)
+nats --js-domain hub stream info DETECT -j | jq -c '.config.sources'   # what it sources now
 sh components/detect/deploy/hub-streams.sh --local                     # just the hub's own detector, for now
 ```
+
+If DETECT doesn't exist yet, the first command fails with `could not pick a Stream to operate on: ...`
+(nothing to worry about: the second creates it).
 
 Check: `nats --js-domain hub stream info DETECT` shows `Sources: EDGE_DETECT` and a growing message count.
 
@@ -172,6 +177,19 @@ hub_leaf = "hub.example:7422"     # what the Admin tab's Add site form puts in a
 
 `sites` is a filter as well as a list: a console with a list shows only those sites (and the ones added in the
 Admin tab). Leave it out to show every site that sends anything.
+
+A linked site set up by hand is recognised by its JetStream domain: when DETECT sources `$JS.site-b.API`, the
+console takes `site-b` to be that site's domain, so the Admin tab shows its leaf link and the labels editor
+(section 15) reaches its edge box. If a site's domain differs from its name, say so with a `[[console.edge]]`
+table (it also adds the edge box's own streams to the Storage tab):
+
+```toml
+[[console.edge]]
+name = "site-b-edge"           # as shown in Storage and Admin
+site = "site-b"
+domain = "siteb"               # the edge box's nats.conf jetstream domain
+streams = ["EDGE_DETECT"]      # its streams to list under Storage
+```
 
 Apply and restart: `kubectl -n cvkit rollout restart deploy/cvkit-console deploy/cvkit-verify`.
 
@@ -359,6 +377,10 @@ sudo docker run -d --name cvkit-detect --restart unless-stopped --network host \
   ghcr.io/cvkitio/cvkit-detect:<tag>
 ```
 
+`<tag>` is a release from https://github.com/orgs/cvkitio/packages/container/package/cvkit-detect, for example
+`0.2.0`. Use the same pinned tag at every site (set `[console] detect_image` on the hub so the Admin tab's
+generated command has it).
+
 The container's NATS listens on port 4222 of the box with no password (it is how local tools reach it). Block
 4222 from the site network if anything untrusted is on it, for example `sudo ufw deny 4222/tcp`.
 
@@ -395,11 +417,14 @@ Two changes, both done by the Admin tab's **Add to the hub** button (section 10)
 1. Option b only: add the site's source to `DETECT`, keeping the existing ones:
 
    ```sh
-   nats --js-domain hub stream info DETECT -j | jq -c '[.config.sources[].external.api]'   # the domains now
-   sh components/detect/deploy/hub-streams.sh --local <every domain already there> site-b
+   # the domains DETECT sources now, bare (hub-streams.sh wants names like site-a, not $JS.site-a.API)
+   nats --js-domain hub stream info DETECT -j \
+     | jq -r '.config.sources[].external.api // empty | capture("^\\$JS\\.(?<d>[^.]+)\\.API$").d'
+   sh components/detect/deploy/hub-streams.sh --local <those domains> site-b
    ```
 
-2. Add `"site-b"` to `[console] sites` and restart the console, or add it in the Admin tab (no restart).
+2. Add `"site-b"` to `[console] sites` and restart the console, or add it in the Admin tab (no restart). If the
+   site's domain isn't its name, add a `[[console.edge]]` table too (section 4.4).
 
 Check: `nats --js-domain hub stream info DETECT -j | jq '.sources[] | {name, external, lag, active}'` lists
 `$JS.site-b.API` with `lag` 0 and `active` (nanoseconds since the hub last heard from it) under a few seconds.
@@ -450,7 +475,10 @@ the config's `sites` list can't be removed there: edit the config. Then stop the
 | Link up, `DETECT` source `lag` grows | the hub can't keep up, or `DETECT` is full | `nats --js-domain hub stream info DETECT`: check bytes against `max_bytes` |
 | Heartbeats arrive but no events | the gate never opens, or labels exclude what's there | `sudo docker logs cvkit-detect \| grep summary`; walk in front of a camera |
 | Camera `stopped` / `error` | wrong path or login, or the camera locked the account | test with ffprobe (5.4) once; wait 30 minutes after a Hikvision lockout |
-| Discovery finds no cameras | ONVIF off and wrong subnet, or the login fails on every camera | `sudo docker run --rm --network host --env-file /etc/cvkit/cameras.env ghcr.io/cvkitio/cvkit-detect:<tag> discover --cidr 10.0.20.0/24` |
+| Discovery finds no cameras | ONVIF off and wrong subnet, or the login fails on every camera | `sudo docker run --rm --network host --env-file /etc/cvkit/cameras.env ghcr.io/cvkitio/cvkit-detect:<tag> discover --cidr 10.0.20.0/24` (`<tag>`: see the table at the top) |
+| Discovery says `no confirmed stream` for Hikvision or Dahua cameras that ffprobe plays | a discovery bug, fixed in PR #23 | until an image with the fix is released, list the cameras as `[[camera]]` blocks (6.4) |
+| Leaf connected (in `/leafz` and the edge's log), but `--js-domain site-b` requests time out in both directions | after rapid reconnects, one leaf connection came up with no subject interest | from the hub: `nats req '$JS.site-b.API.INFO' ''`; on the edge box: `nats -s nats://127.0.0.1:4222 req '$JS.hub.API.INFO' ''`. If both time out, restart the edge container (`sudo docker restart cvkit-detect`) so the link reconnects cleanly |
+| A container memory limit (`docker run --memory`) has no effect on a Raspberry Pi | Raspberry Pi OS boots without the memory cgroup | add `cgroup_enable=memory` to `/boot/firmware/cmdline.txt` (same line) and reboot; `docker info` then stops warning `No memory limit support` |
 | Site not in the picker | not on the site list, or the console's `sites` filter excludes it | add it in the Admin tab; the picker needs two or more sites |
 | Admin tab missing | not an owner, or limited to some sites | section 14 |
 | Admin: leaf "unknown" | no monitor configured and the site never sent anything | set `nats_monitor`, or wait for the first heartbeat |
@@ -463,7 +491,7 @@ the config's `sites` list can't be removed there: edit the config. Then stop the
 a looped test clip as the camera, so you can walk through this runbook without real cameras or a cluster:
 
 ```sh
-docker build -f detect/docker/Dockerfile -t cvkit-detect components/        # once, from the repo root
+docker build -f components/detect/docker/Dockerfile -t cvkit-detect components/    # once, from the repo root
 DETECT_IMAGE=cvkit-detect components/verify/deploy/multisite-test/run.sh up
 ```
 
@@ -472,8 +500,34 @@ listener), the console and a mediamtx stream server, creates `DETECT` with `hub-
 `site-b` through the console's Admin API (it writes the generated detect.toml and nats.conf to
 `.work/site-b/` and presses Add), starts site-b's cvkit-detect as a leaf node, and runs the checks from section
 9. The console is at http://127.0.0.1:28480/#admin. Run the runbook's `nats` commands with
-`docker compose -f components/verify/deploy/multisite-test/compose.yml run --rm nats nats ...`.
+`docker compose -f components/verify/deploy/multisite-test/compose.yml run --rm nats nats ...`, and the hub
+script the same way (the repo's `components/detect/deploy` is mounted at `/deploy`):
+`docker compose -f components/verify/deploy/multisite-test/compose.yml run --rm nats sh /deploy/hub-streams.sh --local site-b`.
 `run.sh down` removes everything.
+
+### 13.1 Walking through it by hand
+
+`run.sh hub` starts only the hub side (stream server, the hub's detector with its leaf listener, the console,
+and DETECT with the hub's own source) and stops, so you can do sections 6 and 8 (or the Admin tab) yourself.
+What you need to know about the test hub:
+
+| | |
+|---|---|
+| Leaf password | `components/verify/deploy/multisite-test/.work/hub.env` (`NATS_LEAF_PASSWORD`, mode 600): use it in your leaf.env instead of `op read` |
+| Hub leaf address | `hub:7422` from containers on the test network, `127.0.0.1:7422` from the host (published, so 6.5's `--network host` line works) |
+| Docker network | `cvkit-multisite-test_default`: run an edge container on it with `--network cvkit-multisite-test_default` instead of `--network host` to use `hub:7422` and the camera |
+| Test camera | `rtsp://streams:8554/loop` on that network (no login): a `[[camera]]` block with `url = "rtsp://streams:8554/loop"` |
+| Console | http://127.0.0.1:28480/ (owner, no sign-in) |
+
+For example, an edge box for `site-c` from the files the Admin tab generates (with the camera list above), kept
+in `/tmp/site-c`:
+
+```sh
+printf 'LEAF_URL=nats-leaf://leaf:%s@hub:7422\n' "$(sed -n 's/^NATS_LEAF_PASSWORD=//p' components/verify/deploy/multisite-test/.work/hub.env)" > /tmp/site-c/leaf.env
+chmod 600 /tmp/site-c/leaf.env
+docker run -d --name site-c --network cvkit-multisite-test_default -v /tmp/site-c:/config:ro \
+  --env-file /tmp/site-c/leaf.env -e NATS_ARGS="-c /config/nats.conf" cvkit-detect
+```
 
 ## 14. Setting up Google and Microsoft sign-in
 
@@ -579,3 +633,37 @@ admin login gets the Admin tab; `basic_role = "reviewer"` makes it review-only, 
 logins other roles (`"staff" = "reviewer"`). Requests that don't come through the proxy get the console's own
 `role`. `mode = "none"` (the default) is for consoles with no login at all, such as the public read-only demo
 (`role = "viewer"`) or one reachable only on a private network.
+
+## 15. Choosing what counts as a detection
+
+Which objects count as detections (person, car, dog and so on) is set per site, with optional per-camera lists,
+from the Admin tab's **Detection labels** editor. A camera uses its own list, else its site's, else its edge box's
+detect.toml `[events] labels` and `min_confidence`. For example, indoor pump rooms can report only `person` while
+an outdoor yard camera on the same detector reports people and vehicles.
+
+1. In the Admin tab, pick the site under **Detection labels**. The table shows the whole-site list and every
+   camera's effective list, and where it comes from: *own list*, *the site's list* or *detect.toml*.
+2. **Set own list** (or **Edit**) on a row: tick classes (the common ones first; **More classes** has the rest of
+   the model's 80), optionally a minimum confidence, and **Save**. **Use the site's list** removes a camera's own
+   list again.
+3. The edge box applies it within seconds, without a restart, to tracks that start after the change. Until its
+   next heartbeat (30 s) the row shows **applying**.
+
+Where it's kept: NATS KV bucket `cvkit_labels` on **the server the site's detector uses**, with keys `<site>` and
+`<site>.<camera>`. For a linked site (option b) that is the edge box's own NATS, so the box keeps its lists, and
+applies them after a restart, while the link to the hub is down. The console writes them from the hub through the
+site's JetStream domain (`$JS.<domain>.API` over the leaf link); while the link is down it says so and saves
+nothing. For the hub's own detector and option a, it's the hub's bucket. Saves are refused if someone else saved
+the same entry since you loaded it.
+
+By hand (on the edge box, or from the hub with `--js-domain site-b`):
+
+```sh
+nats kv put cvkit_labels site-b '{"labels": ["person", "car", "truck", "bus"], "min_confidence": 0.5}'
+nats kv put cvkit_labels site-b.pump-1 '{"labels": ["person"]}'
+nats kv del cvkit_labels site-b.pump-1 -f        # back to the site's list
+```
+
+Check: the edge's log says `labels: site-b/pump-1 now person (min 0.50, from camera)`, and its heartbeat
+(`nats sub 'edge.status.site-b.>' --count 1`) lists `"labels": ["person"], "labels_from": "camera"` for that
+camera. Edge boxes running a cvkit-detect from before this feature ignore the bucket; the editor says so.

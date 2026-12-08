@@ -28,7 +28,7 @@ BACKENDS = ("onnx", "hailo")
 MODES = ("leaf", "beside")
 BUCKET = "cvkit_sites"
 EDGE_STREAM = "EDGE_DETECT"
-DEFAULT_IMAGE = "ghcr.io/cvkitio/cvkit-detect:latest"
+DEFAULT_IMAGE = "ghcr.io/cvkitio/cvkit-detect:<tag>"   # pin a release; [console] detect_image sets it per hub
 
 
 def api_prefix(domain: str) -> str:
@@ -122,7 +122,7 @@ class SiteRequest:
         if bad or not labels:
             raise ValueError(f"labels: choose from {', '.join(LABELS)}")
         image = str(body.get("image") or DEFAULT_IMAGE).strip()
-        if not re.fullmatch(r"[A-Za-z0-9./:_@-]{1,200}", image):
+        if not re.fullmatch(r"[A-Za-z0-9./:_@<>-]{1,200}", image):
             raise ValueError("image: a Docker image reference like ghcr.io/cvkitio/cvkit-detect:<tag>")
         return cls(name=name, domain=domain, mode=mode, edge=edge, hub=hub, hub_nats=hub_nats, cidrs=list(cidrs),
                    cameras=[{"name": c["name"], "url": c["url"]} for c in cameras], backend=backend,
@@ -248,8 +248,10 @@ def hub_steps(r: SiteRequest) -> str:
     return "\n".join([
         f"# What the Add button does on the hub, if you'd rather do it by hand: source the site's EDGE_DETECT",
         f"# into DETECT, and add the site to the console's list (KV {BUCKET}, or [console] sites).",
-        "nats --js-domain hub stream info DETECT -j | jq -c '.config.sources'      # what it sources now",
-        f"sh components/detect/deploy/hub-streams.sh --local <every leaf domain already there> {r.domain}",
+        "# the domains DETECT sources now (bare names, as hub-streams.sh wants them):",
+        "nats --js-domain hub stream info DETECT -j \\",
+        "  | jq -r '.config.sources[].external.api // empty | capture(\"^\\\\$JS\\\\.(?<d>[^.]+)\\\\.API$\").d'",
+        f"sh components/detect/deploy/hub-streams.sh --local <those domains> {r.domain}",
     ]) + "\n"
 
 

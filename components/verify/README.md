@@ -162,7 +162,9 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   link (the hub's NATS monitor, or when DETECT last heard from the site), cameras and last event. *Add a site*
   generates the new edge box's detect.toml, nats.conf, `docker run` line and 1Password-to-file steps, and *Add to
   the hub* sources its `EDGE_DETECT` into DETECT and puts it on the site list without a restart. Sites can be
-  removed (with an in-page confirmation). Runbook: [docs/deployment/adding-a-site.md](../../docs/deployment/adding-a-site.md);
+  removed (with an in-page confirmation). *Detection labels* edits what counts as a detection per site and per
+  camera (KV `cvkit_labels` on the site's own NATS, through its JetStream domain); cvkit-detect applies it live and
+  the table shows each camera's effective list and where it comes from. Runbook: [docs/deployment/adding-a-site.md](../../docs/deployment/adding-a-site.md);
   a one-machine test of it: `deploy/multisite-test/run.sh`.
 - **Sign-in** (`[auth]`, `cvkit_verify/auth.py`): `mode = "oidc"` asks people to sign in with Google or Microsoft
   (code flow with PKCE, a signed HttpOnly session cookie) and gives each verified email a role, and optionally

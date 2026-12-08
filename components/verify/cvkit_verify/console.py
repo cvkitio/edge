@@ -59,7 +59,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, names, sites as sitelib, superres
+from . import auth as auth_, fcm, labelsets, names, sites as sitelib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -330,6 +330,7 @@ class Console:
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
         self.site_store: sitelib.SiteStore | None = None
         self.kv_sites: dict[str, dict] = {}   # sites added in the Admin tab (KV cvkit_sites)
+        self.detect_domains: set[str] = set()  # JetStream domains DETECT sources ($JS.<domain>.API)
         self.refresh_sites()
 
     def refresh_sites(self) -> None:
@@ -349,6 +350,8 @@ class Console:
             try:
                 self.kv_sites = await self.site_store.load()
                 self.refresh_sites()
+                info = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).info()
+                self.detect_domains = {d for d in sitelib.source_states(info or {}) if d}
             except Exception as ex:  # noqa: BLE001  NATS restarting
                 log.warning("site list: %s", type(ex).__name__)
 
@@ -858,6 +861,8 @@ class Console:
         except Exception:  # noqa: BLE001
             info = None
         srcs = sitelib.source_states(info or {})
+        if info is not None:
+            self.detect_domains = {d for d in srcs if d}
         last: dict[str, str] = {}
         for eid in reversed(self.index.order):
             d = self.index.events[eid]
@@ -872,7 +877,7 @@ class Console:
         for name in names_:
             rec = self.kv_sites.get(name) or {}
             cfg_edges = [e for e in self.cfg.edges if e.site == name]
-            domain = rec.get("domain") or next((e.domain for e in cfg_edges if e.domain), "")
+            domain = self.site_domain(name)
             edges = sorted({e for (s, e) in self.edge_status if s == name} | {e.name for e in cfg_edges}
                            | ({rec["edge"]} if rec.get("edge") else set()))
             cams = []
@@ -886,8 +891,13 @@ class Console:
                                  "last_error": c.get("last_error"), "status_age_s": age})
             src = srcs.get(domain) if domain else srcs.get(None)
             if domain:
-                leaf = sitelib.leaf_state(src, leaf_names if rec.get("server_name") else set(),
-                                          rec.get("server_name", ""))
+                sn = rec.get("server_name") or f"cvkit-{name}"   # nats.conf as the Admin tab and runbook write it
+                if leaf_names and sn in leaf_names:
+                    leaf = "up"
+                elif leaf_names and rec.get("server_name"):
+                    leaf = "down"
+                else:                                             # no monitor, or a server_name of its own
+                    leaf = sitelib.leaf_state(src, set(), "")
             else:
                 leaf = "local"     # on the hub's own NATS: no leaf link
             rows.append({"name": name, "from": "config" if name in self.cfg.sites else "admin" if rec else "seen",
@@ -924,6 +934,24 @@ class Console:
         self.refresh_sites()
         log.info("site %s removed (DETECT source %s)", name, "dropped" if dropped else "kept")
         return {"site": name, "source_dropped": dropped}
+
+    def site_domain(self, site: str) -> str:
+        """The JetStream domain of the server a site's detector uses ("" = this console's own server)."""
+        rec = self.kv_sites.get(site) or {}
+        d = rec.get("domain") or next((e.domain for e in self.cfg.edges if e.site == site and e.domain), "")
+        # a site set up by hand (config `sites` and hub-streams.sh): DETECT sourcing a domain named after it
+        return d or (site if site in self.detect_domains else "")
+
+    async def labels_kv(self, site: str):
+        """KV cvkit_labels where the site's detector reads it: the edge's own server for a linked site (through
+        $JS.<domain>.API over the leaf link), else this server. Made here if the detector hasn't made it yet."""
+        d = self.site_domain(site)
+        js = self.nc.jetstream(domain=d, timeout=4) if d else self.js
+        try:
+            return await js.key_value(labelsets.BUCKET)
+        except Exception:  # noqa: BLE001  not there yet (older cvkit-detect), or the link is down: try to make it
+            return await js.create_key_value(bucket=labelsets.BUCKET, history=5,
+                                             description="cvkit-detect labels per site and camera (cvkit-console)")
 
     async def storage_loop(self) -> None:
         while True:
@@ -1363,6 +1391,58 @@ class Console:
             except (asyncio.TimeoutError, nats.errors.Error) as ex:
                 raise web.HTTPBadGateway(text=f"the hub's NATS refused: {ex or type(ex).__name__}") from None
             return web.json_response(res)
+
+        @r.get("/api/admin/labels/{site}")
+        async def admin_labels(req):
+            site = req.match_info["site"]
+            if not NAME.fullmatch(site) or not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
+            hbs = [d for (s_, _), d in self.edge_status.items() if s_ == site]
+            try:
+                entries, revs = await labelsets.load(await self.labels_kv(site), site)
+                reach = None
+            except Exception as ex:  # noqa: BLE001  leaf down: show what the edge last reported
+                entries, revs, reach = {}, {}, f"the site's labels can't be read now ({type(ex).__name__}): is its leaf link up?"
+            return web.json_response({**labelsets.view(site, entries, revs, hbs), "domain": self.site_domain(site),
+                                      "unreachable": reach})
+
+        async def put_labels(req, site: str, camera: str = ""):
+            if not NAME.fullmatch(site) or (camera and not NAME.fullmatch(camera)) or not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site or camera here")
+            body = await req.json()
+            try:
+                e = labelsets.entry(body, who(req))
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            k, rev = labelsets.key(site, camera), int(body.get("revision") or 0)
+            try:
+                kv = await self.labels_kv(site)
+            except Exception as ex:  # noqa: BLE001
+                raise web.HTTPBadGateway(text=f"can't reach the site's NATS ({type(ex).__name__}): is its leaf link up? "
+                                              "Nothing was saved.") from None
+            try:
+                if e is None:
+                    if rev:
+                        await kv.delete(k, last=rev)
+                    new = 0
+                elif rev:
+                    new = await kv.update(k, json.dumps(e).encode(), last=rev)
+                else:
+                    new = await kv.create(k, json.dumps(e).encode())
+            except (asyncio.TimeoutError, nats.errors.TimeoutError, nats.errors.NoRespondersError) as ex:
+                raise web.HTTPBadGateway(text=f"the site's NATS didn't answer ({type(ex).__name__}); nothing was saved") from None
+            except Exception:  # noqa: BLE001  wrong last revision, or created meanwhile
+                raise web.HTTPConflict(text="someone changed these labels since you loaded them; reload and try again") from None
+            log.info("labels %s: %s by %s", k, ",".join(e["labels"]) if e else "inherit", who(req) or "the owner")
+            return web.json_response({"key": k, "entry": e, "revision": new})
+
+        @r.put("/api/admin/labels/{site}")
+        async def put_site_labels(req):
+            return await put_labels(req, req.match_info["site"])
+
+        @r.put("/api/admin/labels/{site}/{camera}")
+        async def put_camera_labels(req):
+            return await put_labels(req, req.match_info["site"], req.match_info["camera"])
 
         @r.get("/api/storage")
         async def storage(req):

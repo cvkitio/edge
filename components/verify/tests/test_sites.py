@@ -377,3 +377,147 @@ def test_console_add_site_end_to_end_against_nats(hub_nats):
         assert await c.site_store.load() == {}
         await c.nc.close()
     asyncio.run(go())
+
+
+# -- detection labels (KV cvkit_labels) -------------------------------------------------------------------
+def test_labels_entry_and_effective():
+    from cvkit_verify import labelsets as L
+    e = L.entry({"labels": ["dog", "person"], "min_confidence": "0.6"}, by="owner@example.com")
+    assert e["labels"] == ["person", "dog"] and e["min_confidence"] == 0.6 and e["by"] == "owner@example.com"
+    assert L.entry({"labels": []}) is None and L.entry({"labels": None}) is None      # inherit
+    for bad in ({"labels": ["unicorn"]}, {"labels": "person"}, {"labels": ["person"], "min_confidence": 3}):
+        with pytest.raises(ValueError):
+            L.entry(bad)
+    assert L.ORDERED[:8] == L.COMMON and len(L.ORDERED) == 80
+    default = {"labels": ["person", "car"], "min_confidence": 0.5}
+    entries = {"plant": {"labels": ["person", "car", "truck"], "min_confidence": 0.55}, "plant.pump-1": {"labels": ["person"]}}
+    assert L.effective(default, entries, "plant", "pump-1") == {"labels": ["person"], "min_confidence": 0.55, "from": "camera"}
+    assert L.effective(default, entries, "plant", "yard")["from"] == "site"
+    assert L.effective(default, {}, "plant", "yard") == {"labels": ["person", "car"], "min_confidence": 0.5, "from": "config"}
+    hb = {"edge": "e1", "labels_default": ["person", "car"], "min_confidence_default": 0.5, "cameras": {
+        "pump-1": {"labels": ["person", "car", "truck"], "min_confidence": 0.55, "labels_from": "site"},
+        "yard": {"labels": ["person", "car", "truck"], "min_confidence": 0.55, "labels_from": "site"}}}
+    v = L.view("plant", entries, {"plant": 3, "plant.pump-1": 4}, [hb])
+    rows = {r["camera"]: r for r in v["cameras"]}
+    assert rows["pump-1"]["pending"] and not rows["yard"]["pending"]    # the edge hasn't applied pump-1's yet
+    assert rows["pump-1"]["revision"] == 4 and v["site_revision"] == 3 and v["edge_reports_labels"]
+
+
+class RevKV:
+    """A KV with revisions, like JetStream's: create fails if the key exists, update/delete check the revision."""
+
+    def __init__(self):
+        self.data, self.rev = {}, 0
+
+    async def keys(self):
+        if not self.data:
+            raise RuntimeError("no keys")
+        return list(self.data)
+
+    async def get(self, k):
+        v, r = self.data[k]
+
+        class E:
+            value, revision = v, r
+        return E
+
+    async def create(self, k, v):
+        if k in self.data:
+            raise RuntimeError("wrong last sequence")
+        self.rev += 1
+        self.data[k] = (v, self.rev)
+        return self.rev
+
+    async def update(self, k, v, last=None):
+        if k not in self.data or self.data[k][1] != last:
+            raise RuntimeError("wrong last sequence")
+        self.rev += 1
+        self.data[k] = (v, self.rev)
+        return self.rev
+
+    async def delete(self, k, last=None):
+        if k not in self.data or self.data[k][1] != last:
+            raise RuntimeError("wrong last sequence")
+        del self.data[k]
+
+
+def test_labels_api_saves_per_site_and_camera(monkeypatch):
+    c = console(monkeypatch, sites=["plant"])
+    kv = RevKV()
+    used = []
+
+    async def labels_kv(site):
+        used.append(c.site_domain(site))
+        return kv
+    c.labels_kv = labels_kv
+    c.edge_status[("plant", "e1")] = {"_received": time.time(), "edge": "e1", "labels_default": ["person", "car"],
+                                      "min_confidence_default": 0.5,
+                                      "cameras": {"pump-1": {"labels": ["person", "car"], "min_confidence": 0.5, "labels_from": "config"}}}
+
+    async def fn(cl):
+        v = await (await cl.get("/api/admin/labels/plant")).json()
+        assert v["cameras"][0]["effective"]["from"] == "config" and v["site_revision"] == 0
+        r = await cl.put("/api/admin/labels/plant/pump-1", json={"labels": ["person"], "revision": 0})
+        assert r.status == 200, await r.text()
+        rev = (await r.json())["revision"]
+        r = await cl.put("/api/admin/labels/plant/pump-1", json={"labels": ["person", "dog"], "revision": 0})
+        assert r.status == 409                                           # someone saved first
+        r = await cl.put("/api/admin/labels/plant", json={"labels": ["person", "car", "truck", "bus"],
+                                                          "min_confidence": 0.6, "revision": 0})
+        assert r.status == 200
+        v = await (await cl.get("/api/admin/labels/plant")).json()
+        row = v["cameras"][0]
+        assert row["effective"] == {"labels": ["person"], "min_confidence": 0.6, "from": "camera"} and row["pending"]
+        assert v["site_entry"]["labels"] == ["person", "car", "truck", "bus"]
+        assert (await cl.put("/api/admin/labels/plant/pump-1", json={"labels": ["unicorn"]})).status == 400
+        r = await cl.put("/api/admin/labels/plant/pump-1", json={"labels": None, "revision": rev})   # inherit again
+        assert r.status == 200 and "plant.pump-1" not in kv.data
+        assert (await cl.put("/api/admin/labels/elsewhere", json={"labels": ["person"]})).status == 404   # filtered out
+    run(c, fn)
+    assert used and used[0] == ""        # no domain known: the console's own server
+
+
+def test_labels_api_is_owner_only(monkeypatch):
+    c = console(monkeypatch, role="reviewer")
+
+    async def fn(cl):
+        assert (await cl.get("/api/admin/labels/plant")).status == 403
+        assert (await cl.put("/api/admin/labels/plant", json={"labels": ["person"]})).status == 403
+    run(c, fn)
+
+
+def test_config_only_leaf_site_gets_its_domain_from_detect(monkeypatch):
+    """A site set up by hand (config sites + hub-streams.sh) shows as a linked site, not 'on the hub'."""
+    c = console(monkeypatch, sites=["site-a", "site-b"])
+
+    async def fn(cl):
+        rows = {s["name"]: s for s in (await (await cl.get("/api/admin/sites")).json())["sites"]}
+        assert rows["site-b"]["domain"] == "site-b" and rows["site-b"]["mode"] == "leaf" and rows["site-b"]["leaf"] == "up"
+        assert rows["site-a"]["leaf"] == "local"
+    run(c, fn)
+    assert c.site_domain("site-b") == "site-b" and c.site_domain("site-a") == ""
+
+
+def test_labels_saved_to_real_kv(hub_nats):
+    import nats
+    from aiohttp.test_utils import TestClient, TestServer
+    from cvkit_verify.console import Console, ConsoleConfig
+
+    async def go():
+        c = Console(ConsoleConfig(nats_url=hub_nats, nats_monitor=""))
+        c.nc = await nats.connect(hub_nats)
+        c.js = c.nc.jetstream()
+        c.site_store = await S.SiteStore.open(c.js)
+        async with TestClient(TestServer(c.app())) as cl:
+            r = await cl.put("/api/admin/labels/plant/pump-1", json={"labels": ["person"], "revision": 0})
+            assert r.status == 200, await r.text()
+            rev = (await r.json())["revision"]
+            assert (await cl.put("/api/admin/labels/plant/pump-1", json={"labels": ["car"], "revision": 0})).status == 409
+            r = await cl.put("/api/admin/labels/plant/pump-1", json={"labels": ["person", "car"], "revision": rev})
+            assert r.status == 200
+            v = await (await cl.get("/api/admin/labels/plant")).json()
+            assert v["cameras"][0]["override"]["labels"] == ["person", "car"]
+        e = await (await c.js.key_value("cvkit_labels")).get("plant.pump-1")
+        assert json.loads(e.value)["labels"] == ["person", "car"]
+        await c.nc.close()
+    asyncio.run(go())
