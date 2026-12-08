@@ -103,6 +103,7 @@ int emd_h265_parse_sps(const uint8_t *rbsp, size_t len, emd_h265_sps_t *sps) {
     /* CTU size */
     uint32_t log2_ctu = 3u + (uint32_t)sps->log2_min_luma_coding_block_size_minus3
                            + (uint32_t)sps->log2_diff_max_min_luma_coding_block_size;
+    if (log2_ctu > 6) return EMD_H265_ERR;   /* CTBs are 16..64 (spec: log2 4..6) */
     sps->ctu_width  = 1u << log2_ctu;
     sps->ctu_height = sps->ctu_width;
 

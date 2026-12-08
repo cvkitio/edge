@@ -2,7 +2,7 @@
 
 ## Overview
 
-Complete deployment solution for monitoring 16 Axis cameras (VLAN 81: 12 cameras, VLAN 82: 2 cameras) on au01-0 K8s cluster.
+Complete deployment solution for monitoring 16 Axis cameras (VLAN 81: 12 cameras, VLAN 82: 2 cameras) on site1-0 K8s cluster.
 
 ## Components Provided
 
@@ -141,7 +141,7 @@ See `k8s/RESOURCE_ANALYSIS.md` for detailed breakdown.
 
 ```
 ┌─────────────────────────────────────────────────┐
-│            K8s Node (au01-0 cluster)            │
+│            K8s Node (site1-0 cluster)            │
 │                                                 │
 │  ┌───────────────────────────────────────────┐ │
 │  │   Pod: emd-agent                          │ │
@@ -312,7 +312,7 @@ kubectl run -it --rm debug --image=busybox --restart=Never -- sh
 ## Next Steps
 
 1. **Immediate:** Run camera discovery to determine actual feed count
-2. **Deploy:** Build image and deploy to au01-0
+2. **Deploy:** Build image and deploy to site1-0
 3. **Monitor:** Observe for 24-48h, tune resources
 4. **Optimize:** Implement sharding if >20 total feeds discovered
 5. **Production:** Add NATS/MQTT/S3 backends, enable outbox, add alerts

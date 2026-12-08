@@ -1,0 +1,142 @@
+# cvkit-console for one site, running straight against that site's edge box (cvkit-detect on k3s, see
+# components/detect/deploy/k8s) with no hub: the people at the site review its events on the site LAN.
+#
+#   components/verify/deploy/deploy-site.sh <site dir>      build, push, config, login, apply
+#
+# Nothing site-specific lives here. The site dir (deploy/sites/<name>/, gitignored) holds:
+#   console.toml   the config, which becomes ConfigMap cvkit-site-console. For example:
+#
+#       nats_url = "nats://cvkit-detect-nats:4222"   # the detector's NATS (same namespace)
+#       source_stream = "EDGE_DETECT"                # for cvkit-verify, once it runs here (below)
+#       out_stream = "VERIFIED"
+#       tz = "Australia/Hobart"
+#
+#       [console]
+#       listen = "0.0.0.0:8080"
+#       nats_monitor = ""              # an edge's own server: no leaf links to show
+#       nats_label = "edge box"
+#       detect_stream = "EDGE_DETECT"  # Tier 1 events and snapshots
+#       verified_stream = "VERIFIED"   # absent until cvkit-verify runs: events come from EDGE_DETECT meanwhile
+#       role = "reviewer"              # site staff: view, and mark events correct / false alarm; nothing else
+#       sites = ["<site>"]             # only this site's cameras
+#
+#   site.env       KUBE_CONTEXT, NAMESPACE, LOGIN_USER, and optionally MATCH (the Traefik rule, default every
+#                  host and path on the web entry point), REGISTRY (what the node pulls from, default localhost:32000)
+#                  and REGISTRY_PUSH (where this machine pushes to, default the same).
+#
+# The shared login: Secret cvkit-site-console-auth (key `users`, one htpasswd line, read by Traefik's basicAuth)
+# and Secret cvkit-site-console-login (username, password: for the owner to read and hand out). deploy-site.sh
+# generates them once and never prints the password.
+#
+# Cloud checks later: put the site's OpenRouter key in Secret cvkit-verify (OPENROUTER_API_KEY) and scale
+# cvkit-site-verify to 1. It reads EDGE_DETECT and writes VERIFIED on the same NATS; restart the console and it
+# shows verdicts instead of raw detections.
+#
+# Placeholders filled in by deploy-site.sh: NAMESPACE, REGISTRY, IMAGE_TAG, MATCH.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-site-console
+  namespace: NAMESPACE
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cvkit-site-console}}
+  template:
+    metadata:
+      labels: {app: cvkit-site-console}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+        - name: console
+          image: REGISTRY/cvkit-verify:IMAGE_TAG
+          imagePullPolicy: Always
+          command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
+          ports: [{containerPort: 8080, name: http}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
+          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 384Mi}
+      volumes:
+        - name: config
+          configMap: {name: cvkit-site-console}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+---
+# Off until the site has its own OpenRouter key (see the top of this file).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-site-verify
+  namespace: NAMESPACE
+spec:
+  replicas: 0
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cvkit-site-verify}}
+  template:
+    metadata:
+      labels: {app: cvkit-site-verify}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+        - name: verify
+          image: REGISTRY/cvkit-verify:IMAGE_TAG
+          imagePullPolicy: Always
+          envFrom: [{secretRef: {name: cvkit-verify, optional: true}}]
+          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}]
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - name: config
+          configMap: {name: cvkit-site-console}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cvkit-site-console
+  namespace: NAMESPACE
+spec:
+  selector: {app: cvkit-site-console}
+  ports: [{port: 80, targetPort: http, name: http}]
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cvkit-site-console-auth
+  namespace: NAMESPACE
+spec:
+  basicAuth:
+    secret: cvkit-site-console-auth
+    realm: cvkit
+    removeHeader: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: cvkit-site-console-headers
+  namespace: NAMESPACE
+spec:
+  headers:
+    frameDeny: true
+    contentTypeNosniff: true
+    referrerPolicy: no-referrer
+---
+# The site LAN reaches it on the node's Traefik (k3s default), port 80, behind the shared login.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: cvkit-site-console
+  namespace: NAMESPACE
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: MATCH
+      middlewares:
+        - {name: cvkit-site-console-auth}
+        - {name: cvkit-site-console-headers}
+      services:
+        - {name: cvkit-site-console, port: 80}

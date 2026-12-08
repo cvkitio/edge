@@ -1,0 +1,360 @@
+"""cvkit-detect: on-device detection on a Hailo, published to NATS JetStream.
+
+Subjects (all stored in the local EDGE_DETECT stream, domain edge01, which the
+hub's DETECT stream sources):
+
+    events.motion.<site>.<camera>               JSON, Tier 0 gate open/close (no decode)
+    events.detect.<site>.<camera>               JSON, schema cvkit.detect.v1 (Tier 1, Hailo)
+    snapshots.<site>.<camera>.<event_id>        JPEG for a start event
+
+and, not stored, a heartbeat every status_interval_s:
+
+    edge.status.<site>.<edge>                   JSON
+
+It also answers requests for a still of each camera (see thumbs.py):
+
+    edge.thumb.<site>.<camera>                  request -> JPEG of the latest keyframe
+    edge.debug.<site>.<camera>                  request {"since": ts} -> JSON timeline (debuglog.py)
+    edge.clips.<site>.<camera>                  request {"since": ts} -> JSON list of clips on this box
+    edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
+    events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+import os
+import signal
+import socket
+import sys
+import time
+
+import gi
+import nats
+from nats.js.api import DiscardPolicy, StorageType, StreamConfig
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst  # noqa: E402
+
+from . import config as config_mod  # noqa: E402
+from . import home, natsd  # noqa: E402
+from . import pipeline as pipeline_mod  # noqa: E402
+from . import clips as clips_mod  # noqa: E402
+from . import thumbs  # noqa: E402
+from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
+
+log = logging.getLogger("cvkit_detect")
+
+
+class App:
+    def __init__(self, cfg: config_mod.Config):
+        self.cfg = cfg
+        self.queue: asyncio.Queue[Result] = asyncio.Queue(maxsize=1000)
+        self.cams: list[CameraPipeline] = []
+        self.started = time.time()
+        self.published = 0
+        self.motion_published = 0
+        self.publish_errors = 0
+
+    def _on_result(self, r: Result) -> None:
+        try:
+            self.queue.put_nowait(r)
+        except asyncio.QueueFull:
+            self.publish_errors += 1
+            log.error("publish queue full; dropping %d events from %s", len(r.events), r.camera)
+
+    async def _ensure_stream(self, js) -> None:
+        sc = StreamConfig(
+            name=self.cfg.stream,
+            subjects=["events.detect.>", "events.motion.>", "events.clip.>", "snapshots.>"],
+            storage=StorageType.FILE,
+            max_age=self.cfg.stream_max_age_days * 86400,
+            max_bytes=self.cfg.stream_max_bytes,
+            discard=DiscardPolicy.OLD,
+            duplicate_window=120,
+            allow_direct=True,
+            description="cvkit-detect events and snapshots from this edge box",
+        )
+        try:
+            await js.add_stream(sc)
+        except Exception:  # already exists with different config -> update
+            await js.update_stream(sc)
+
+    async def _publisher(self, js) -> None:
+        site_of = {c.name: c.site for c in self.cfg.cameras}
+        while True:
+            r = await self.queue.get()
+            site = site_of.get(r.camera, self.cfg.site)
+            for m in r.clips:
+                try:
+                    await js.publish(f"events.clip.{site}.{r.camera}", json.dumps(m).encode(),
+                                     headers={"Nats-Msg-Id": f"clip:{m['file']}"})
+                except Exception as ex:
+                    log.warning("clip publish failed for %s: %s", r.camera, ex)
+            for m in r.motion:
+                doc = {"schema": "cvkit.motion.v1", "site": site, "camera": r.camera, "edge": self.cfg.edge, **m}
+                try:
+                    await js.publish(f"events.motion.{site}.{r.camera}", json.dumps(doc).encode(),
+                                     headers={"Nats-Msg-Id": f"{r.camera}:{m['kind']}:{m['ts']:.3f}"})
+                    self.motion_published += 1
+                except Exception as ex:
+                    self.publish_errors += 1
+                    log.error("motion publish failed for %s: %s", r.camera, ex)
+            for e in r.events:
+                payload = e.to_dict(site=site, camera=r.camera, edge=self.cfg.edge, model=self.cfg.model)
+                jpg = r.snapshots.get(e.event_id)
+                try:
+                    if jpg:
+                        subj = f"snapshots.{site}.{r.camera}.{e.event_id}"
+                        await js.publish(subj, jpg, headers={
+                            "Nats-Msg-Id": f"{e.event_id}:snapshot:{e.kind}",   # end = the track's best frame
+                            "Content-Type": "image/jpeg",
+                            "Cvkit-Event-Id": e.event_id,
+                            "Cvkit-Bbox": json.dumps([round(v, 4) for v in e.bbox]),   # the box drawn on this frame
+                        })
+                        payload["snapshot"] = {"subject": subj, "bytes": len(jpg)}
+                    await js.publish(f"events.detect.{site}.{r.camera}", json.dumps(payload).encode(),
+                                     headers={"Nats-Msg-Id": f"{e.event_id}:{e.kind}"})
+                    self.published += 1
+                    log.info("%s %s %s track=%d conf=%.2f%s", r.camera, e.kind, e.label, e.track_id,
+                             e.max_confidence, f" duration={payload['duration_s']}s" if e.kind == "end" else "")
+                except Exception as ex:  # local server down: JetStream is on this box, so rare
+                    self.publish_errors += 1
+                    log.error("publish failed for %s: %s", e.event_id, ex)
+
+    async def _status(self, nc) -> None:
+        """One heartbeat per site this box serves, listing that site's cameras."""
+        prev = {c.cam.name: (0, 0, 0.0, time.monotonic()) for c in self.cams}
+        while True:
+            await asyncio.sleep(self.cfg.status_interval_s)
+            cams = {}
+            for c in self.cams:
+                f0, t10, open0, t0 = prev[c.cam.name]
+                now = time.monotonic()
+                dt = max(now - t0, 1e-6)
+                open_s = c.gate.total_open(time.time())
+                cams[c.cam.name] = {
+                    "state": c.stats.state,
+                    "fps": round((c.stats.frames - f0) / dt, 2),
+                    "tier1_fps": round((c.stats.tier1_frames - t10) / dt, 2),
+                    "gate": "open" if c.gate.is_open else "closed",
+                    "gate_duty": round(max(0.0, min(1.0, (open_s - open0) / dt)), 3),   # the gate is rebuilt on restart
+                    "gate_opens": c.gate.opens,
+                    "frames": c.stats.frames,
+                    "tier1_frames": c.stats.tier1_frames,
+                    "slot_waits": c.waits,
+                    "events": c.stats.events,
+                    "restarts": c.stats.restarts,
+                    "source_size": c.stats.source_size,
+                    "last_error": c.stats.last_error,
+                    **({"mv": c.mv.stats()} if c.mv is not None else {}),
+                }
+                prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
+            tier1 = {"slots": len(self.pool.all_slots()),
+                     "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
+                     "waiting": len(self.pool.waiting), "denied": self.pool.denied}
+            log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
+            playing = sum(1 for v in cams.values() if v["state"] == "playing")
+            log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
+                     self.published, ", ".join(n for n, v in cams.items() if v["gate"] == "open") or "none")
+            for site in sorted({c.site for c in self.cfg.cameras}):
+                doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
+                       "uptime_s": round(time.time() - self.started), "published": self.published,
+                       "publish_errors": self.publish_errors, "queue": self.queue.qsize(), "tier1": tier1,
+                       "cameras": {n: v for n, v in cams.items()
+                                   if next(c.site for c in self.cfg.cameras if c.name == n) == site}}
+                try:
+                    await nc.publish(f"edge.status.{site}.{self.cfg.edge}", json.dumps(doc).encode())
+                except Exception as ex:
+                    log.warning("status publish failed: %s", ex)
+
+    async def _debug_api(self, nc) -> None:
+        """Debug timeline and clips, served on request so nothing crosses the link unless someone looks."""
+        cams = {(c.cam.site, c.cam.name): c for c in self.cams}
+        root = os.path.realpath(self.cfg.clips.dir)
+        CHUNK = 512 * 1024
+
+        async def reply(msg, data: bytes, headers: dict | None = None) -> None:
+            if msg.reply:
+                await nc.publish(msg.reply, data, headers=headers)
+
+        def args(msg) -> dict:
+            try:
+                return json.loads(msg.data or b"{}")
+            except ValueError:
+                return {}
+
+        async def on_debug(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            c = cams.get((site, name))
+            if c is None:
+                await reply(msg, b"", {"Cvkit-Error": "unknown camera"})
+                return
+            since = float(args(msg).get("since") or time.time() - 600)
+            await reply(msg, json.dumps({"camera": name, "site": site, "now": time.time(),
+                                         "entries": c.debug.since(since)[-3000:]}).encode())
+
+        async def on_clips(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            since = float(args(msg).get("since") or 0)
+            await reply(msg, json.dumps(clips_mod.list_clips(self.cfg.clips.dir, site, name, since)).encode())
+
+        async def on_clip(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            a = args(msg)
+            path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
+            if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
+                    or not os.path.isfile(path):
+                await reply(msg, b"", {"Cvkit-Error": "no such clip"})
+                return
+            off, size = int(a.get("offset") or 0), min(CHUNK, int(a.get("size") or CHUNK))
+            total = os.path.getsize(path)
+            with open(path, "rb") as f:
+                f.seek(off)
+                data = f.read(size)
+            await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": "video/mp4"})
+
+        for site in sorted({c.site for c in self.cfg.cameras}):
+            await nc.subscribe(f"edge.debug.{site}.*", cb=on_debug)
+            await nc.subscribe(f"edge.clips.{site}.*", cb=on_clips)
+            await nc.subscribe(f"edge.clip.{site}.*", cb=on_clip)
+
+    async def _thumbs(self, nc) -> None:
+        """Answer edge.thumb.<site>.<camera> with a JPEG of that camera's latest keyframe."""
+        cams = {c.cam.name: c for c in self.cams}
+        cache = thumbs.ThumbCache()
+        loop = asyncio.get_running_loop()
+
+        async def reply(msg, data: bytes, headers: dict) -> None:
+            if msg.reply:   # Msg.respond() takes no headers in this nats-py
+                await nc.publish(msg.reply, data, headers=headers)
+
+        async def on_req(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            cam = cams.get(name)
+            if cam is not None and cam.cam.site != site:
+                cam = None
+            try:
+                width = min(1920, max(160, int(msg.data or 640)))
+            except ValueError:
+                width = 640
+            k = cam.keyframe() if cam else None
+            if cam is None or k is None or time.time() - k[1] > 30:
+                why = "unknown camera" if cam is None else "no recent picture (camera not streaming)"
+                await reply(msg, b"", {"Cvkit-Error": why})
+                return
+            try:
+                jpg = await loop.run_in_executor(None, cache.get, cam.cam.name, k[0], cam.cam.codec, width)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("thumb %s: %s", cam.cam.name, ex)
+                await reply(msg, b"", {"Cvkit-Error": f"decode failed: {ex}"[:200]})
+                return
+            await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}"})
+
+        for site in sorted({c.site for c in self.cfg.cameras}):
+            await nc.subscribe(f"edge.thumb.{site}.*", cb=on_req)
+
+    async def run(self) -> None:
+        Gst.init(None)
+        loop = asyncio.get_running_loop()
+        nc = await nats.connect(self.cfg.nats_url, name=f"cvkit-detect@{self.cfg.edge}",
+                                max_reconnect_attempts=-1, reconnect_time_wait=2)
+        js = nc.jetstream()
+        await self._ensure_stream(js)
+        log.info("connected to %s; stream %s; model %s; %d camera(s)",
+                 self.cfg.nats_url, self.cfg.stream, self.cfg.model, len(self.cfg.cameras))
+
+        self.pool = Tier1Pool(self.cfg, self.cfg.cameras)
+        self.cams = [CameraPipeline(self.cfg, cam, loop, self._on_result, self.pool) for cam in self.cfg.cameras]
+        stop = asyncio.Event()
+        _on_signals(loop, stop.set)
+        if hasattr(signal, "SIGUSR2"):   # SIGUSR2: write what the memory is made of (diagnostics only; not on Windows)
+            from . import memdump
+            loop.add_signal_handler(signal.SIGUSR2, lambda: memdump.dump(os.path.join(self.cfg.clips.dir, "..", "memdump")))
+
+        pool_task = asyncio.create_task(self.pool.run(stop.is_set), name="tier1-pool")
+        await asyncio.sleep(0.5)  # let the slots reach PLAYING before cameras borrow them
+        log.info("tier1: %d slot(s) for %d camera(s)", len(self.pool.all_slots()), len(self.cams))
+        tasks = [asyncio.create_task(c.run(), name=c.cam.name) for c in self.cams]
+        pub = asyncio.create_task(self._publisher(js))
+        status = asyncio.create_task(self._status(nc))
+        await self._thumbs(nc)
+        await self._debug_api(nc)
+
+        await stop.wait()
+        log.info("stopping")
+        for c in self.cams:
+            c.stop()
+        await asyncio.gather(*tasks, return_exceptions=True)  # each flushes open events
+        await asyncio.gather(pool_task, return_exceptions=True)
+        # The Tier 1 slots are not set to NULL: libgsthailo can segfault in
+        # gst_object_unref when several hailonets sharing a vdevice tear down,
+        # which would lose the end events still queued. main() exits with
+        # os._exit instead, and closing the process releases the Hailo.
+        while not self.queue.empty():  # let the publisher drain the end events
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.2)
+        pub.cancel()
+        status.cancel()
+        await nc.drain()
+
+
+def _on_signals(loop: asyncio.AbstractEventLoop, cb) -> None:
+    """Ctrl+C / SIGTERM -> cb. Windows has no loop.add_signal_handler, so use signal.signal there."""
+    sigs = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])
+    for sig in sigs:
+        try:
+            loop.add_signal_handler(sig, cb)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(cb))
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="cvkit-detect", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-c", "--config", default="/etc/cvkit/detect.toml")
+    ap.add_argument("--env-file", default=None,
+                    help="KEY=VALUE file (CAMERA_USER, CAMERA_PASS) read before the config; "
+                         "default: cameras.env next to the config, if present")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", force=True)
+    env_file = args.env_file or os.path.join(os.path.dirname(os.path.abspath(args.config)), "cameras.env")
+    if os.path.isfile(env_file):
+        try:
+            home.load_env_file(env_file)
+        except OSError as ex:   # e.g. root-only on the Pi and we aren't root: systemd passes it instead
+            log.debug("env file %s: %s", env_file, ex)
+    cfg = config_mod.load(args.config)
+    if not cfg.edge:
+        cfg.edge = socket.gethostname()
+    code = 0
+    srv = None
+    try:
+        store = cfg.nats_embedded_dir or str(home.data_dir() / "nats")
+        srv = natsd.maybe_start(cfg.nats_url, cfg.nats_embedded, store, cfg.nats_embedded_bin,
+                                os.path.join(store, "nats-server.log"))
+        loop = asyncio.new_event_loop()
+        loop.run_until_complete(App(cfg).run())
+    except Exception:
+        logging.getLogger("cvkit_detect").exception("fatal")
+        code = 1
+    finally:
+        if srv is not None:
+            srv.stop()
+    if pipeline_mod.abandoned:
+        logging.getLogger("cvkit_detect").warning(
+            "exiting without joining %d stuck pipeline(s)", pipeline_mod.abandoned)
+    # Events are flushed and NATS drained. Leave without running GStreamer/HailoRT
+    # finalizers (see App.run) or joining stuck streaming threads.
+    logging.shutdown()
+    sys.stdout.flush()
+    os._exit(code)
+
+
+if __name__ == "__main__":
+    main()

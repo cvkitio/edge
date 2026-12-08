@@ -14,7 +14,7 @@
 //
 // Usage:
 //
-//	cvkit-postproc run --nats nats://edge:4222 --site au01-0 --id postproc-au01-0
+//	cvkit-postproc run --nats nats://edge:4222 --site site1-0 --id postproc-site1-0
 package main
 
 import (

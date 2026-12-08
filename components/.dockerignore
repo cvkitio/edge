@@ -1,0 +1,10 @@
+# Build context is components/ (docker build -f detect/docker/Dockerfile .)
+**/__pycache__
+**/.pytest_cache
+**/*.egg-info
+**/build
+**/.venv*
+**/ci-out
+**/*.mp4
+**/*.onnx
+emd/build*

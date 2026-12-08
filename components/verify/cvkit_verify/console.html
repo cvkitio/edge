@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cvkit console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e0703a' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+:root {
+  --bg: #fbfaf8; --surface: #ffffff; --surface-2: #f3f0eb; --line: #e6e3de;
+  --ink: #1a1d22; --ink-2: #474c55; --ink-3: #626875;
+  --accent: #c0612b; --accent-ink: #ffffff;
+  --good: #1f7a3d; --good-bg: #e3f3e8; --warn: #8a5a00; --warn-bg: #fdf1d8;
+  --bad: #b3261e; --bad-bg: #fbe5e3; --info-bg: #fbeee4;
+  --bar: #c0612b; --bar-track: #ece8e2;
+  --c-kept: #2458d6; --c-rejected: #9aa3ad; --c-unverified: #c98a00; --c-motion: #16807c; --c-alert: #b3261e; --c-hailo: #c2477e; --c-cost: #c0612b;
+  --radius: 10px; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1114; --surface: #161a1f; --surface-2: #1d2228; --line: #262b33;
+    --ink: #e8eaee; --ink-2: #bcc2cb; --ink-3: #9aa1ad;
+    --accent: #ec8a50; --accent-ink: #14100c;
+    --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
+    --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #33231a;
+    --bar: #ec8a50; --bar-track: #262b33; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #ec8a50;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f1114; --surface: #161a1f; --surface-2: #1d2228; --line: #262b33;
+  --ink: #e8eaee; --ink-2: #bcc2cb; --ink-3: #9aa1ad;
+  --accent: #ec8a50; --accent-ink: #14100c;
+  --good: #6fd08f; --good-bg: #16301f; --warn: #f2c063; --warn-bg: #33270f;
+  --bad: #ff8a80; --bad-bg: #3a1a18; --info-bg: #33231a;
+  --bar: #ec8a50; --bar-track: #262b33; --shadow: none; color-scheme: dark; --c-kept: #7ea2ff; --c-rejected: #5c6672; --c-unverified: #e0a84a; --c-motion: #4fc3bf; --c-alert: #ff8a80; --c-hailo: #e87aa8; --c-cost: #ec8a50;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.5 "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased; }
+.mono, .when, .stat .n, td.num, .chart .axis, .age { font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace; }
+header { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line); }
+.bar { max-width: 1280px; margin: 0 auto; padding: 10px 16px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
+.brand svg { width: 24px; height: 24px; color: var(--accent); }
+.brand small { color: var(--accent); font: 500 12px "IBM Plex Mono", ui-monospace, monospace; letter-spacing: .08em;
+  text-transform: uppercase; margin-left: 2px; }
+nav button[aria-selected="true"] { box-shadow: inset 0 -2px 0 var(--accent); }
+nav { display: flex; gap: 4px; flex-wrap: wrap; }
+nav button { border: 0; background: none; color: var(--ink-2); padding: 7px 12px; border-radius: 8px; font: inherit; cursor: pointer; }
+nav button[aria-selected="true"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
+main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+select, input, textarea { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 9px; min-width: 0; }
+input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
+button.btn { font: inherit; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+button.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+button.btn:disabled { opacity: .5; cursor: default; }
+.muted { color: var(--ink-3); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.ev { cursor: pointer; display: flex; flex-direction: column; }
+.ev:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ev.new { animation: ev-new 8s ease-out; }
+@keyframes ev-new { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
+.thumb { aspect-ratio: 16/9; background: var(--surface-2); display: block; width: 100%; object-fit: cover; }
+.ev .body { padding: 10px 12px 12px; display: grid; gap: 4px; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.when { font-variant-numeric: tabular-nums; font-weight: 600; }
+.desc { color: var(--ink-2); font-size: 13.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-2); color: var(--ink-2); white-space: nowrap; }
+.pill.alert { background: var(--bad-bg); color: var(--bad); }
+.pill.real { background: var(--good-bg); color: var(--good); }
+.pill.rejected { background: var(--surface-2); color: var(--ink-3); }
+.pill.unverified { background: var(--warn-bg); color: var(--warn); }
+.pill.hailo { background: var(--surface-2); color: var(--c-hailo); }
+.pill.edge { background: var(--surface-2); color: var(--c-hailo); }
+body.ro .owner-only { display: none !important; }
+.role-badge { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px;
+  border-radius: 5px; background: var(--surface-2); color: var(--ink-2); margin-left: 6px; }
+.switch { display: flex; gap: 10px; align-items: center; font-weight: 600; }
+.switch input { width: 40px; height: 22px; appearance: none; border-radius: 11px; background: var(--bar-track); position: relative;
+  cursor: pointer; border: 0; padding: 0; transition: background .15s; }
+.switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%;
+  background: #fff; transition: left .15s; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+.switch input:checked { background: var(--accent); } .switch input:checked::after { left: 21px; }
+.switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cloud-card { padding: 12px 14px; display: grid; gap: 10px; margin-bottom: 14px; }
+.cloud-card[hidden] { display: none; }
+.cmp td.num, .cmp th.num { white-space: nowrap; }
+.pill.mark { background: var(--info-bg); color: var(--accent); }
+.more { display: flex; justify-content: center; padding: 18px; }
+dialog { border: 0; border-radius: 14px; padding: 0; max-width: min(1100px, calc(100vw - 24px)); width: 100%;
+  background: var(--surface); color: var(--ink); box-shadow: 0 20px 50px rgba(0,0,0,.35); }
+dialog::backdrop { background: rgba(10,12,16,.6); }
+.detail { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); }
+.detail img { width: 100%; display: block; background: #000; }
+.detail .side { padding: 16px; display: grid; gap: 10px; align-content: start; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+.kv dt { color: var(--ink-3); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+.close { position: absolute; right: 10px; top: 8px; }
+@media (max-width: 760px) { .detail { grid-template-columns: 1fr; } }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12.5px; color: var(--ink-3); font-weight: 600; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.meter { height: 8px; border-radius: 4px; background: var(--bar-track); overflow: hidden; min-width: 80px; }
+.meter > span { display: block; height: 100%; border-radius: 4px; background: var(--bar); }
+.meter.warn > span { background: var(--warn); } .meter.bad > span { background: var(--bad); }
+.rule { padding: 14px; display: grid; gap: 10px; }
+.rule .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.rule label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.rule .checks { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.rule .checks label { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 14px; }
+.rule.off { opacity: .6; }
+.stack { display: grid; gap: 12px; }
+.banner { padding: 10px 12px; border-radius: 8px; background: var(--info-bg); color: var(--ink); font-size: 14px; }
+.banner.bad { background: var(--bad-bg); color: var(--bad); }
+.banner.good { background: var(--good-bg); color: var(--good); }
+.scroll { overflow-x: auto; }
+h2 { font-size: 17px; margin: 18px 0 10px; } h2:first-child { margin-top: 0; }
+.empty { padding: 40px 16px; text-align: center; color: var(--ink-3); }
+.site-pick { margin-left: auto; }
+.cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.cam .live { aspect-ratio: 16/9; background: var(--surface-2); display: grid; place-items: center; position: relative; cursor: zoom-in; }
+.cam .live img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam .live .none { color: var(--ink-3); font-size: 13px; padding: 12px; text-align: center; }
+.cam .live .age { position: absolute; right: 6px; bottom: 6px; font-size: 11.5px; padding: 1px 6px; border-radius: 6px;
+  background: rgba(0,0,0,.55); color: #fff; font-variant-numeric: tabular-nums; }
+.cam .body { padding: 10px 12px 12px; display: grid; gap: 6px; }
+.cam .name { font-weight: 600; }
+a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:hover { text-decoration: underline; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
+.stat .n { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.stat .l { font-size: 12.5px; color: var(--ink-3); }
+.chart { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; position: relative; }
+.chart h3 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart .axis { fill: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .grid-l { stroke: var(--line); stroke-width: 1; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); margin: 2px 0 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12.5px; padding: 6px 8px;
+  border-radius: 6px; white-space: nowrap; z-index: 3; box-shadow: var(--shadow); }
+.media { position: relative; background: #000; align-self: start; }
+.media video { width: 100%; display: block; background: #000; }
+.media .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 68px; height: 68px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.85); background: rgba(10,12,16,.55); color: #fff; cursor: pointer; display: grid; place-items: center;
+  padding: 0; transition: background .15s, transform .15s; }
+.media .play svg { width: 30px; height: 30px; fill: currentColor; margin-left: 4px; }
+.media .play:hover { background: rgba(10,12,16,.75); transform: translate(-50%, -50%) scale(1.06); }
+.media .play:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.media [hidden] { display: none !important; }
+#d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
+  background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
+#d-clip-note:empty { display: none; }
+.zoom-dlg { width: auto; max-width: min(1000px, calc(100vw - 24px)); }
+.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; justify-items: center; }
+.zoom #d-zoom-note { font-size: 13px; max-width: 70ch; justify-self: stretch; }
+.zoom img { max-width: 100%; max-height: calc(100vh - 160px); object-fit: contain; image-rendering: auto; border-radius: 8px; background: #000; }
+.dbg td { padding: 6px 8px; font-size: 13.5px; } .dbg td.when { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
+.dbg .k { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
+.dbg .k.event { background: var(--good-bg); color: var(--good); } .dbg .k.track { background: var(--warn-bg); color: var(--warn); }
+.dbg .k.gate { background: var(--info-bg); color: var(--accent); }
+#dbg-dlg { width: min(900px, 96vw); }
+.big-live { width: 100%; display: block; background: #000; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>cvkit <small>console</small><span class="role-badge" id="role-badge" hidden>review only</span></div>
+    <nav role="tablist">
+      <button role="tab" data-tab="events" aria-selected="true">Events</button>
+      <button role="tab" data-tab="cameras">Cameras</button>
+      <button role="tab" data-tab="analytics">Analytics</button>
+      <button role="tab" data-tab="rules">Watch rules</button>
+      <button role="tab" data-tab="storage">Storage</button>
+      <button role="tab" data-tab="health">Health</button>
+    </nav>
+    <select id="site" class="site-pick" aria-label="Site"><option value="">All sites</option></select>
+  </div>
+</header>
+<main>
+  <section id="events">
+    <div class="filters">
+      <select id="f-camera" aria-label="Camera"><option value="">All cameras</option></select>
+      <select id="f-status" aria-label="Verdict">
+        <option value="">Every verdict</option><option value="alert">Alerted</option>
+        <option value="real">Real (incl. alerted)</option><option value="rejected">Rejected by the model</option>
+        <option value="unverified">Unverified</option><option value="hailo">Hailo only (cloud off)</option>
+        <option value="edge">Detected (not checked)</option>
+      </select>
+      <select id="f-label" aria-label="Label">
+        <option value="">Any label</option><option>person</option><option>vehicle</option>
+        <option>bicycle</option><option>animal</option>
+      </select>
+      <select id="f-review" aria-label="Review">
+        <option value="">Reviewed or not</option><option value="none">Not reviewed</option>
+        <option value="false_alarm">Marked false alarm</option><option value="correct">Marked correct</option>
+      </select>
+      <input id="f-day" type="date" aria-label="Day">
+      <span class="muted" id="ev-count"></span> <span class="muted" id="ev-live" style="font-size:13px"></span>
+    </div>
+    <div class="grid" id="ev-grid"></div>
+    <div class="more"><button class="btn" id="ev-more" hidden>Load more</button></div>
+  </section>
+
+  <section id="cameras" hidden>
+    <div class="filters"><span class="muted" id="cam-note">Stills refresh every 5 s while this tab is open. They're decoded on the edge
+      box only when someone is looking.</span></div>
+    <div class="cams" id="cam-grid"></div>
+  </section>
+
+  <section id="analytics" hidden>
+    <div class="card cloud-card" id="cloud-card">
+      <div class="row" style="justify-content:space-between">
+        <label class="switch"><input type="checkbox" id="c-on" role="switch"> <span id="c-on-l">Cloud verification</span></label>
+        <span class="muted" id="c-status" style="font-size:13px"></span>
+      </div>
+      <div class="muted" style="font-size:13.5px" id="c-explain"></div>
+      <div class="row">
+        <label class="row" style="gap:6px;font-size:14px">While off, still check <input id="c-pct" type="number" min="0" max="100" step="1"
+          style="width:70px"> % of detections with the model, only to measure the Hailo (it never changes an alert)</label>
+        <button class="btn primary owner-only" id="c-save">Save</button><span class="muted" id="c-msg" style="font-size:13px"></span>
+      </div>
+    </div>
+    <div class="filters">
+      <select id="a-range" aria-label="Range"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option>
+        <option value="30">Last 30 days</option></select>
+      <select id="a-camera" aria-label="Camera"><option value="">Whole site</option></select>
+      <span class="muted" id="a-note"></span>
+      <span class="legend" style="margin:0 0 0 auto"><span><i style="background:var(--c-kept)"></i>Kept</span>
+        <span><i style="background:var(--c-rejected)"></i>Rejected</span><span><i style="background:var(--c-unverified)"></i>Not checked</span>
+        <span><i style="background:var(--c-hailo)"></i>Hailo only</span></span>
+    </div>
+    <div class="stats" id="a-stats"></div>
+    <div class="stack">
+      <div class="chart" id="a-main"></div>
+      <div class="chart" id="a-motion"></div>
+      <h2 style="margin:6px 0 0">Cloud cost</h2>
+      <div class="stats" id="a-cost-stats" style="margin:0"></div>
+      <div class="chart" id="a-cost"></div>
+      <p class="muted" style="font-size:13px;margin:0" id="a-cost-note"></p>
+      <h2 style="margin:6px 0 0">Hailo alone vs with the cloud</h2>
+      <div class="card scroll"><table class="cmp" id="a-cmp"></table></div>
+      <div class="card scroll"><table class="cmp" id="a-cmp-labels"></table></div>
+      <p class="muted" style="font-size:13px;margin:0">With the cloud on, every detection the model checks also tells you how often the
+        Hailo alone would have been right: that's the "Hailo right" figure, and it's what you'd get with the cloud off. With the cloud off,
+        it comes from the sample checks and your Correct / False alarm marks. Mark a few dozen events in each mode before trusting a
+        difference; the ± range is a 95% interval.</p>
+      <h2 style="margin:6px 0 0">By camera</h2>
+      <div class="multiples" id="a-cams"></div>
+      <h2 style="margin:6px 0 0">Funnel by camera</h2>
+      <div class="card scroll"><table id="a-funnel"></table></div>
+      <p class="muted" style="font-size:13px;margin:0">Motion: times the Tier 0 gate opened (frame sizes only, nothing decoded).
+        Detections: objects YOLO on the Hailo tracked long enough to report. Each detection then goes to the cloud model, which
+        keeps it (real) or rejects it; unverified means the model couldn't be asked. Reviews are your Correct / False alarm marks.</p>
+    </div>
+  </section>
+
+  <section id="rules" hidden>
+    <div class="banner" style="margin-bottom:12px">A verified detection raises an alert (Telegram/ntfy/webhook) when a rule
+      matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.
+      With cloud verification off (Analytics tab), rules match the Hailo's label and its score stands in for the confidence.
+      <span id="rules-ro" hidden><br>This console is review-only: you can see the rules but not change them.</span></div>
+    <div class="stack" id="rule-list"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn owner-only" id="rule-add">Add rule</button>
+      <button class="btn primary owner-only" id="rule-save">Save rules</button>
+      <span id="rule-msg" class="muted"></span>
+    </div>
+  </section>
+
+  <section id="storage" hidden>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <span class="muted" id="st-checked"></span>
+      <button class="btn" id="st-refresh">Check now</button>
+    </div>
+    <div class="card scroll"><table id="st-table"></table></div>
+    <p class="muted" style="font-size:13px">Streams drop their oldest data at their age or size limit, so they level off rather
+      than fill up: "levels off at" is the growth rate times the age limit. Clip folders and disks don't, so they show days left.
+      Anything over <span id="st-warn"></span>% sends one alert a day.</p>
+  </section>
+
+  <section id="health" hidden>
+    <div id="h-leafs-wrap"><h2>Edge links</h2>
+    <div class="card scroll"><table id="h-leafs"></table></div></div>
+    <h2>emd agents</h2>
+    <div class="card scroll"><table id="h-agents"></table></div>
+    <h2>Cameras (Hailo detector)</h2>
+    <div class="card scroll"><table id="h-cams"></table></div>
+    <details style="margin-top:10px"><summary class="muted" id="h-stale-sum"></summary>
+      <div class="card scroll" style="margin-top:8px"><table id="h-stale"></table></div></details>
+  </section>
+</main>
+
+<dialog id="dlg"><div style="position:relative">
+  <button class="btn close" id="dlg-close" aria-label="Close">Close</button>
+  <div class="detail">
+    <div class="media">
+      <img id="d-img" alt="">
+      <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
+      <video id="d-video" controls playsinline hidden></video>
+      <div class="muted" id="d-clip-note"></div>
+    </div>
+    <div class="side">
+      <div class="row" id="d-pills"></div>
+      <div class="when" id="d-when"></div>
+      <div id="d-desc"></div>
+      <dl class="kv" id="d-kv"></dl>
+      <div class="row"><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button>
+        <button class="btn" id="d-debug">What happened</button></div>
+      <div>
+        <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
+        <div class="row">
+          <button class="btn" data-mark="correct">Correct</button>
+          <button class="btn" data-mark="false_alarm">False alarm</button>
+          <button class="btn" data-mark="">Clear</button>
+        </div>
+        <textarea id="d-note" rows="2" placeholder="Note (optional)" style="width:100%;margin-top:8px"></textarea>
+        <div class="muted" id="d-saved" style="font-size:13px"></div>
+        <div class="muted" style="font-size:12.5px;margin-top:6px">Marks are kept with the event: filter on them here, see the false-alarm
+          rate per camera under Analytics, and use them to tune rules and the monthly model benchmark.</div>
+      </div>
+    </div>
+  </div>
+</div></dialog>
+
+<dialog id="d-zoomed" class="zoom-dlg" aria-label="Enlarged detection box"><div style="position:relative">
+  <button class="btn close" id="zoom-close" aria-label="Close">Close</button>
+  <div class="zoom">
+    <div class="muted" id="d-zoom-note"></div>
+    <img id="d-zoom-img" alt="Enlarged detection box" hidden>
+  </div>
+</div></dialog>
+
+<dialog id="dbg-dlg"><div style="position:relative;padding:16px">
+  <button class="btn close" id="dbg-close" aria-label="Close">Close</button>
+  <h2 id="dbg-title" style="margin:0 0 4px">What happened</h2>
+  <div class="row" style="margin-bottom:8px">
+    <select id="dbg-range" aria-label="Time range"><option value="300">Last 5 minutes</option><option value="600" selected>Last 10 minutes</option><option value="900">Last 15 minutes</option></select>
+    <button class="btn" id="dbg-refresh">Refresh</button><span class="muted" id="dbg-note" style="font-size:13px"></span></div>
+  <p class="muted" style="font-size:13px;margin:0 0 8px">Straight from the edge box (it keeps 15 minutes): motion gate, detection slots, what YOLO saw each second,
+    and why each track did or didn't become an event.</p>
+  <div class="scroll"><table id="dbg-table" class="dbg"></table></div>
+</div></dialog>
+
+<dialog id="live-dlg"><div style="position:relative">
+  <button class="btn close" id="live-close" aria-label="Close">Close</button>
+  <img class="big-live" id="live-img" alt="">
+  <div style="padding:10px 16px" class="row"><strong id="live-name"></strong><span class="muted" id="live-age"></span></div>
+</div></dialog>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let TZ = "Australia/Hobart";
+// what this console lets you do (GET /api/me): role owner | reviewer; cloud = cvkit-verify runs here
+let ME = {role: "owner", cloud: true, leafs: true, events_from: "verified"};
+const RO = () => ME.role !== "owner";
+const fmtTime = iso => iso ? new Date(iso).toLocaleString("en-AU", {timeZone: TZ, day: "numeric", month: "short",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}) : "";
+const gb = b => b == null ? "" : b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB";
+const ago = iso => { if (!iso) return "never"; const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 90 ? Math.round(s) + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(await r.text() || r.statusText);
+  return r.status === 204 ? null : r.json();
+}
+
+// ---- tabs
+const tabs = document.querySelectorAll("nav button");
+function show(tab) {
+  tabs.forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== tab);
+  try { localStorage.setItem("cvkit-tab", tab); } catch (e) {}
+  history.replaceState(null, "", "#" + tab);
+  if (tab !== "cameras") stopCams();
+  if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
+  ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
+}
+let FACETS = {cameras: [], sites: [], site_cameras: {}};
+const SITE = () => $("#site").value;
+// friendly names: FACETS.names["<site>/<camera>"]; unnamed cameras show their id
+const camName = (site, cam) => (FACETS.names || {})[site + "/" + cam] || cam;
+const camNameAny = cam => { const n = FACETS.names || {}; const k = Object.keys(n).find(k => k.endsWith("/" + cam) && (!SITE() || k.startsWith(SITE() + "/"))); return k ? n[k] : cam; };
+function camsForSite() { return SITE() ? (FACETS.site_cameras[SITE()] || []) : FACETS.cameras; }
+function fillCameraSelects() {
+  for (const [id, all] of [["f-camera", "All cameras"], ["a-camera", "Whole site"]]) {
+    const cur = $("#" + id).value;
+    $("#" + id).innerHTML = `<option value="">${all}</option>` + camsForSite().map(c => `<option value="${esc(c)}">${esc(camNameAny(c))}</option>`).join("");
+    if (camsForSite().includes(cur)) $("#" + id).value = cur;
+  }
+}
+$("#site").onchange = () => {
+  try { localStorage.setItem("cvkit-site", SITE()); } catch (e) {}
+  fillCameraSelects();
+  const t = document.querySelector('nav button[aria-selected="true"]').dataset.tab; show(t);
+};
+tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
+
+// ---- events
+const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified", hailo: "Hailo only", edge: "Detected"};
+const MARK = {false_alarm: "False alarm", correct: "Correct"};
+let lastId = null, rows = {};
+function filters() {
+  const p = new URLSearchParams();
+  if (SITE()) p.set("site", SITE());
+  for (const [k, id] of [["camera", "f-camera"], ["status", "f-status"], ["label", "f-label"], ["review", "f-review"]])
+    if ($("#" + id).value) p.set(k, $("#" + id).value);
+  const day = $("#f-day").value;
+  if (day) { p.set("since", new Date(day + "T00:00:00").toISOString()); p.set("until", new Date(day + "T23:59:59.999").toISOString()); }
+  return p;
+}
+function card(e) {
+  const lab = (e.verdict && e.verdict.label) || e.claim.label;
+  const conf = e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : "";
+  const el = document.createElement("div");
+  el.className = "card ev"; el.tabIndex = 0; el.dataset.id = e.event_id;
+  el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="/api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 560 : 320}" onerror="this.style.visibility='hidden'">
+    <div class="body">
+      <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera_name || e.camera)}</span></div>
+      <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
+        <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>
+        ${e.review && e.review.mark ? `<span class="pill mark">${MARK[e.review.mark]}</span>` : ""}</div>
+      <div class="desc">${esc((e.verdict && e.verdict.description) || e.reason || "")}</div>
+    </div>`;
+  el.onclick = () => openEvent(e.event_id);
+  el.onkeydown = ev => { if (ev.key === "Enter") openEvent(e.event_id); };
+  return el;
+}
+async function loadEvents(reset) {
+  if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
+  const p = filters(); p.set("limit", 60); if (lastId) p.set("before", lastId);
+  const d = await api("/api/events?" + p);
+  d.events.forEach(e => { rows[e.event_id] = e; $("#ev-grid").appendChild(card(e)); });
+  lastId = d.events.length ? d.events[d.events.length - 1].event_id : lastId;
+  $("#ev-more").hidden = !d.more;
+  $("#ev-count").textContent = `${d.total.toLocaleString()} events kept`;
+  if (!$("#ev-grid").children.length) $("#ev-grid").innerHTML = `<div class="empty">No events match.</div>`;
+}
+// Live: every 15 s while the Events tab is on screen, add new events at the top and update cards whose
+// state changed (pending -> verified). Paused while an event is open or the browser tab is hidden.
+let evTimer = null;
+async function pollEvents() {
+  if ($("#events").hidden || document.hidden || $("#dlg").open) return;
+  let d;
+  try { const p = filters(); p.set("limit", 60); d = await api("/api/events?" + p); }
+  catch (e) { $("#ev-live").textContent = "· live updates paused: " + e.message; return; }
+  const grid = $("#ev-grid"), fresh = [];
+  for (const e of d.events) {
+    const old = rows[e.event_id];
+    if (!old) { fresh.push(e); continue; }
+    if (old.state !== e.state || JSON.stringify(old.review) !== JSON.stringify(e.review) || old.verdict !== e.verdict && JSON.stringify(old.verdict) !== JSON.stringify(e.verdict)) {
+      rows[e.event_id] = e;
+      const el = grid.querySelector(`.ev[data-id="${CSS.escape(e.event_id)}"]`);
+      if (el) el.replaceWith(card(e));
+    }
+  }
+  if (fresh.length) {
+    const empty = grid.querySelector(".empty"); if (empty) empty.remove();
+    const before = grid.scrollHeight, y = window.scrollY;
+    for (const e of fresh.reverse()) { rows[e.event_id] = e; const c = card(e); c.classList.add("new"); grid.prepend(c); }
+    if (y > 50) window.scrollTo(0, y + grid.scrollHeight - before);   // don't jump what you're reading
+  }
+  $("#ev-count").textContent = `${d.total.toLocaleString()} events kept`;
+  $("#ev-live").textContent = `· live, updated ${new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}` +
+    (fresh.length ? ` (${fresh.length} new)` : "");
+}
+function startEventsLive() { clearInterval(evTimer); evTimer = setInterval(pollEvents, 15000); }
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollEvents(); });
+["f-camera", "f-status", "f-label", "f-review", "f-day"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
+$("#ev-more").onclick = () => loadEvents(false);
+
+let current = null;
+function openEvent(id) {
+  const e = rows[id]; current = e;
+  $("#d-img").src = "/api/snapshot/" + encodeURIComponent(id);
+  const v = e.verdict || {};
+  $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
+    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
+  $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera_name || e.camera}`;
+  $("#d-desc").textContent = v.description || e.reason || "";
+  const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
+    ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
+      : e.status === "hailo" ? "cloud off: the Hailo decided" : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
+    ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
+      `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
+    ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
+    ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
+    ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
+  $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
+  $("#d-zoom").disabled = !e.claim.bbox;
+  showSnapshot(); $("#d-clip-note").textContent = "";
+  $("#d-note").value = (e.review && e.review.note) || "";
+  $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
+  $("#dlg").showModal();
+}
+document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
+  const id = current.event_id;
+  try {
+    const doc = await api(`/api/events/${encodeURIComponent(id)}/review`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({mark: b.dataset.mark, note: $("#d-note").value})});
+    current.review = doc && doc.mark !== undefined ? doc : null;
+    $("#d-saved").textContent = b.dataset.mark ? `Saved: ${MARK[b.dataset.mark]}` : "Cleared";
+    const old = document.querySelector(`.ev[data-id="${CSS.escape(id)}"]`);
+    if (old) old.replaceWith(card(current));
+  } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
+});
+// the clip plays in the snapshot's place; showSnapshot puts the still back
+function showSnapshot() {
+  const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
+  $("#d-img").hidden = false; $("#d-clip").hidden = false;
+}
+const zoomDlg = $("#d-zoomed");
+function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
+$("#zoom-close").onclick = closeZoom;
+zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
+$("#d-zoom").onclick = async () => {
+  const id = current.event_id, b = $("#d-zoom");
+  b.disabled = true; b.textContent = "Enlarging…";
+  $("#d-zoom-img").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
+  if (!zoomDlg.open) zoomDlg.showModal();
+  try {
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+    let r;
+    try { r = await fetch(`/api/snapshot/${encodeURIComponent(id)}/zoom`, {signal: ctl.signal}); }
+    catch (e) { throw new Error(e.name === "AbortError" ? "took longer than 30 s; try again" : e.message); }
+    finally { clearTimeout(timer); }
+    if (!r.ok) throw new Error(await r.text());
+    const blob = await r.blob();
+    if (current.event_id !== id) return;
+    const img = $("#d-zoom-img");
+    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob); img.hidden = false;
+    $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
+      "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
+  } catch (err) { if (current.event_id === id) $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; }
+  finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
+};
+$("#d-clip").onclick = () => {
+  const v = $("#d-video"), id = current.event_id;
+  $("#d-clip-note").textContent = "Fetching the clip from the edge box…";
+  v.onloadeddata = () => { $("#d-clip-note").textContent = "";
+    v.title = "Recorded on the edge from before the detection until it ended."; };
+  v.onerror = async () => {
+    if (current.event_id !== id) return;
+    showSnapshot();
+    try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play the clip." : await r.text(); }
+    catch (e) { $("#d-clip-note").textContent = "Couldn't fetch the clip."; }
+  };
+  $("#d-img").hidden = true; $("#d-clip").hidden = true;
+  v.src = `/api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
+};
+$("#d-debug").onclick = () => {
+  const t = new Date(current.ts).getTime() / 1000;
+  if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }
+  openDebug(current.site, current.camera, current.camera_name, t - 120);
+};
+$("#dlg-close").onclick = () => $("#dlg").close();
+$("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
+
+// ---- what happened (edge debug timeline)
+let DBG = null;
+const hms = t => new Date(t * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false});
+function dbgRows(entries) {
+  const rows = []; let run = null;   // collapse quiet detector seconds into one row
+  const flush = () => { if (run) { rows.push([run.t0, "frames", `Detector running, nothing above threshold for ${run.s} s (${run.n} frames)` + (Object.keys(run.low).length ? `; below threshold: ${Object.entries(run.low).map(([l, c]) => l + " " + c).join(", ")}` : "")]); run = null; } };
+  for (const e of entries) {
+    if (e.kind === "frames" && !Object.keys(e.best).length) {
+      if (!run) run = {t0: e.t, s: 0, n: 0, low: {}};
+      run.s++; run.n += e.n; for (const [l, c] of Object.entries(e.low)) run.low[l] = Math.max(run.low[l] || 0, c); continue;
+    }
+    flush();
+    let text = "";
+    if (e.kind === "frames") text = "Saw " + Object.entries(e.best).map(([l, c]) => `${l} ${c}`).join(", ") + (e.tracks.length ? ` (track ${e.tracks.join(", ")})` : "") + ` · ${e.n} frames` + (Object.keys(e.low).length ? `; below threshold: ${Object.entries(e.low).map(([l, c]) => l + " " + c).join(", ")}` : "");
+    else if (e.kind === "gate") text = e.action === "open" ? `Motion gate opened${e.reason ? " (" + e.reason + ")" : ""}, z ${e.z}` : `Motion gate closed after ${e.open_s} s`;
+    else if (e.kind === "slot") text = e.action === "got" ? `Got a detection slot (${e.slot})` : e.action === "released" ? `Gave the detection slot back` : e.action;
+    else if (e.kind === "track") text = `Track ${e.track} ${e.label}: ${e.outcome}`;
+    else if (e.kind === "event") text = `Event ${e.action}: ${e.label} ${e.confidence}`;
+    else if (e.kind === "clip") text = `Clip written (${e.seconds} s)`;
+    rows.push([e.t, e.kind, text]);
+  }
+  flush();
+  return rows;
+}
+async function loadDebug() {
+  const {site, camera, name, since} = DBG;
+  const from = since || Date.now() / 1000 - +$("#dbg-range").value;
+  $("#dbg-note").textContent = "Asking the edge box…";
+  try {
+    const d = await api(`/api/debug/${encodeURIComponent(site)}/${encodeURIComponent(camera)}?since=${from}`);
+    const rows = dbgRows(d.entries).reverse();
+    $("#dbg-table").innerHTML = rows.length ? rows.map(([t, k, text]) => `<tr><td class="when">${esc(hms(t))}</td><td><span class="k ${k}">${esc(k)}</span></td><td>${esc(text)}</td></tr>`).join("")
+      : `<tr><td class="muted">Nothing recorded in this window: the motion gate stayed closed, so the detector didn't run.</td></tr>`;
+    $("#dbg-note").textContent = `${d.entries.length} entries, newest first`;
+  } catch (err) { $("#dbg-table").innerHTML = ""; $("#dbg-note").textContent = "Couldn't get it: " + err.message; }
+}
+function openDebug(site, camera, name, since) {
+  DBG = {site, camera, name, since};
+  $("#dbg-title").textContent = `What happened · ${name || camera}`;
+  $("#dbg-range").disabled = !!since;
+  $("#dbg-dlg").showModal(); loadDebug();
+}
+$("#dbg-range").onchange = loadDebug; $("#dbg-refresh").onclick = loadDebug;
+$("#dbg-close").onclick = () => $("#dbg-dlg").close();
+$("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").close(); };
+
+// ---- cameras
+let camTimer = null, liveTimer = null;
+function stopCams() { clearInterval(camTimer); camTimer = null; }
+function liveUrl(c, w) { return `/api/live/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}?w=${w}&t=${Date.now()}`; }
+async function refreshStill(tile, c, w) {
+  const box = $(".live", tile);
+  try {
+    const r = await fetch(liveUrl(c, w), {cache: "no-store"});
+    if (!r.ok) throw new Error(await r.text());
+    const url = URL.createObjectURL(await r.blob());
+    let img = $("img", box);
+    if (!img) { box.innerHTML = `<img alt="${esc(c.camera)}"><span class="age"></span>`; img = $("img", box); }
+    const old = img.src; img.src = url; if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    const ts = +r.headers.get("X-Frame-Ts");
+    $(".age", box).textContent = ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+  } catch (err) { if (!$("img", box)) box.innerHTML = `<div class="none">No picture: ${esc(err.message)}</div>`; }
+}
+async function loadCameras() {
+  stopCams();
+  const p = SITE() ? "?site=" + encodeURIComponent(SITE()) : "";
+  const d = await api("/api/cameras" + p);
+  const grid = $("#cam-grid"); grid.innerHTML = "";
+  if (!d.cameras.length) { grid.innerHTML = `<div class="empty">No cameras reporting yet (edge heartbeats arrive every 30 s).</div>`; return; }
+  const live = [];
+  for (const c of d.cameras) {
+    const t = document.createElement("div"); t.className = "card cam";
+    const ev = c.last_event;
+    const st = c.state === "playing" ? `<span class="pill real">streaming</span>` :
+      `<span class="pill ${c.live ? "alert" : "unverified"}" title="${esc(c.last_error || "")}">${esc(c.state || "unknown")}</span>`;
+    t.innerHTML = `<div class="live">${c.live ? `<div class="none">Loading…</div>` : `<div class="none">No live still for this camera</div>`}</div>
+      <div class="body">
+        <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
+          <button class="btn rename owner-only" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
+          ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
+        <form class="rename-form row" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
+          <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
+        ${c.name && c.name !== c.camera ? `<div class="muted mono" style="font-size:12px">${esc(c.camera)}</div>` : ""}
+        <div class="row">${st}${c.gate === "open" ? `<span class="pill mark">motion</span>` : ""}
+          ${c.fps != null ? `<span class="muted" style="font-size:13px">${c.fps} fps</span>` : ""}
+          ${c.gate_duty != null ? `<span class="muted" style="font-size:13px">gate open ${Math.round(c.gate_duty * 100)}%</span>` : ""}</div>
+        <div class="muted" style="font-size:13px">${ev ? `Last event <a class="link" data-cam="${esc(c.camera)}">${esc(ev.label)} ${esc(ago(ev.ts))}</a>
+          <span class="pill ${ev.state}">${STATE[ev.state]}</span>` : "No recent events"}</div>
+      </div>`;
+    const a = $("a.link", t); if (a) a.onclick = () => { $("#f-camera").value = c.camera; show("events"); };
+    const dbgBtn = document.createElement("button"); dbgBtn.className = "btn"; dbgBtn.textContent = "What happened";
+    dbgBtn.style.cssText = "padding:2px 8px;font-size:12.5px"; dbgBtn.onclick = () => openDebug(c.site, c.camera, c.name);
+    if (c.live) $(".rename", t).after(dbgBtn);
+    const form = $(".rename-form", t);
+    $(".rename", t).onclick = () => { form.hidden = false; $("input", form).focus(); };
+    $("[data-cancel]", form).onclick = () => { form.hidden = true; };
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      try {
+        await api(`/api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}/name`, {method: "PUT",
+          headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: $("input", form).value})});
+        FACETS = await api("/api/facets"); fillCameraSelects(); loadCameras();
+      } catch (err) { $("input", form).setCustomValidity(err.message); $("input", form).reportValidity(); }
+    };
+    if (c.live) { $(".live", t).onclick = () => openLive(c); live.push([t, c]); }
+    grid.appendChild(t);
+  }
+  // refresh only tiles on screen, at the size they're shown
+  const onScreen = new Set();
+  const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting ? onScreen.add(e.target) : onScreen.delete(e.target)));
+  live.forEach(([t]) => io.observe(t));
+  const tick = () => { if (document.visibilityState === "visible") live.forEach(([t, c]) => {
+    if (onScreen.has(t) || !t.dataset.loaded) { t.dataset.loaded = 1; refreshStill(t, c, Math.min(640, Math.round(t.clientWidth * devicePixelRatio))); } }); };
+  tick(); camTimer = setInterval(tick, 5000);
+}
+function openLive(c) {
+  $("#live-name").textContent = c.name || c.camera; $("#live-img").removeAttribute("src"); $("#live-age").textContent = "";
+  const one = async () => {
+    try {
+      const r = await fetch(liveUrl(c, 1280), {cache: "no-store"});
+      if (!r.ok) throw new Error(await r.text());
+      const old = $("#live-img").src; $("#live-img").src = URL.createObjectURL(await r.blob());
+      if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+      const ts = +r.headers.get("X-Frame-Ts");
+      $("#live-age").textContent = ts ? "frame at " + new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+    } catch (err) { $("#live-age").textContent = "No picture: " + err.message; }
+  };
+  one(); clearInterval(liveTimer); liveTimer = setInterval(one, 2000);
+  $("#live-dlg").showModal();
+}
+$("#live-close").onclick = () => $("#live-dlg").close();
+$("#live-dlg").onclose = () => clearInterval(liveTimer);
+$("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg").close(); };
+
+// ---- analytics
+const SERIES = [["real", "Kept by the model", "--c-kept"], ["rejected", "Rejected by the model", "--c-rejected"],
+  ["unverified", "Not checked", "--c-unverified"], ["hailo_only", "Hailo only (cloud off)", "--c-hailo"]];
+const usd = v => v == null ? "–" : v === 0 ? "$0" : v < 0.01 ? "$" + v.toFixed(4) : v < 10 ? "$" + v.toFixed(2) : "$" + Math.round(v).toLocaleString();
+// share k/n with a 95% Wilson interval, as "83% ±6 (n=120)"
+function share(k, n) {
+  if (!n) return "–";
+  const z = 1.96, p = k / n, d = 1 + z * z / n, c = (p + z * z / (2 * n)) / d, h = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d;
+  return `${Math.round(100 * p)}% <span class="muted">±${Math.round(100 * h)} (n=${n.toLocaleString()})</span>`;
+}
+const fmtBucket = (t, bucket) => new Date(t * 1000).toLocaleString("en-AU", bucket === "day" ?
+  {timeZone: TZ, weekday: "short", day: "numeric", month: "short"} : {timeZone: TZ, weekday: "short", hour: "2-digit", hour12: false});
+function niceMax(v) {   // 4 gridlines at a 1/2/2.5/5 x 10^k step
+  const raw = Math.max(v, 4) / 4, p = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw);
+  return step * 4;
+}
+function niceMaxF(v) {   // like niceMax, for small fractional values (dollars)
+  const raw = v / 4, p = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw) * 4;
+}
+const dayOf = t => new Date(t * 1000).toLocaleDateString("en-AU", {timeZone: TZ, weekday: "short", day: "numeric", month: "short"});
+const hourOf = t => +new Date(t * 1000).toLocaleString("en-AU", {timeZone: TZ, hour: "numeric", hour12: false}) % 24;
+// Stacked bars on one axis. series: [[key,label,cssVar]], data: {key: [..]}; a tooltip per bar.
+function bars(el, title, buckets, bucket, data, series, opts = {}) {
+  const W = opts.w || 760, H = opts.h || 220, L = 40, R = 8, T = 8, B = 22;
+  const n = buckets.length, tot = buckets.map((_, i) => series.reduce((a, [k]) => a + (data[k][i] || 0), 0));
+  const fmt = opts.fmt || (v => Math.round(v).toLocaleString());
+  const max = opts.max || (opts.fmt ? niceMaxF(Math.max(...tot, 1e-6)) : niceMax(Math.max(1, ...tot)));
+  const bw = (W - L - R) / n, gap = n > 60 ? 0.5 : 2, y = v => T + (H - T - B) * (1 - v / max);
+  let svg = "";
+  for (let g = 0; g <= 4; g++) { const v = max * g / 4;
+    svg += `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`; }
+  // x labels: days at local midnight for hourly data (fewer if crowded), every few days for daily data
+  const marks = bucket === "day" ? buckets.map((_, i) => i).filter(i => i % Math.ceil(n / (W / 90)) === 0)
+    : buckets.map((t, i) => i).filter(i => hourOf(buckets[i]) === 0);
+  const keep = new Set(marks.filter((_, j) => j % Math.ceil(marks.length / Math.max(1, Math.floor(W / 90))) === 0));
+  buckets.forEach((t, i) => {
+    let acc = 0; const x = L + i * bw;
+    for (const [k, , c] of series) { const v = data[k][i] || 0; if (!v) continue;
+      const y0 = y(acc), y1 = y(acc + v); acc += v;
+      svg += `<rect x="${x + gap / 2}" y="${y1}" width="${Math.max(0.5, bw - gap)}" height="${Math.max(0.5, y0 - y1 - (acc < tot[i] ? 1 : 0))}" rx="${bw > 8 ? 2 : 0}" fill="var(${c})"/>`; }
+    if (keep.has(i)) svg += `<text class="axis" x="${bucket === "day" ? x + bw / 2 : x}" y="${H - 6}" text-anchor="${bucket === "day" ? "middle" : "start"}">${esc(dayOf(t))}</text>` +
+      (bucket === "day" ? "" : `<line class="grid-l" x1="${x}" x2="${x}" y1="${H - B}" y2="${H - B + 4}"/>`);
+    svg += `<rect data-i="${i}" x="${x}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>`;
+  });
+  el.innerHTML = `<h3>${esc(title)}</h3>` + (opts.legend === false ? "" : `<div class="legend">${series.map(([, l, c]) => `<span><i style="background:var(${c})"></i>${esc(l)}</span>`).join("")}</div>`) +
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${svg}</svg><div class="tip" hidden></div>`;
+  const tip = $(".tip", el), sv = $("svg", el);
+  sv.onmousemove = ev => { const i = ev.target.dataset && ev.target.dataset.i; if (i == null) { tip.hidden = true; return; }
+    tip.innerHTML = `<strong>${esc(fmtBucket(buckets[i], bucket))}</strong><br>` + series.map(([k, l]) => `${esc(l)}: ${opts.fmt ? fmt(data[k][i] || 0) : (data[k][i] || 0).toLocaleString()}`).join("<br>");
+    const r = el.getBoundingClientRect(); tip.hidden = false;
+    tip.style.left = Math.min(ev.clientX - r.left + 12, r.width - tip.offsetWidth - 4) + "px"; tip.style.top = (ev.clientY - r.top + 12) + "px"; };
+  sv.onmouseleave = () => tip.hidden = true;
+}
+async function loadAnalytics() {
+  $("#cloud-card").hidden = !ME.cloud;
+  if (ME.cloud) loadCloud();
+  const days = +$("#a-range").value, bucket = days > 7 ? "day" : "hour";
+  const p = new URLSearchParams({days, bucket}); if (SITE()) p.set("site", SITE()); if ($("#a-camera").value) p.set("camera", $("#a-camera").value);
+  const d = await api("/api/analytics?" + p);
+  const sum = k => d.total[k].reduce((a, b) => a + b, 0);
+  const f = Object.values(d.funnel), fsum = k => f.reduce((a, x) => a + x[k], 0);
+  const stats = [["Motion (gate openings)", sum("motion")], ["Detections (Hailo)", sum("hailo")], ["Kept by the model", sum("real")],
+    ["Rejected by the model", sum("rejected")], ["Alerts", sum("alerts")], ["Marked false alarm", fsum("false_alarm")]];
+  $("#a-stats").innerHTML = stats.map(([l, n]) => `<div class="stat"><div class="n">${n.toLocaleString()}</div><div class="l">${esc(l)}</div></div>`).join("");
+  const where = $("#a-camera").value || (SITE() ? "site " + SITE() : "all sites");
+  bars($("#a-main"), `Detections over time, ${where}, split by what the cloud model decided`, d.buckets, bucket, d.total, SERIES);
+  bars($("#a-motion"), `Motion gate openings (Tier 0), ${where}`, d.buckets, bucket, d.total, [["motion", "Gate openings", "--c-motion"]], {h: 160, legend: false});
+  const cams = Object.entries(d.cameras);
+  const cmax = niceMax(Math.max(1, ...cams.flatMap(([, s]) => d.buckets.map((_, i) => SERIES.reduce((a, [k]) => a + s[k][i], 0)))));
+  $("#a-cams").innerHTML = cams.length ? "" : `<div class="empty">No activity in this range.</div>`;
+  for (const [cam, s] of cams) { const el = document.createElement("div"); el.className = "chart"; $("#a-cams").appendChild(el);
+    bars(el, camNameAny(cam), d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
+  const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
+  $("#a-funnel").innerHTML = `<tr><th>Camera</th><th class="num">Motion</th><th class="num">Detections</th><th class="num">Kept</th>
+    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Hailo only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
+    Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(camNameAny(c))}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
+      <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${x.hailo_only}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
+      <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td><td class="num">${usd(x.cost)}</td>
+      <td class="num">${x.real + x.rejected + x.unverified ? usd(x.cost / (x.real + x.rejected + x.unverified)) : "–"}</td></tr>`).join("");
+  const c = d.cost;
+  $("#a-cost-stats").innerHTML = [["Spent in this range", usd(c.total)], ["Per day", usd(c.per_day)], ["Per 30 days at this rate", usd(c.per_30_days)],
+    ["Per detection (cloud on)", usd(c.per_detection)], ["Per 1,000 detections", usd(c.per_1000_detections)], ["Per model call", usd(c.per_call)], ["Per alert (cloud on)", usd(c.per_alert)], ["Per false alarm it caught", usd(c.per_rejection)],
+    ["Today / daily cap", c.today == null ? "–" : `${usd(c.today)} / ${usd(c.budget_per_day)}`]]
+    .map(([l, n]) => `<div class="stat"><div class="n">${n}</div><div class="l">${esc(l)}</div></div>`).join("");
+  bars($("#a-cost"), `Model cost over time, ${where}`, d.buckets, bucket, d.total, [["cost", "Cost", "--c-cost"]], {h: 160, legend: false, fmt: usd});
+  $("#a-cost-note").textContent = `${c.calls.toLocaleString()} model calls over ${c.days} days` + (c.model ? `, current model ${c.model}` : "") +
+    ". " + c.note + ". With the cloud off, the only spend is the sample checks.";
+  const E = d.effectiveness, cl = E.cloud, ha = E.hailo, g = (o, k) => o[k] || 0;
+  const marked = (k, n) => n ? share(k, n) : `<span class="muted">no marks yet</span>`;
+  $("#a-cmp").innerHTML = `<tr><th></th><th class="num">Cloud on</th><th class="num">Cloud off (Hailo only)</th></tr>
+    <tr><td>Detections</td><td class="num">${g(cl, "events").toLocaleString()}</td><td class="num">${g(ha, "events").toLocaleString()}</td></tr>
+    <tr><td>Alerts sent</td><td class="num">${g(cl, "alerts").toLocaleString()}</td><td class="num">${g(ha, "alerts").toLocaleString()}</td></tr>
+    <tr><td>Hailo right, by the model<br><span class="muted" style="font-size:12.5px">real ÷ checked (cloud off: sample checks)</span></td>
+      <td class="num">${share(g(cl, "real"), g(cl, "checked"))}</td><td class="num">${share(g(ha, "shadow_real"), g(ha, "shadow"))}</td></tr>
+    <tr><td>Right, by your marks<br><span class="muted" style="font-size:12.5px">correct ÷ marked, on what was kept or alerted</span></td>
+      <td class="num">${marked(g(cl, "real_correct"), g(cl, "real_correct") + g(cl, "real_false_alarm"))}</td>
+      <td class="num">${marked(g(ha, "correct"), g(ha, "correct") + g(ha, "false_alarm"))}</td></tr>
+    <tr><td>Real events the model rejected<br><span class="muted" style="font-size:12.5px">rejected but you marked correct</span></td>
+      <td class="num">${g(cl, "rejected_correct")} of ${(g(cl, "rejected_correct") + g(cl, "rejected_false_alarm")).toLocaleString()} marked</td><td class="num muted">n/a</td></tr>
+    <tr><td>Not checked (budget, API down)</td><td class="num">${g(cl, "unverified").toLocaleString()}</td><td class="num muted">n/a</td></tr>
+    <tr><td>Cost</td><td class="num">${usd(g(cl, "cost"))}</td><td class="num">${usd(g(ha, "cost"))}</td></tr>`;
+  const labs = E.labels.filter(x => x.events);
+  $("#a-cmp-labels").innerHTML = `<tr><th>Hailo label</th><th>Mode</th><th class="num">Detections</th><th class="num">Hailo right, by the model</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
+    (labs.length ? labs.map(x => `<tr><td>${esc(x.label)}</td><td>${x.mode === "cloud" ? "cloud on" : "cloud off (sampled)"}</td>
+      <td class="num">${x.events.toLocaleString()}</td><td class="num">${share(x.real || 0, x.checked || 0)}</td>
+      <td class="num">${usd(x.cost || 0)}</td><td class="num">${x.mode === "cloud" ? usd((x.cost || 0) / x.events) : "–"}</td></tr>`).join("")
+      : `<tr><td colspan="6" class="muted">No detections in this range.</td></tr>`);
+  $("#a-note").textContent = Object.keys(d.labels).length ? "Hailo labels: " + Object.entries(d.labels).slice(0, 6).map(([k, v]) => `${k} ${v.toLocaleString()}`).join(", ") : "";
+}
+["a-range", "a-camera"].forEach(id => $("#" + id).onchange = loadAnalytics);
+
+// ---- cloud on/off
+let CLOUD = null;
+function drawCloud() {
+  const c = CLOUD, on = $("#c-on").checked;
+  $("#c-on-l").textContent = on ? "Cloud verification is on" : "Cloud verification is off: Hailo only";
+  $("#c-explain").textContent = on
+    ? "Every Hailo detection is checked by the cloud vision model before it can alert; rejected ones are dropped. Costs money per check (capped per day)."
+    : "Hailo detections alert on their own (rules match on the Hailo's label and score), so expect more false alarms and no spend. Compare the two modes below.";
+  $("#c-pct").disabled = on;
+  const a = c.applied;
+  const pending = a && (a.enabled !== c.enabled || a.sample_pct !== c.sample_pct);
+  $("#c-status").textContent = (c.model ? `Model ${c.model}. ` : "") + (c.spent_today != null ? `Today ${usd(c.spent_today)} of ${usd(c.budget)}. ` : "") +
+    (!a ? "cvkit-verify hasn't reported yet." : pending ? "Saved; cvkit-verify applies it within 15 s." : "In force.");
+}
+async function loadCloud() {
+  try { CLOUD = await api("/api/cloud"); } catch (e) { $("#c-status").textContent = "Couldn't read the setting: " + e.message; return; }
+  $("#c-on").checked = CLOUD.enabled; $("#c-pct").value = CLOUD.sample_pct; drawCloud();
+  if (RO()) { $("#c-on").disabled = true; $("#c-pct").disabled = true; }
+}
+$("#c-on").onchange = drawCloud;
+$("#c-save").onclick = async () => {
+  const on = $("#c-on").checked;
+  if (!on && !confirm("Turn cloud verification off? Hailo detections will alert without a check, so expect more false alarms.")) return;
+  try {
+    const r = await api("/api/cloud", {method: "PUT", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({enabled: on, sample_pct: +$("#c-pct").value || 0})});
+    Object.assign(CLOUD, r); $("#c-msg").textContent = "Saved"; drawCloud();
+  } catch (e) { $("#c-msg").textContent = "Not saved: " + e.message; }
+};
+
+// ---- rules
+const FAMILIES = ["person", "vehicle", "bicycle", "animal"];
+let rules = [], revision = 0, cameras = [];
+function ruleCard(r, i) {
+  const [from, to] = (r.hours || "").split("-");
+  const el = document.createElement("div");
+  el.className = "card rule" + (r.enabled === false ? " off" : "");
+  el.innerHTML = `<div class="row" style="justify-content:space-between">
+      <input data-k="name" value="${esc(r.name)}" aria-label="Rule name" style="font-weight:600;flex:1;min-width:180px">
+      <label class="row" style="gap:6px"><input type="checkbox" data-k="enabled" ${r.enabled === false ? "" : "checked"}> On</label>
+      <button class="btn owner-only" data-del>Delete</button></div>
+    <div class="checks"><span class="muted" style="font-size:13px">Watch for</span>
+      ${FAMILIES.map(f => `<label><input type="checkbox" data-label="${f}" ${r.labels.includes(f) ? "checked" : ""}> ${f}</label>`).join("")}</div>
+    <div class="fields">
+      <label>Cameras (comma separated, * wildcards)<input data-k="cameras" list="cam-list" value="${esc(r.cameras.join(", "))}"></label>
+      <label>From (blank = all day)<input type="time" data-k="from" value="${esc(from || "")}"></label>
+      <label>Until<input type="time" data-k="to" value="${esc(to || "")}"></label>
+      <label>Minimum model confidence<input type="number" min="0" max="1" step="0.05" data-k="min_confidence" value="${r.min_confidence}"></label>
+      <label>Cooldown (minutes)<input type="number" min="0" step="1" data-k="cooldown" value="${Math.round(r.cooldown_s / 60)}"></label>
+    </div>
+    <div class="checks"><label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
+      Also alert when the model couldn't check (budget used, API down)</label></div>`;
+  el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
+  return el;
+}
+function collect() {
+  rules = [...document.querySelectorAll("#rule-list .rule")].map(el => {
+    const g = k => el.querySelector(`[data-k="${k}"]`);
+    const from = g("from").value, to = g("to").value;
+    return {name: g("name").value.trim(), enabled: g("enabled").checked,
+      labels: FAMILIES.filter(f => el.querySelector(`[data-label="${f}"]`).checked),
+      cameras: g("cameras").value.split(",").map(s => s.trim()).filter(Boolean),
+      hours: from && to ? `${from}-${to}` : "", min_confidence: parseFloat(g("min_confidence").value || "0"),
+      cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked};
+  });
+}
+function drawRules() {
+  const list = $("#rule-list"); list.innerHTML = "";
+  if (!document.getElementById("cam-list")) {
+    const dl = document.createElement("datalist"); dl.id = "cam-list"; document.body.appendChild(dl);
+  }
+  $("#cam-list").innerHTML = ["*", ...cameras].map(c => `<option value="${esc(c)}">`).join("");
+  rules.forEach((r, i) => list.appendChild(ruleCard(r, i)));
+  if (RO()) list.querySelectorAll("input").forEach(i => { i.disabled = true; });
+  if (!rules.length) list.innerHTML = `<div class="card empty">No rules: nothing will alert.</div>`;
+}
+async function loadRules() {
+  const [d, f] = await Promise.all([api("/api/rules"), api("/api/facets")]);
+  rules = d.rules; revision = d.revision; cameras = f.cameras; drawRules();
+  $("#rule-msg").textContent = "";
+}
+$("#rule-add").onclick = () => { collect(); rules.push({name: "new rule " + (rules.length + 1), labels: ["person"], cameras: ["*"],
+  hours: "", min_confidence: 0.6, cooldown_s: 300, unverified: true, enabled: true}); drawRules(); };
+$("#rule-save").onclick = async () => {
+  collect();
+  try {
+    const d = await api("/api/rules", {method: "PUT", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({rules, revision})});
+    rules = d.rules; revision = d.revision; drawRules();
+    $("#rule-msg").textContent = "Saved. cvkit-verify applies it within a minute.";
+  } catch (err) { $("#rule-msg").textContent = "Not saved: " + err.message; }
+};
+
+// ---- storage
+async function loadStorage(_, refresh) {
+  const d = await api("/api/storage" + (refresh ? "?refresh=1" : ""));
+  $("#st-warn").textContent = d.warn_pct;
+  $("#st-checked").textContent = d.checked ? "Checked " + ago(d.checked) : "";
+  const head = `<tr><th>Where</th><th>What</th><th>Use</th><th class="num">Used</th><th class="num">Limit</th>
+    <th class="num">Growth</th><th>Outlook</th><th class="num">Items</th></tr>`;
+  $("#st-table").innerHTML = head + d.items.map(it => {
+    if (it.error) return `<tr><td>${esc(it.where)}</td><td>${esc(it.name)}</td><td colspan="6"><span class="pill unverified">unreachable</span> <span class="muted">${esc(it.error)}</span></td></tr>`;
+    const pct = it.pct, cls = pct >= 95 ? "bad" : pct >= d.warn_pct ? "warn" : "";
+    const flag = pct >= d.warn_pct ? ` <span class="pill ${pct >= 95 ? "alert" : "unverified"}">${pct >= 95 ? "full" : "over " + d.warn_pct + "%"}</span>` : "";
+    const outlook = it.steady ? `levels off at ${gb(it.steady)}${it.max_age_days ? ` (${it.max_age_days} d kept)` : ""}` :
+      it.days_left != null ? `${it.days_left} days left` : "";
+    return `<tr><td>${esc(it.where)}</td><td>${esc(it.name)}${it.cameras ? `<div class="muted" style="font-size:12.5px">${esc(it.cameras)}</div>` : ""}</td>
+      <td style="min-width:120px">${pct != null ? `<div class="meter ${cls}" title="${pct}%"><span style="width:${Math.min(100, pct)}%"></span></div><span class="muted" style="font-size:12.5px">${pct}%</span>${flag}` : `<span class="muted">no limit</span>`}</td>
+      <td class="num">${gb(it.bytes)}</td><td class="num">${it.limit ? gb(it.limit) : ""}</td>
+      <td class="num">${it.per_day ? gb(it.per_day) + "/day" : ""}</td><td>${esc(outlook)}</td>
+      <td class="num">${it.messages != null ? it.messages.toLocaleString() : ""}</td></tr>`;
+  }).join("");
+}
+$("#st-refresh").onclick = () => loadStorage(true, true);
+
+// ---- health
+async function loadHealth() {
+  const d = await api("/api/health");
+  $("#h-leafs-wrap").hidden = d.leafs == null;
+  $("#h-leafs").innerHTML = `<tr><th>Edge box</th><th>Address</th><th class="num">Round trip</th><th class="num">Messages in</th><th class="num">Data in</th></tr>` +
+    (!d.leafs ? "" : d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
+      `<tr><td><span class="pill real">linked</span> ${esc(l.name)}</td><td>${esc(l.ip)}</td><td class="num">${esc(String(l.rtt || "").replace(/(\.\d)\d+/, "$1"))}</td>
+       <td class="num">${(l.in_msgs || 0).toLocaleString()}</td><td class="num">${gb(l.in_bytes)}</td></tr>`).join("")
+      : `<tr><td colspan="5"><span class="pill alert">no edge boxes linked</span></td></tr>`);
+  const camHead = `<tr><th>Site</th><th>Camera</th><th>Last event</th><th class="num">Events kept</th></tr>`;
+  const camRow = c => `<tr><td>${esc(c.site)}</td><td>${esc(camName(c.site, c.camera))}</td><td title="${esc(fmtTime(c.last))}">${esc(ago(c.last))}</td>
+      <td class="num">${c.events.toLocaleString()}</td></tr>`;
+  const week = Date.now() - 2 * 86400e3;
+  const recent = d.cameras.filter(c => c.last && new Date(c.last) >= week), stale = d.cameras.filter(c => !(c.last && new Date(c.last) >= week));
+  $("#h-cams").innerHTML = camHead + (recent.map(camRow).join("") || `<tr><td colspan="4" class="muted">No camera has produced an event in 2 days.</td></tr>`);
+  $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
+  $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
+  $("#h-stale-sum").parentElement.hidden = !stale.length;
+  $("#h-agents").innerHTML = `<tr><th>Edge box</th><th>Cameras</th><th class="num">Motion events</th></tr>` +
+    (d.agents.map(a => a.error ? `<tr><td>${esc(a.edge)}</td><td colspan="2"><span class="pill unverified">unreachable</span> <span class="muted">${esc(a.error)}</span></td></tr>` :
+      `<tr><td>${esc(a.edge)}</td><td><span class="pill ${a.connected === a.total ? "real" : a.connected ? "unverified" : "alert"}">${a.connected}/${a.total} connected</span></td>
+       <td class="num">${a.motion_events.toLocaleString()}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None configured.</td></tr>`);
+}
+
+api("/api/me").then(m => { ME = m; }, () => {}).then(() => {
+  document.body.classList.toggle("ro", RO());
+  $("#role-badge").hidden = !RO();
+  $("#rules-ro").hidden = !RO();
+  return api("/api/facets");
+}).then(f => {
+  TZ = f.tz || TZ; FACETS = f;
+  $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
+  $("#site").hidden = f.sites.length < 2 && !f.sites.length;
+  let st = ""; try { st = localStorage.getItem("cvkit-site") || ""; } catch (e) {}
+  if (f.sites.includes(st)) $("#site").value = st;
+  fillCameraSelects();
+}).finally(() => {
+  let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
+  const h = location.hash.slice(1); if (["events", "cameras", "analytics", "rules", "storage", "health"].includes(h)) t = h;
+  show(t);
+});
+</script>
+</body>
+</html>

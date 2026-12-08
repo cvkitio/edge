@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdatomic.h>
@@ -295,54 +296,73 @@ void emd_histogram_observe(emd_histogram_t *h, double v) {
 /* -------------------------------------------------------------------------
  * Prometheus text serialisation
  * ---------------------------------------------------------------------- */
-static int write_labels(char *buf, size_t bufsz,
-                         const struct emd_counter *f,
-                         const metric_series_t *s)
+/* Longest label set: "{" + per label ",name=\"value\"" + "}" + NUL. */
+#define LABELS_MAX (2u + MAX_LABEL_NAMES * (2u * MAX_LABEL_LEN + 4u) + 1u)
+
+/* Append to buf at *off. On truncation *off is pinned at bufsz, so later
+ * appends write nothing and the caller can test *off >= bufsz. buf always
+ * stays NUL-terminated (bufsz > 0). */
+__attribute__((format(printf, 4, 5)))
+static void appendf(char *buf, size_t bufsz, size_t *off, const char *fmt, ...)
 {
-    if (f->nlabels == 0) return 0;
-    int n = snprintf(buf, bufsz, "{");
-    for (uint32_t i = 0; i < f->nlabels; i++) {
-        n += snprintf(buf + n, bufsz - (size_t)n,
-                      "%s%s=\"%s\"",
-                      i ? "," : "",
-                      f->label_names[i],
-                      s->label_values[i]);
+    if (*off >= bufsz) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf + *off, bufsz - *off, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= bufsz - *off) {
+        *off = bufsz;
+        return;
     }
-    n += snprintf(buf + n, bufsz - (size_t)n, "}");
-    return n;
+    *off += (size_t)n;
+}
+
+/* The series' labels, with an optional leading le="..." (histogram bucket). */
+static void write_labels(char *buf, size_t bufsz,
+                         const struct emd_counter *f,
+                         const metric_series_t *s,
+                         const double *le)
+{
+    size_t off = 0;
+    buf[0] = '\0';
+    if (f->nlabels == 0 && le == NULL) return;
+    appendf(buf, bufsz, &off, "{");
+    if (le) appendf(buf, bufsz, &off, "le=\"%g\"", *le);
+    for (uint32_t i = 0; i < f->nlabels; i++) {
+        appendf(buf, bufsz, &off, "%s%s=\"%s\"",
+                (i || le) ? "," : "", f->label_names[i], s->label_values[i]);
+    }
+    appendf(buf, bufsz, &off, "}");
 }
 
 size_t emd_metrics_serialize(char *buf, size_t bufsz) {
     size_t off = 0;
+    if (bufsz == 0) return 0;
+    buf[0] = '\0';
     pthread_mutex_lock(&g_reg.mu);
-    for (uint32_t fi = 0; fi < g_reg.count; fi++) {
+    for (uint32_t fi = 0; fi < g_reg.count && off < bufsz; fi++) {
         struct emd_counter *f = g_reg.families[fi];
         const char *type_str = (f->kind == MF_COUNTER) ? "counter"
                              : (f->kind == MF_GAUGE)   ? "gauge"
                                                         : "histogram";
-        int n = snprintf(buf + off, bufsz - off,
-                         "# HELP %s %s\n# TYPE %s %s\n",
-                         f->name, f->help, f->name, type_str);
-        if (n > 0) off += (size_t)n;
+        appendf(buf, bufsz, &off, "# HELP %s %s\n# TYPE %s %s\n",
+                f->name, f->help, f->name, type_str);
 
         for (uint32_t si = 0; si < MAX_SERIES_PER && off < bufsz; si++) {
             const metric_series_t *s = &f->series[si];
             if (!s->used) continue;
 
-            char lbl[512] = "";
-            write_labels(lbl, sizeof(lbl), f, s);
+            char lbl[LABELS_MAX];
+            write_labels(lbl, sizeof(lbl), f, s, NULL);
 
             if (f->kind == MF_COUNTER) {
                 uint64_t v = atomic_load_explicit(&s->counter_val, memory_order_relaxed);
-                n = snprintf(buf + off, bufsz - off, "%s%s %llu\n",
-                             f->name, lbl, (unsigned long long)v);
-                if (n > 0) off += (size_t)n;
+                appendf(buf, bufsz, &off, "%s%s %llu\n",
+                        f->name, lbl, (unsigned long long)v);
             } else if (f->kind == MF_GAUGE) {
                 double v = bits_to_double(
                     atomic_load_explicit(&s->gauge_bits, memory_order_relaxed));
-                n = snprintf(buf + off, bufsz - off, "%s%s %g\n",
-                             f->name, lbl, v);
-                if (n > 0) off += (size_t)n;
+                appendf(buf, bufsz, &off, "%s%s %g\n", f->name, lbl, v);
             } else {
                 /* histogram */
                 uint64_t cumul = 0;
@@ -350,35 +370,22 @@ size_t emd_metrics_serialize(char *buf, size_t bufsz) {
                     uint64_t bc = atomic_load_explicit(&s->hist.bucket_counts[bi],
                                                        memory_order_relaxed);
                     cumul += bc;
-                    char lbl_le[640];
-                    snprintf(lbl_le, sizeof(lbl_le), "{le=\"%g\"", f->buckets[bi]);
-                    /* append any existing labels */
-                    if (f->nlabels > 0) {
-                        for (uint32_t i = 0; i < f->nlabels; i++) {
-                            char tmp[128];
-                            snprintf(tmp, sizeof(tmp), ",%s=\"%s\"",
-                                     f->label_names[i], s->label_values[i]);
-                            strncat(lbl_le, tmp, sizeof(lbl_le) - strlen(lbl_le) - 1);
-                        }
-                    }
-                    strncat(lbl_le, "}", sizeof(lbl_le) - strlen(lbl_le) - 1);
-                    n = snprintf(buf + off, bufsz - off, "%s_bucket%s %llu\n",
-                                 f->name, lbl_le, (unsigned long long)cumul);
-                    if (n > 0) off += (size_t)n;
+                    char lbl_le[LABELS_MAX + 32];
+                    write_labels(lbl_le, sizeof(lbl_le), f, s, &f->buckets[bi]);
+                    appendf(buf, bufsz, &off, "%s_bucket%s %llu\n",
+                            f->name, lbl_le, (unsigned long long)cumul);
                 }
                 double sum_v = bits_to_double(
                     atomic_load_explicit(&s->hist.sum_bits, memory_order_relaxed));
                 uint64_t cnt = atomic_load_explicit(&s->hist.count, memory_order_relaxed);
-                n = snprintf(buf + off, bufsz - off,
-                             "%s_sum%s %g\n%s_count%s %llu\n",
-                             f->name, lbl, sum_v,
-                             f->name, lbl, (unsigned long long)cnt);
-                if (n > 0) off += (size_t)n;
+                appendf(buf, bufsz, &off, "%s_sum%s %g\n%s_count%s %llu\n",
+                        f->name, lbl, sum_v, f->name, lbl, (unsigned long long)cnt);
             }
         }
     }
     pthread_mutex_unlock(&g_reg.mu);
-    return off;
+    /* Truncated: the buffer holds bufsz - 1 characters and a NUL. */
+    return off < bufsz ? off : bufsz - 1;
 }
 
 /* -------------------------------------------------------------------------
