@@ -245,7 +245,9 @@ def test_cameras_rename_and_what_happened(server, page):
     page.wait_for_selector(".cam")
     assert "Parking area" in page.locator("#cam-grid").inner_text()
     tile = page.locator(".cam", has_text="hik-2386")
+    assert not tile.locator(".rename-form").is_visible()                  # hidden until Rename is clicked
     tile.locator("button.rename").click()
+    assert tile.locator(".rename-form").is_visible()
     tile.locator(".rename-form input").fill("Front door")
     tile.locator(".rename-form button[type=submit]").click()
     page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('Front door')")
@@ -387,6 +389,7 @@ def test_viewer_sees_events_but_no_review_zoom_or_change_controls(demo_server, p
     page.click('nav button[data-tab="cameras"]')
     page.wait_for_selector(".cam")
     assert not page.locator("button.rename").first.is_visible()
+    assert not page.locator(".rename-form").first.is_visible()           # its Save/Cancel form too
     page.click('nav button[data-tab="rules"]')
     page.wait_for_selector("section#rules:not([hidden])")
     assert not page.locator("#rule-save").is_visible() and "read-only" in page.locator("#rules-ro").inner_text()

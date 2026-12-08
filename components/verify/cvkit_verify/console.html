@@ -94,7 +94,7 @@ body.viewer .reviewer-up { display: none !important; }
 .switch input:checked { background: var(--accent); } .switch input:checked::after { left: 21px; }
 .switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cloud-card { padding: 12px 14px; display: grid; gap: 10px; margin-bottom: 14px; }
-.cloud-card[hidden] { display: none; }
+.cloud-card[hidden], .rename-form[hidden] { display: none; }
 .cmp td.num, .cmp th.num { white-space: nowrap; }
 .pill.mark { background: var(--info-bg); color: var(--accent); }
 .more { display: flex; justify-content: center; padding: 18px; }
@@ -653,7 +653,7 @@ async function loadCameras() {
         <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
           <button class="btn rename owner-only" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
           ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
-        <form class="rename-form row" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
+        <form class="rename-form row owner-only" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
           <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
         ${c.name && c.name !== c.camera ? `<div class="muted mono" style="font-size:12px">${esc(c.camera)}</div>` : ""}
         <div class="row">${st}${c.gate === "open" ? `<span class="pill mark">motion</span>` : ""}
