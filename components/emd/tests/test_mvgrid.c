@@ -429,6 +429,78 @@ static void test_median_with_many_equal_values(void **state)
     free(v);
 }
 
+/* HEVC prediction units larger than 16x16 become 16x16 tiles; H.264 blocks
+ * pass through. */
+static void test_tiles(void **state)
+{
+    (void)state;
+    emd_mv_t t[16];
+    /* H.264 sizes: one vector, area in macroblocks */
+    assert_int_equal(emd_mv_tile_count(16, 16), 1);
+    assert_int_equal(emd_mv_tile(40, 24, 8, 4, 1.5f, -2.0f, t), 1);
+    assert_int_equal(t[0].x, 40);
+    assert_int_equal(t[0].y, 24);
+    assert_float_equal(t[0].area, 32.0f / 256.0f, 1e-6);
+    assert_float_equal(t[0].dx, 1.5f, 0);
+    /* a 64x64 PU centred at (96, 64): 16 tiles centred 8 px into each 16x16 */
+    assert_int_equal(emd_mv_tile_count(64, 64), 16);
+    assert_int_equal(emd_mv_tile(96, 64, 64, 64, 3.0f, 0.5f, t), 16);
+    float area = 0.0f;
+    for (int i = 0; i < 16; i++) {
+        assert_int_equal(t[i].x, 64 + 16 * (i % 4) + 8);
+        assert_int_equal(t[i].y, 32 + 16 * (i / 4) + 8);
+        assert_float_equal(t[i].dx, 3.0f, 0);
+        assert_float_equal(t[i].dy, 0.5f, 0);
+        area += t[i].area;
+    }
+    assert_float_equal(area, 16.0f, 1e-6);   /* the weight is unchanged in total */
+    /* AMP 32x8 (2NxnU of a 32x32 CU) at (16, 4): two 16x8 tiles */
+    assert_int_equal(emd_mv_tile(16, 4, 32, 8, 1.0f, 1.0f, t), 2);
+    assert_int_equal(t[0].x, 8);
+    assert_int_equal(t[1].x, 24);
+    assert_int_equal(t[0].y, 4);
+    assert_float_equal(t[0].area + t[1].area, 1.0f, 1e-6);
+    /* 24-wide (AMP 3/4 of 32): a 16 and an 8 */
+    assert_int_equal(emd_mv_tile(12, 16, 24, 32, 0.0f, 0.0f, t), 4);
+    assert_int_equal(t[0].x, 8);
+    assert_int_equal(t[1].x, 20);
+    assert_float_equal(t[1].area, 8.0f * 16.0f / 256.0f, 1e-6);
+    /* a degenerate block carries no weight */
+    assert_int_equal(emd_mv_tile(5, 5, 0, 64, 1.0f, 1.0f, t), 4);
+    for (int i = 0; i < 4; i++) assert_float_equal(t[i].area, 0.0f, 0);
+    /* centres past int16 are clamped, not wrapped */
+    assert_int_equal(emd_mv_tile(40000, -40000, 16, 16, 0.0f, 0.0f, t), 1);
+    assert_int_equal(t[0].x, INT16_MAX);
+    assert_int_equal(t[0].y, INT16_MIN);
+}
+
+/* A 64x64 PU moving across a 640x360 grid (20 px cells) reaches every cell
+ * it covers once tiled; binned by its centre it would reach one. */
+static void test_tiled_pu_reaches_every_cell_it_covers(void **state)
+{
+    (void)state;
+    emd_mvcfg_t cfg;
+    emd_mvcfg_default(&cfg);
+    cfg.global_comp = false;
+    emd_mvgrid_t *g = emd_mvgrid_create(&cfg, 640, 360);
+    emd_mv_t t[16];
+    for (int f = 0; f < 40; f++) {
+        uint32_t n = emd_mv_tile(320, 180, 64, 64, 4.0f, 0.0f, t);
+        assert_int_equal(emd_mvgrid_add(g, f * 0.1, t, n), 0);
+    }
+    uint8_t cls[32 * 18];
+    float eff[32 * 18];
+    uint32_t uw[32 * 18];
+    emd_mvclasses_t c = { .cap = 32 * 18, .cls = cls, .eff = eff, .uwork = uw };
+    assert_int_equal(emd_mvgrid_classes(g, &c), 1);
+    emd_mvsummary_t s;
+    emd_mvclasses_summary(&c, &s);
+    /* x 288..352 and y 148..212 cover columns 14..17 and rows 7..10 */
+    assert_int_equal(s.travel, 16);
+    assert_int_equal(s.travel_blob, 16);
+    emd_mvgrid_destroy(g);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -442,6 +514,8 @@ int main(void)
         cmocka_unit_test(test_window_expiry_and_running_sums),
         cmocka_unit_test(test_score_box_edges_and_blobs),
         cmocka_unit_test(test_median_with_many_equal_values),
+        cmocka_unit_test(test_tiles),
+        cmocka_unit_test(test_tiled_pu_reaches_every_cell_it_covers),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

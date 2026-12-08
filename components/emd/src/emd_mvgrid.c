@@ -54,6 +54,54 @@ void emd_mvcfg_default(emd_mvcfg_t *cfg)
     cfg->sync           = false;
 }
 
+/* ---- tiles ------------------------------------------------------------- */
+
+static uint32_t tiles_along(uint32_t n)
+{
+    return n > EMD_MV_TILE ? (n + EMD_MV_TILE - 1) / EMD_MV_TILE : 1;
+}
+
+static int16_t clamp16(int32_t v)
+{
+    return (int16_t)(v < INT16_MIN ? INT16_MIN : v > INT16_MAX ? INT16_MAX : v);
+}
+
+uint32_t emd_mv_tile_count(uint32_t w, uint32_t h)
+{
+    return tiles_along(w) * tiles_along(h);
+}
+
+uint32_t emd_mv_tile(int32_t cx, int32_t cy, uint32_t w, uint32_t h, float dx, float dy,
+                     emd_mv_t *out)
+{
+    const uint32_t nx = tiles_along(w), ny = tiles_along(h);
+    const float mb = (float)(EMD_MV_TILE * EMD_MV_TILE);
+    if (nx == 1 && ny == 1) {
+        out[0] = (emd_mv_t){ .x = clamp16(cx), .y = clamp16(cy), .dx = dx, .dy = dy,
+                             .area = (float)w * (float)h / mb };
+        return 1;
+    }
+    /* the block's top-left corner; libavcodec puts dst at x0 + w / 2 */
+    const int32_t x0 = cx - (int32_t)(w / 2), y0 = cy - (int32_t)(h / 2);
+    uint32_t k = 0;
+    for (uint32_t ty = 0; ty < ny; ty++) {
+        uint32_t th = h - ty * EMD_MV_TILE < EMD_MV_TILE ? h - ty * EMD_MV_TILE : EMD_MV_TILE;
+        if (ny == 1) th = h;
+        for (uint32_t tx = 0; tx < nx; tx++) {
+            uint32_t tw = w - tx * EMD_MV_TILE < EMD_MV_TILE ? w - tx * EMD_MV_TILE : EMD_MV_TILE;
+            if (nx == 1) tw = w;
+            out[k++] = (emd_mv_t){
+                .x    = clamp16(x0 + (int32_t)(tx * EMD_MV_TILE + tw / 2)),
+                .y    = clamp16(y0 + (int32_t)(ty * EMD_MV_TILE + th / 2)),
+                .dx   = dx,
+                .dy   = dy,
+                .area = (float)tw * (float)th / mb,
+            };
+        }
+    }
+    return k;
+}
+
 emd_mvgrid_t *emd_mvgrid_create(const emd_mvcfg_t *cfg, uint32_t width, uint32_t height)
 {
     if (!cfg || width == 0 || height == 0 || cfg->grid_w == 0 || cfg->grid_w > 1024 ||

@@ -78,6 +78,11 @@ void emd_mvprobe_destroy(emd_mvprobe_t *p);
 /* Whether this libavcodec can give motion vectors for the codec. */
 bool emd_mvprobe_codec_supported(emd_mvcodec_t codec);
 
+/* The libavcodec this library runs on, for logs: "libavcodec 61.19.101,
+ * LGPL version 2.1 or later" (the version and licence it reports at run
+ * time, which is what decides what the process loaded). */
+void emd_mvprobe_libav(char *buf, size_t bufsz);
+
 /* --- ingest thread ------------------------------------------------------- */
 
 /* Gate opened at `now` (seconds, any monotonic-enough clock): reset the

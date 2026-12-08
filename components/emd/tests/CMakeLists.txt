@@ -97,7 +97,8 @@ if(EMD_HAVE_MVPROBE)
     set_tests_properties(test_mvprobe PROPERTIES
         ENVIRONMENT "LD_LIBRARY_PATH=${LIBAV_LIBRARY_DIRS}")
     target_compile_definitions(test_mvprobe PRIVATE
-        MVPROBE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mvprobe/walker_320x180.h264")
+        MVPROBE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mvprobe/walker_320x180.h264"
+        MVPROBE_FIXTURE_H265="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mvprobe/walker_320x180.h265")
 
     # Benchmark tool (not a test): decode a clip, print ns/frame and costs.
     add_executable(bench_mvprobe bench_mvprobe.c)
