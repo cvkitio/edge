@@ -121,3 +121,26 @@ def test_relearn_off_by_default_keeps_old_behaviour(lib):
     for i in range(400):
         g.feed(t, 600 + (i * 37) % 300, False); t += 0.1
     assert g.relearns == 0 and g.is_open                           # held open until max_open_s
+
+
+def test_periodic_single_frames_do_not_hold_gate_open(lib):
+    """Axis streams: the first P-frame after each keyframe (and another mid-GOP) is several times the quiet
+    floor. One such frame a second must not hold an open gate until max_open_s; only a run of frames, the
+    same evidence that opens it, keeps it open."""
+    g = MotionGate(GateConfig(hold_s=3.0), lib)
+    def gop(t, burst=False):
+        sizes = [60000, 330, 60, 210, 55, 50, 48, 46, 50, 47]
+        if burst:
+            sizes[2:8] = [4000] * 6
+        for i, n in enumerate(sizes):
+            g.feed(t + i / 10, n, i == 0)
+    t = 0.0
+    for _ in range(30):
+        gop(t); t += 1
+    assert not g.is_open
+    gop(t, burst=True); t += 1        # someone walks through
+    assert g.is_open
+    for _ in range(10):
+        gop(t); t += 1
+    assert not g.is_open and g.total_open(t) < 6
+

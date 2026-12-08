@@ -55,6 +55,12 @@ RUN python3 -m venv /opt/cvkit/pyav && curl -fsSL -o av.tar.gz \
     && /opt/cvkit/pyav/bin/pip install --no-cache-dir "cython>=3.0.11,<4" setuptools \
     && LDFLAGS=-Wl,-rpath,/opt/cvkit/ffmpeg/lib /opt/cvkit/pyav/bin/pip wheel --no-build-isolation --no-deps \
          -w /wheels ./av.tar.gz
+# Motion-vector probe (motionvectors.py): emd_mvgrid.c + emd_mvprobe.c against the LGPL libavcodec above.
+COPY emd/include /src/emd/include
+COPY emd/src/emd_mvgrid.c emd/src/emd_mvprobe.c /src/emd/
+RUN gcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -shared -fPIC -I /src/emd/include \
+      /src/emd/emd_mvgrid.c /src/emd/emd_mvprobe.c $(pkg-config --cflags --libs libavcodec libavutil) \
+      -Wl,-rpath,/opt/cvkit/ffmpeg/lib -lm -pthread -o /libemd_mvprobe.so
 
 # ---- GStreamer plugins the pipeline uses, copied out of the Debian packages ------------------------------
 FROM ${DEBIAN} AS gstplugins
@@ -93,6 +99,7 @@ COPY --from=av /opt/cvkit/gst/lib/gstreamer-1.0 /opt/cvkit/gst/lib/gstreamer-1.0
 COPY --from=av /wheels /tmp/wheels
 COPY --from=gstplugins /out /opt/cvkit/gst/plugins
 COPY --from=native /libemd_inspector.so /opt/cvkit/lib/libemd_inspector.so
+COPY --from=av /libemd_mvprobe.so /opt/cvkit/lib/libemd_mvprobe.so
 COPY --from=native /nats/nats-server /usr/local/bin/nats-server
 COPY --from=native /nats/LICENSE /usr/share/doc/nats-server/LICENSE
 COPY detect/docker/requirements.lock /tmp/pins.txt

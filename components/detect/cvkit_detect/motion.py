@@ -15,8 +15,9 @@ for Tier 1 (decode + Hailo):
 - opens when the inspector raises MOTION (a burst against its running mean),
   or when on_threshold P-frames in a row sit well above the scene's quiet
   floor;
-- stays open while either keeps signalling, and while Tier 1 is still
-  tracking something that moves;
+- stays open while either keeps signalling (for the floor rule, a run of
+  on_threshold frames, not one: Axis streams carry a larger P-frame after
+  every keyframe), and while Tier 1 is still tracking something that moves;
 - closes hold_s after the last of those, or after max_open_s regardless (a
   permanent scene change such as lights coming on must not hold the Hailo).
 """
@@ -116,6 +117,10 @@ class GateConfig:
     relearn_idle_s: float = 0.0    # >0: open this long with no moving Tier 1 track -> the scene is busy with
                                    # something YOLO ignores (trees in wind, rain): close and raise the floor
     relearn_pct: float = 0.9       # ...to this percentile of the recent P-frame sizes
+    mv_confirm_blob: int = 0       # >0: while the gate is open, feed Tier 1 only once the motion vectors show a
+                                   # travelling blob of this many grid cells (trees, grass, water sway or jitter;
+                                   # people and cars travel). Needs [mv]; costs ~2 s of delay after the gate opens
+    mv_confirm_hold_s: float = 4.0 # ...and keep feeding it this long after the last such blob or moving track
     unexpected_idr: bool = False   # treat back-to-back IDRs as motion (off: Axis inserts them)
     trace_dir: str = ""            # if set, append per-frame t,bytes,key,z,gate CSV per camera
 
@@ -212,7 +217,7 @@ class MotionGate:
                 else:
                     self.floor += c.floor_rise * (nbytes - self.floor)
             self._above = self._above + 1 if above else 0
-        if signal or raised or above:
+        if signal or raised or self._above >= c.on_threshold:
             self.last_motion = now
         if not self.is_open:
             floor_open = self._above >= c.on_threshold

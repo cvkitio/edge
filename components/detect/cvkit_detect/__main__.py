@@ -146,6 +146,7 @@ class App:
                     "frames": c.stats.frames,
                     "tier1_frames": c.stats.tier1_frames,
                     "slot_waits": c.waits,
+                    **({"mv_gated": c.tier1_gated} if c.gcfg.mv_confirm_blob > 0 else {}),
                     "events": c.stats.events,
                     "restarts": c.stats.restarts,
                     "source_size": c.stats.source_size,
