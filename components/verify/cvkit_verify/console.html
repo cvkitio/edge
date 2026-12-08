@@ -429,7 +429,7 @@ function card(e) {
   const conf = e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : "";
   const el = document.createElement("div");
   el.className = "card ev"; el.tabIndex = 0; el.dataset.id = e.event_id;
-  el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="/api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 560 : 320}" onerror="this.style.visibility='hidden'">
+  el.innerHTML = `<img class="thumb" loading="lazy" alt="" src="api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 560 : 320}" onerror="this.style.visibility='hidden'">
     <div class="body">
       <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera_name || e.camera)}</span></div>
       <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
@@ -444,7 +444,7 @@ function card(e) {
 async function loadEvents(reset) {
   if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
   const p = filters(); p.set("limit", 60); if (lastId) p.set("before", lastId);
-  const d = await api("/api/events?" + p);
+  const d = await api("api/events?" + p);
   d.events.forEach(e => { rows[e.event_id] = e; $("#ev-grid").appendChild(card(e)); });
   lastId = d.events.length ? d.events[d.events.length - 1].event_id : lastId;
   $("#ev-more").hidden = !d.more;
@@ -457,7 +457,7 @@ let evTimer = null;
 async function pollEvents() {
   if ($("#events").hidden || document.hidden || $("#dlg").open) return;
   let d;
-  try { const p = filters(); p.set("limit", 60); d = await api("/api/events?" + p); }
+  try { const p = filters(); p.set("limit", 60); d = await api("api/events?" + p); }
   catch (e) { $("#ev-live").textContent = "· live updates paused: " + e.message; return; }
   const grid = $("#ev-grid"), fresh = [];
   for (const e of d.events) {
@@ -487,7 +487,7 @@ $("#ev-more").onclick = () => loadEvents(false);
 let current = null;
 function openEvent(id) {
   const e = rows[id]; current = e;
-  $("#d-img").src = "/api/snapshot/" + encodeURIComponent(id);
+  $("#d-img").src = "api/snapshot/" + encodeURIComponent(id);
   const v = e.verdict || {};
   $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
     (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
@@ -511,7 +511,7 @@ function openEvent(id) {
 document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
   const id = current.event_id;
   try {
-    const doc = await api(`/api/events/${encodeURIComponent(id)}/review`, {method: "POST",
+    const doc = await api(`api/events/${encodeURIComponent(id)}/review`, {method: "POST",
       headers: {"Content-Type": "application/json"}, body: JSON.stringify({mark: b.dataset.mark, note: $("#d-note").value})});
     current.review = doc && doc.mark !== undefined ? doc : null;
     $("#d-saved").textContent = b.dataset.mark ? `Saved: ${MARK[b.dataset.mark]}` : "Cleared";
@@ -536,7 +536,7 @@ $("#d-zoom").onclick = async () => {
   try {
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
     let r;
-    try { r = await fetch(`/api/snapshot/${encodeURIComponent(id)}/zoom`, {signal: ctl.signal}); }
+    try { r = await fetch(`api/snapshot/${encodeURIComponent(id)}/zoom`, {signal: ctl.signal}); }
     catch (e) { throw new Error(e.name === "AbortError" ? "took longer than 30 s; try again" : e.message); }
     finally { clearTimeout(timer); }
     if (!r.ok) throw new Error(await r.text());
@@ -558,11 +558,11 @@ $("#d-clip").onclick = () => {
   v.onerror = async () => {
     if (current.event_id !== id) return;
     showSnapshot();
-    try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play the clip." : await r.text(); }
+    try { const r = await fetch(`api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play the clip." : await r.text(); }
     catch (e) { $("#d-clip-note").textContent = "Couldn't fetch the clip."; }
   };
   $("#d-img").hidden = true; $("#d-clip").hidden = true;
-  v.src = `/api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
+  v.src = `api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
 };
 $("#d-debug").onclick = () => {
   const t = new Date(current.ts).getTime() / 1000;
@@ -602,7 +602,7 @@ async function loadDebug() {
   const from = since || Date.now() / 1000 - +$("#dbg-range").value;
   $("#dbg-note").textContent = "Asking the edge box…";
   try {
-    const d = await api(`/api/debug/${encodeURIComponent(site)}/${encodeURIComponent(camera)}?since=${from}`);
+    const d = await api(`api/debug/${encodeURIComponent(site)}/${encodeURIComponent(camera)}?since=${from}`);
     const rows = dbgRows(d.entries).reverse();
     $("#dbg-table").innerHTML = rows.length ? rows.map(([t, k, text]) => `<tr><td class="when">${esc(hms(t))}</td><td><span class="k ${k}">${esc(k)}</span></td><td>${esc(text)}</td></tr>`).join("")
       : `<tr><td class="muted">Nothing recorded in this window: the motion gate stayed closed, so the detector didn't run.</td></tr>`;
@@ -622,7 +622,7 @@ $("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").c
 // ---- cameras
 let camTimer = null, liveTimer = null;
 function stopCams() { clearInterval(camTimer); camTimer = null; }
-function liveUrl(c, w) { return `/api/live/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}?w=${w}&t=${Date.now()}`; }
+function liveUrl(c, w) { return `api/live/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}?w=${w}&t=${Date.now()}`; }
 async function refreshStill(tile, c, w) {
   const box = $(".live", tile);
   try {
@@ -639,7 +639,7 @@ async function refreshStill(tile, c, w) {
 async function loadCameras() {
   stopCams();
   const p = SITE() ? "?site=" + encodeURIComponent(SITE()) : "";
-  const d = await api("/api/cameras" + p);
+  const d = await api("api/cameras" + p);
   const grid = $("#cam-grid"); grid.innerHTML = "";
   if (!d.cameras.length) { grid.innerHTML = `<div class="empty">No cameras reporting yet (edge heartbeats arrive every 30 s).</div>`; return; }
   const live = [];
@@ -672,9 +672,9 @@ async function loadCameras() {
     form.onsubmit = async ev => {
       ev.preventDefault();
       try {
-        await api(`/api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}/name`, {method: "PUT",
+        await api(`api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}/name`, {method: "PUT",
           headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: $("input", form).value})});
-        FACETS = await api("/api/facets"); fillCameraSelects(); loadCameras();
+        FACETS = await api("api/facets"); fillCameraSelects(); loadCameras();
       } catch (err) { $("input", form).setCustomValidity(err.message); $("input", form).reportValidity(); }
     };
     if (c.live) { $(".live", t).onclick = () => openLive(c); live.push([t, c]); }
@@ -767,7 +767,7 @@ async function loadAnalytics() {
   if (ME.cloud) loadCloud();
   const days = +$("#a-range").value, bucket = days > 7 ? "day" : "hour";
   const p = new URLSearchParams({days, bucket}); if (SITE()) p.set("site", SITE()); if ($("#a-camera").value) p.set("camera", $("#a-camera").value);
-  const d = await api("/api/analytics?" + p);
+  const d = await api("api/analytics?" + p);
   const sum = k => d.total[k].reduce((a, b) => a + b, 0);
   const f = Object.values(d.funnel), fsum = k => f.reduce((a, x) => a + x[k], 0);
   const stats = [["Motion (gate openings)", sum("motion")], ["Detections (Hailo)", sum("hailo")], ["Kept by the model", sum("real")],
@@ -835,7 +835,7 @@ function drawCloud() {
     (!a ? "cvkit-verify hasn't reported yet." : pending ? "Saved; cvkit-verify applies it within 15 s." : "In force.");
 }
 async function loadCloud() {
-  try { CLOUD = await api("/api/cloud"); } catch (e) { $("#c-status").textContent = "Couldn't read the setting: " + e.message; return; }
+  try { CLOUD = await api("api/cloud"); } catch (e) { $("#c-status").textContent = "Couldn't read the setting: " + e.message; return; }
   $("#c-on").checked = CLOUD.enabled; $("#c-pct").value = CLOUD.sample_pct; drawCloud();
   if (RO()) { $("#c-on").disabled = true; $("#c-pct").disabled = true; }
 }
@@ -844,7 +844,7 @@ $("#c-save").onclick = async () => {
   const on = $("#c-on").checked;
   if (!on && !confirm("Turn cloud verification off? Hailo detections will alert without a check, so expect more false alarms.")) return;
   try {
-    const r = await api("/api/cloud", {method: "PUT", headers: {"Content-Type": "application/json"},
+    const r = await api("api/cloud", {method: "PUT", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({enabled: on, sample_pct: +$("#c-pct").value || 0})});
     Object.assign(CLOUD, r); $("#c-msg").textContent = "Saved"; drawCloud();
   } catch (e) { $("#c-msg").textContent = "Not saved: " + e.message; }
@@ -897,7 +897,7 @@ function drawRules() {
   if (!rules.length) list.innerHTML = `<div class="card empty">No rules: nothing will alert.</div>`;
 }
 async function loadRules() {
-  const [d, f] = await Promise.all([api("/api/rules"), api("/api/facets")]);
+  const [d, f] = await Promise.all([api("api/rules"), api("api/facets")]);
   rules = d.rules; revision = d.revision; cameras = f.cameras; drawRules();
   $("#rule-msg").textContent = "";
 }
@@ -906,7 +906,7 @@ $("#rule-add").onclick = () => { collect(); rules.push({name: "new rule " + (rul
 $("#rule-save").onclick = async () => {
   collect();
   try {
-    const d = await api("/api/rules", {method: "PUT", headers: {"Content-Type": "application/json"},
+    const d = await api("api/rules", {method: "PUT", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({rules, revision})});
     rules = d.rules; revision = d.revision; drawRules();
     $("#rule-msg").textContent = "Saved. cvkit-verify applies it within a minute.";
@@ -915,7 +915,7 @@ $("#rule-save").onclick = async () => {
 
 // ---- storage
 async function loadStorage(_, refresh) {
-  const d = await api("/api/storage" + (refresh ? "?refresh=1" : ""));
+  const d = await api("api/storage" + (refresh ? "?refresh=1" : ""));
   $("#st-warn").textContent = d.warn_pct;
   $("#st-checked").textContent = d.checked ? "Checked " + ago(d.checked) : "";
   const head = `<tr><th>Where</th><th>What</th><th>Use</th><th class="num">Used</th><th class="num">Limit</th>
@@ -937,7 +937,7 @@ $("#st-refresh").onclick = () => loadStorage(true, true);
 
 // ---- health
 async function loadHealth() {
-  const d = await api("/api/health");
+  const d = await api("api/health");
   $("#h-leafs-wrap").hidden = d.leafs == null;
   $("#h-leafs").innerHTML = `<tr><th>Edge box</th><th>Address</th><th class="num">Round trip</th><th class="num">Messages in</th><th class="num">Data in</th></tr>` +
     (!d.leafs ? "" : d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
@@ -959,13 +959,13 @@ async function loadHealth() {
        <td class="num">${a.motion_events.toLocaleString()}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None configured.</td></tr>`);
 }
 
-api("/api/me").then(m => { ME = m; }, () => {}).then(() => {
+api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   document.body.classList.toggle("ro", RO());
   document.body.classList.toggle("viewer", ME.role === "viewer");
   if (ME.role === "viewer") { $("#role-badge").textContent = "read only"; $("#rules-ro-kind").textContent = "read-only"; }
   $("#role-badge").hidden = !RO();
   $("#rules-ro").hidden = !RO();
-  return api("/api/facets");
+  return api("api/facets");
 }).then(f => {
   TZ = f.tz || TZ; FACETS = f;
   $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
