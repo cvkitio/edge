@@ -69,5 +69,5 @@ fps = 10
 # url = "rtsp://viewer:PASSWORD@192.168.1.60:554/Streaming/Channels/102"
 # site = "shed"       # optional: this camera belongs to another site served by the same box
 # fps = 10
-# codec = "h265"                # h264 (default) or h265: what the stream carries
+# codec = "h265"                # h264 (default), h265, or auto (ask the camera at startup): what the stream carries
 # gate = { floor_min_bytes = 200 }   # per-camera override of [gate]

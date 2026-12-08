@@ -80,3 +80,55 @@ def test_config_with_discover_and_placeholders(tmp_path, monkeypatch):
     cfg = cfgmod.load(p)
     assert [c.name for c in cfg.cameras] == ["axis-8-7"]
     assert cfg.cameras[0].url == "rtsp://u:p@10.9.8.7:554/axis-media/media.amp"
+
+
+# -- codec = "auto" --------------------------------------------------------------------------------
+
+def test_stream_codec_asks_the_camera(monkeypatch):
+    from cvkit_detect import discover as d
+    seen = {}
+
+    def fake(ip, path, user, pw, port=554, timeout=4.0):
+        seen.update(ip=ip, path=path, user=user, pw=pw, port=port)
+        return 200, SDP.replace("H264", "H265")
+
+    monkeypatch.setattr(d, "rtsp_describe", fake)
+    url = "rtsp://viewer:p%40ss@192.0.2.10:8554/axis-media/media.amp?videocodec=h265&fps=10"
+    assert d.stream_codec(url) == "h265"
+    assert seen == {"ip": "192.0.2.10", "path": "/axis-media/media.amp?videocodec=h265&fps=10",
+                    "user": "viewer", "pw": "p@ss", "port": 8554}
+    monkeypatch.setattr(d, "rtsp_describe", lambda *a, **k: (0, ""))      # offline
+    assert d.stream_codec(url) is None
+    assert d.stream_codec("http://192.0.2.10/stream") is None
+
+
+def test_stream_codec_reads_a_file_sample_entry(tmp_path):
+    from cvkit_detect.discover import stream_codec
+    (tmp_path / "a.mp4").write_bytes(b"\0" * 64 + b"stsd" + b"\0" * 12 + b"hvc1" + b"\0" * 64)
+    (tmp_path / "b.mp4").write_bytes(b"\0" * 64 + b"stsd" + b"\0" * 12 + b"avc1" + b"\0" * 64)
+    (tmp_path / "c.mkv").write_bytes(b"\x1a\x45\xdf\xa3" + b"\0" * 32 + b"V_MPEGH/ISO/HEVC" + b"\0" * 8)
+    # moov at the end of a long file (not faststart)
+    (tmp_path / "d.mp4").write_bytes(b"\0" * (9 << 20) + b"stsd" + b"\0" * 12 + b"hev1")
+    (tmp_path / "e.mp4").write_bytes(b"\0" * 128)
+    assert [stream_codec(str(tmp_path / f)) for f in ("a.mp4", "b.mp4", "c.mkv", "d.mp4", "e.mp4")] == \
+        ["h265", "h264", "h265", "h265", None]
+    assert stream_codec(str(tmp_path / "missing.mp4")) is None
+
+
+def test_resolve_codecs():
+    from cvkit_detect.config import Camera, Config, resolve_codecs
+    cams = [Camera("a", "rtsp://x/1", codec="auto"),
+            Camera("b", "rtsp://x/2", codec="auto", main_url="rtsp://x/2main", main_codec="auto"),
+            Camera("c", "rtsp://offline/3", codec="auto", main_url="rtsp://offline/3m", main_codec="auto"),
+            Camera("d", "rtsp://x/4", codec="h264")]
+    answers = {"rtsp://x/1": "h265", "rtsp://x/2": "h264", "rtsp://x/2main": "h265"}
+    asked = []
+    resolve_codecs(Config(site="s", cameras=cams), detect=lambda u: asked.append(u) or answers.get(u))
+    assert [(c.codec, c.main_codec) for c in cams] == [("h265", ""), ("h264", "h265"), ("h264", "h264"),
+                                                       ("h264", "")]
+    assert "rtsp://x/4" not in asked                    # explicit codecs are never asked
+    with pytest.raises(ValueError):
+        Camera("e", "rtsp://x/5", codec="mjpeg")
+    with pytest.raises(ValueError):
+        Camera("e", "rtsp://x/5", main_codec="vp8")
+

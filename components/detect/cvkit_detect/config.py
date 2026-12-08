@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import urllib.parse
@@ -16,7 +17,12 @@ from .motion import GateConfig
 from .motionvectors import MVConfig
 from .discover import DiscoverConfig
 
+log = logging.getLogger(__name__)
+
 POSTPROCESS_DIR = "/usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes"
+
+
+CODECS = ("h264", "h265", "auto")
 
 
 @dataclass
@@ -25,15 +31,17 @@ class Camera:
     url: str  # rtsp://... or a file path (looped, for testing)
     fps: int = 10
     loop: bool = True  # files only: rebuild and replay at end of file
-    codec: str = "h264"  # h264 | h265: what the camera sends (Tier 0 parses it without decoding)
+    codec: str = "h264"  # h264 | h265 | auto: what the camera sends (Tier 0 parses it without decoding)
     gate: dict = field(default_factory=dict)  # per-camera overrides of [gate]
     main_url: str = ""  # optional full-resolution stream for clips (plates, faces, zoom); detection stays on url
-    main_codec: str = ""  # codec of main_url; default: same as codec
+    main_codec: str = ""  # codec of main_url (h264 | h265 | auto); default: same as codec
     site: str = ""  # the site this camera belongs to, when one box serves several; default: the top-level site
 
     def __post_init__(self):
-        if self.codec not in ("h264", "h265"):
-            raise ValueError(f"camera {self.name}: codec must be h264 or h265")
+        if self.codec not in CODECS:
+            raise ValueError(f"camera {self.name}: codec must be h264, h265 or auto")
+        if self.main_codec not in ("", *CODECS):
+            raise ValueError(f"camera {self.name}: main_codec must be h264, h265 or auto")
 
     def gate_config(self, base: GateConfig) -> GateConfig:
         return replace(base, **self.gate) if self.gate else base
@@ -153,3 +161,27 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
         if not c.name.replace("-", "").replace("_", "").isalnum():
             raise ValueError(f"camera name {c.name!r}: use letters, digits, - and _ (it becomes a NATS subject token)")
     return cfg
+
+
+def resolve_codecs(cfg: Config, detect=None) -> None:
+    """Replace codec = "auto" (and main_codec = "auto") with what each stream carries: the camera's SDP
+    (RTSP DESCRIBE) or the test file's sample entry. Run once at startup, before the pipelines are
+    built: the Tier 0 depayloader and parser, the Tier 1 slots, clips and the motion-vector probe all
+    follow the codec. A stream that cannot be asked (camera offline) falls back to h264, with a warning
+    to set the codec in the config."""
+    if detect is None:
+        from .discover import stream_codec as detect
+    for c in cfg.cameras:
+        for attr, url in (("codec", c.url), ("main_codec", c.main_url)):
+            if getattr(c, attr) != "auto":
+                continue
+            found = detect(url) if url else None
+            if found is None and attr == "main_codec":
+                found = c.codec      # not reachable: assume the main stream matches the sub-stream
+            elif found is None:
+                found = "h264"
+                log.warning("%s: codec = auto, but the stream could not be asked (offline?); assuming h264. "
+                            "Set codec = \"h264\" or \"h265\" in the config if that is wrong", c.name)
+            else:
+                log.info("%s: %s is %s", c.name, "main stream" if attr == "main_codec" else "stream", found)
+            setattr(c, attr, found)
