@@ -9,7 +9,7 @@ H.264, 640x360, 10 fps, 1 s keyframe interval, no B-frames, no audio. Writes:
     <out>/feeds.json           name, source, scene, licence, attribution, duration
     <out>/ATTRIBUTION.md       the credits the demo page must show
 
-    python3 demo/build_feeds.py --csv /srv/data/cvkit/datasets/demo-feeds.csv --out /srv/data/cvkit/demo -n 32
+    python3 demo/build_feeds.py --csv /srv/data/cvkit/datasets/demo-feeds.csv --out /srv/data/cvkit/demo -n 40 --cap caviar=2
 
 ffmpeg (CLI) is used here only: this is build tooling, never shipped in the product.
 """
@@ -33,8 +33,12 @@ def usable(row: dict) -> bool:
             and row.get("static_camera", "").startswith("yes") and row.get("public_demo", "").startswith("yes"))
 
 
-def pick(rows: list[dict], n: int) -> list[dict]:
-    """Spread picks across sources and scenes, preferring active and longer clips, so the wall looks varied."""
+def pick(rows: list[dict], n: int, cap: dict[str, int] | None = None) -> list[dict]:
+    """Spread picks across sources and scenes, preferring active and longer clips, so the wall looks varied.
+
+    cap limits a source to that many feeds. The picks over a cap are swapped, in place, for the next pick of
+    the scene with the most left, so every other feed keeps its number (and its already-encoded file).
+    """
     by_scene = defaultdict(list)
     for r in rows:
         by_scene[(r["source"], r["scene_type"])].append(r)
@@ -45,6 +49,16 @@ def pick(rows: list[dict], n: int) -> list[dict]:
         for k in list(by_scene):
             if by_scene[k] and len(out) < n:
                 out.append(by_scene[k].pop(0))
+    cap = cap or {}
+    seen: dict[str, int] = defaultdict(int)
+    for i, r in enumerate(out):
+        seen[r["source"]] += 1
+        if seen[r["source"]] > cap.get(r["source"], n):
+            spare = [k for k in by_scene if by_scene[k] and seen[k[0]] < cap.get(k[0], n)]
+            if spare:
+                out[i] = by_scene[max(spare, key=lambda k: len(by_scene[k]))].pop(0)
+                seen[r["source"]] -= 1
+                seen[out[i]["source"]] += 1
     return out
 
 
@@ -66,9 +80,12 @@ def main() -> None:
     ap.add_argument("--csv", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("-n", type=int, default=32)
+    ap.add_argument("--cap", nargs="*", default=[], metavar="SOURCE=N",
+                    help="at most N feeds from SOURCE, e.g. caviar=2 (short, busy, noisy loops: the gate stays open)")
     a = ap.parse_args()
+    cap = {k: int(v) for k, v in (c.split("=") for c in a.cap)}
     rows = [r for r in csv.DictReader(open(a.csv)) if usable(r) and os.path.exists(r["path"])]
-    picks = pick(rows, a.n)
+    picks = pick(rows, a.n, cap)
     os.makedirs(os.path.join(a.out, "feeds"), exist_ok=True)
     meta = []
     for i, r in enumerate(picks, 1):
