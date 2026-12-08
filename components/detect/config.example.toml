@@ -35,6 +35,14 @@ mode = "on"                    # on | shadow (Tier 1 sees everything; for tuning
 # max_open_s = 120             # then close and re-learn the floor
 # motion_z_high = 4.0          # emd inspector burst trigger (z-score vs running mean)
 # trace_dir = "/var/lib/cvkit/traces"   # per-frame CSV for tools/gate_replay.py
+# floor_quantile = 0.5         # dark or noisy scenes: floor = median quiet frame, not the smallest
+# Cameras looking at trees, grass or water in wind (see README, "Outdoor scenes"):
+# mv_confirm_blob = 6          # feed Tier 1 only once the motion vectors show a travelling blob this big
+# mv_confirm_hold_s = 4        # ...and this long after the last one (or while Tier 1 tracks a moving object)
+
+# Per-camera overrides by name; works for cameras found by [discover] too.
+# [gate.camera.garden]
+# mv_confirm_blob = 6
 
 [events]
 labels = ["person", "car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import urllib.parse
@@ -15,6 +16,8 @@ from .events import EventPolicy
 from .motion import GateConfig
 from .motionvectors import MVConfig
 from .discover import DiscoverConfig
+
+log = logging.getLogger(__name__)
 
 POSTPROCESS_DIR = "/usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes"
 
@@ -123,7 +126,10 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
     if "slot_max_s" in model:
         model["slot_max_s"] = model.pop("slot_max_s")
     snap = raw.pop("snapshot", {})
-    gate = GateConfig(**raw.pop("gate", {}))
+    gate_raw = dict(raw.pop("gate", {}))
+    # [gate.camera.<name>]: per-camera overrides by name, so discovered cameras can be tuned too
+    per_camera = gate_raw.pop("camera", {})
+    gate = GateConfig(**gate_raw)
     clips = ClipConfig(**raw.pop("clips", {}))
     mv = MVConfig(**raw.pop("mv", {}))
     cfg = Config(
@@ -145,7 +151,12 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
         raise ValueError(f"{path}: model.backend must be one of {BACKENDS}, not {cfg.backend!r}")
     if cfg.backend == "onnx" and not cfg.onnx_model:
         raise ValueError(f"{path}: model.backend = \"onnx\" needs model.onnx_model (a .onnx file)")
+    names = {c.name for c in cams}
+    for name in per_camera:
+        if name not in names:
+            log.warning("%s: [gate.camera.%s]: no such camera (not found this start?)", path, name)
     for c in cams:
+        c.gate = {**per_camera.get(c.name, {}), **c.gate}
         c.site = c.site or cfg.site
         if not c.site.replace("-", "").replace("_", "").isalnum():
             raise ValueError(f"camera {c.name}: site {c.site!r} must be letters, digits, - and _")

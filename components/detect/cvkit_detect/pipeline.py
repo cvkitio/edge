@@ -354,6 +354,10 @@ class CameraPipeline:
         self.mv = MotionVectorProbe(cfg.mv, cam.codec, cam.name) if cfg.mv.enabled else None
         self._mv_best: dict[str, dict] = {}   # event id -> its best motion-vector score so far
         self._mv_scored = 0.0
+        self._mv_checked = 0.0
+        self._mv_travel = -1e18     # last time the motion vectors showed a travelling blob (mv_confirm_blob)
+        self._mv_confirmed = False
+        self.tier1_gated = 0        # frames the gate was open but Tier 1 waited for the motion vectors
         self.ingest: Gst.Pipeline | None = None
         self.slot: Tier1Slot | None = None
         self._gop: list[tuple[bytes, bool]] = []  # encoded frames since the last keyframe
@@ -497,6 +501,8 @@ class CameraPipeline:
         transition = self.gate.feed(now, n, key)
         if transition:
             mv = self.mv.stop(now) if transition == "close" and self.mv else None
+            if transition == "close":
+                self._mv_travel = -1e18   # the next opening needs its own travelling blob
             self._motion(transition, now, mv)
         if self._trace:
             self._trace.write(f"{now:.3f},{n},{int(key)},{self.gate.last_z:.2f},{int(self.gate.is_open)}\n")
@@ -526,6 +532,8 @@ class CameraPipeline:
                 self.mv.start(now, self._gop)   # from the last keyframe, this frame included
 
         want = self.gate.is_open or self.gcfg.mode != "on"
+        if want and self.gcfg.mv_confirm_blob > 0 and self.gcfg.mode == "on":
+            want = self._mv_confirm(now)
         if want and self.slot is not None and self.pool.should_yield(self.slot, now):
             self._drop_slot()  # had a long turn and others are queued: go to the back
         if want and self.slot is None:
@@ -552,6 +560,24 @@ class CameraPipeline:
             with self.lock:
                 self._emit(self.tracker.update(now, []), None)
         return Gst.FlowReturn.OK
+
+    def _mv_confirm(self, now: float) -> bool:
+        """mv_confirm_blob: Tier 1 runs only while the motion vectors show something travelling (or a moving track)."""
+        if self.mv is None or not self.mv.supported:
+            return True     # no motion vectors on this camera: plain gate
+        if now - self._mv_checked >= 0.2:
+            self._mv_checked = now
+            s = self.mv.summary()
+            if s and s["travel_blob"] >= self.gcfg.mv_confirm_blob:
+                self._mv_travel = now
+        ok = now - max(self._mv_travel, self.gate.last_tier1) <= self.gcfg.mv_confirm_hold_s
+        if ok != self._mv_confirmed:
+            self._mv_confirmed = ok
+            self.debug.add(now, "slot", action="motion vectors: something travels, Tier 1 on" if ok
+                           else "motion vectors: nothing travels, Tier 1 off")
+        if not ok:
+            self.tier1_gated += 1
+        return ok
 
     def _on_main_au(self, sink) -> Gst.FlowReturn:
         sample = sink.emit("pull-sample")

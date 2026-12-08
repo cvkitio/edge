@@ -121,3 +121,42 @@ def test_relearn_off_by_default_keeps_old_behaviour(lib):
     for i in range(400):
         g.feed(t, 600 + (i * 37) % 300, False); t += 0.1
     assert g.relearns == 0 and g.is_open                           # held open until max_open_s
+
+
+def test_periodic_single_frames_do_not_hold_gate_open(lib):
+    """Axis streams: the first P-frame after each keyframe (and another mid-GOP) is several times the quiet
+    floor. One such frame a second must not hold an open gate until max_open_s; only a run of frames, the
+    same evidence that opens it, keeps it open."""
+    g = MotionGate(GateConfig(hold_s=3.0), lib)
+    def gop(t, burst=False):
+        sizes = [60000, 330, 60, 210, 55, 50, 48, 46, 50, 47]
+        if burst:
+            sizes[2:8] = [4000] * 6
+        for i, n in enumerate(sizes):
+            g.feed(t + i / 10, n, i == 0)
+    t = 0.0
+    for _ in range(30):
+        gop(t); t += 1
+    assert not g.is_open
+    gop(t, burst=True); t += 1        # someone walks through
+    assert g.is_open
+    for _ in range(10):
+        gop(t); t += 1
+    assert not g.is_open and g.total_open(t) < 6
+
+
+
+def test_quantile_floor_ignores_low_light_noise_but_not_a_person(lib):
+    """Dark scene: quiet P-frames spread over 2x. The minimum-tracking floor sits near 70, so half the
+    noise frames look like motion and the gate never closes; a floor at the median of quiet frames doesn't."""
+    rng = random.Random(3)
+    noise = lambda: int(rng.lognormvariate(5.6, 0.4))   # median ~270 B, p90 ~450 B  # noqa: E731
+    for q, stays_closed in ((0.0, False), (0.5, True)):
+        g = MotionGate(GateConfig(floor_quantile=q), lib)
+        t = 0.0
+        for i in range(3000):
+            g.feed(t, 30000 if i % 10 == 0 else noise(), i % 10 == 0); t += 0.1
+        assert (g.total_open(t) < 60) == stays_closed, (q, g.total_open(t))   # of 300 s
+    for i in range(30):                                  # a person: +3 KB a frame
+        g.feed(t, 30000 if i % 10 == 0 else noise() + 3000, i % 10 == 0); t += 0.1
+    assert g.is_open

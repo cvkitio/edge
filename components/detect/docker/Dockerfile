@@ -36,14 +36,17 @@ RUN curl -fsSL -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERS
     && echo "${GSTLIBAV_SHA256}  gst-libav.tar.xz" | sha256sum -c - \
     && tar xf ffmpeg.tar.xz && tar xf gst-libav.tar.xz
 # No --enable-gpl, no --enable-nonfree: an LGPL-2.1 build. Libraries only, shared.
+# mpeg1video is there only for what it pulls in: h264dec exports motion vectors (+export_mvs, used by
+# libemd_mvprobe.so) only when CONFIG_MPEGVIDEODEC is set, and no H.264/H.265 option sets it.
 RUN cd ffmpeg-${FFMPEG_VERSION} && ./configure --prefix=/opt/cvkit/ffmpeg \
       --disable-everything --disable-programs --disable-doc --disable-static --enable-shared \
       --disable-autodetect --disable-network --enable-pic \
-      --enable-decoder=h264,hevc --enable-parser=h264,hevc --enable-demuxer=h264,hevc,mov \
+      --enable-decoder=h264,hevc,mpeg1video --enable-parser=h264,hevc --enable-demuxer=h264,hevc,mov \
       --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb --enable-protocol=file,pipe \
       --enable-swscale --enable-swresample --enable-avfilter --enable-filter=buffer,buffersink,format,scale,null \
       --enable-avdevice --enable-indev=lavfi \
     && grep -E '^#define CONFIG_GPL 0' config.h && grep -E '^#define CONFIG_NONFREE 0' config.h \
+    && grep -E '^#define CONFIG_MPEGVIDEODEC 1' config.h \
     && make -j"$(nproc)" && make install
 ENV PKG_CONFIG_PATH=/opt/cvkit/ffmpeg/lib/pkgconfig
 RUN cd gst-libav-${GSTLIBAV_VERSION} && meson setup build --prefix=/opt/cvkit/gst --libdir=lib --buildtype=release \
@@ -55,6 +58,12 @@ RUN python3 -m venv /opt/cvkit/pyav && curl -fsSL -o av.tar.gz \
     && /opt/cvkit/pyav/bin/pip install --no-cache-dir "cython>=3.0.11,<4" setuptools \
     && LDFLAGS=-Wl,-rpath,/opt/cvkit/ffmpeg/lib /opt/cvkit/pyav/bin/pip wheel --no-build-isolation --no-deps \
          -w /wheels ./av.tar.gz
+# Motion-vector probe (motionvectors.py): emd_mvgrid.c + emd_mvprobe.c against the LGPL libavcodec above.
+COPY emd/include /src/emd/include
+COPY emd/src/emd_mvgrid.c emd/src/emd_mvprobe.c /src/emd/
+RUN gcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -shared -fPIC -I /src/emd/include \
+      /src/emd/emd_mvgrid.c /src/emd/emd_mvprobe.c $(pkg-config --cflags --libs libavcodec libavutil) \
+      -Wl,-rpath,/opt/cvkit/ffmpeg/lib -lm -pthread -o /libemd_mvprobe.so
 
 # ---- GStreamer plugins the pipeline uses, copied out of the Debian packages ------------------------------
 FROM ${DEBIAN} AS gstplugins
@@ -93,6 +102,7 @@ COPY --from=av /opt/cvkit/gst/lib/gstreamer-1.0 /opt/cvkit/gst/lib/gstreamer-1.0
 COPY --from=av /wheels /tmp/wheels
 COPY --from=gstplugins /out /opt/cvkit/gst/plugins
 COPY --from=native /libemd_inspector.so /opt/cvkit/lib/libemd_inspector.so
+COPY --from=av /libemd_mvprobe.so /opt/cvkit/lib/libemd_mvprobe.so
 COPY --from=native /nats/nats-server /usr/local/bin/nats-server
 COPY --from=native /nats/LICENSE /usr/share/doc/nats-server/LICENSE
 COPY detect/docker/requirements.lock /tmp/pins.txt
@@ -115,7 +125,11 @@ RUN /opt/cvkit/venv/bin/pip install --no-cache-dir --no-deps /opt/cvkit/src/dete
     && /opt/cvkit/venv/bin/python -c "import gi; gi.require_version('Gst','1.0'); from gi.repository import Gst; Gst.init(None); \
 missing=[e for e in 'rtspsrc rtph264depay rtph265depay h264parse h265parse qtdemux matroskademux mp4mux appsrc appsink \
 decodebin avdec_h264 avdec_h265 videoconvert videoscale videorate jpegenc filesrc filesink queue'.split() if not Gst.ElementFactory.find(e)]; \
-assert not missing, missing; import av, cv2, onnxruntime, nats; print('elements ok; av', av.__version__)"
+assert not missing, missing; import av, cv2, onnxruntime, nats; print('elements ok; av', av.__version__); \
+c=av.open('/opt/cvkit/samples/person-bicycle-car-detection.mp4'); s=c.streams.video[0]; s.codec_context.options={'flags2':'+export_mvs'}; \
+mvs=sum(f.side_data.get('MOTION_VECTORS') is not None for _, f in zip(range(10), c.decode(s))); \
+assert mvs, 'libavcodec exports no motion vectors'; \
+from cvkit_detect.motionvectors import load_library; load_library(); print('motion vectors ok')"
 VOLUME ["/data"]
 EXPOSE 4222
 ENTRYPOINT ["/usr/bin/tini", "--", "cvkit-entrypoint"]
