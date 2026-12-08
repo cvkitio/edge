@@ -128,7 +128,7 @@ def mux_mp4(path: str, frames: list, codec: str) -> None:
             else "video/x-h265,stream-format=byte-stream,alignment=au")
     tmp = path + ".part"
     p = Gst.parse_launch(f'appsrc name=src caps="{caps}" format=time ! {codec}parse ! mp4mux faststart=true ! '
-                         f'filesink location="{tmp}"')
+                         f'filesink location="{tmp.replace(chr(92), "/")}"')   # backslash is an escape in gst_parse_launch
     src = p.get_by_name("src")
     p.set_state(Gst.State.PLAYING)
     t0 = frames[0][0]

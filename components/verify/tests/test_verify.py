@@ -457,3 +457,79 @@ def test_zoom_uses_the_box_drawn_on_the_snapshot():
     assert snapshot_bbox({"Cvkit-Bbox": "[0.27, 0.146, 0.3049, 0.2614]"}) == [0.27, 0.146, 0.3049, 0.2614]
     assert snapshot_bbox({}) is None and snapshot_bbox(None) is None
     assert snapshot_bbox({"Cvkit-Bbox": "not json"}) is None and snapshot_bbox({"Cvkit-Bbox": "[1, 2]"}) is None
+
+
+def test_console_config_role_and_sites(tmp_path):
+    from cvkit_verify import console
+    p = tmp_path / "c.toml"
+    p.write_text('[console]\nrole = "reviewer"\nsites = ["s1"]\nverified_stream = ""\ndetect_stream = "EDGE_DETECT"\n')
+    cfg = console.load(str(p))
+    assert (cfg.role, cfg.sites, cfg.verified_stream, cfg.detect_stream) == ("reviewer", ["s1"], "", "EDGE_DETECT")
+    assert console.load(str(tmp_path / "missing.toml")).role == "owner"     # default: today's behaviour
+    p.write_text('[console]\nrole = "admin"\n')
+    try:
+        console.load(str(p))
+        raise AssertionError("bad role accepted")
+    except ValueError:
+        pass
+
+
+def test_console_events_from_detect_with_site_filter():
+    from cvkit_verify.console import Console, ConsoleConfig, detect_event, state_of
+    c = Console(ConsoleConfig(sites=["s1"]))
+    c.events_from = "detect"
+    start = {"event_id": "a1", "kind": "start", "site": "s1", "camera": "cam1", "ts": "2026-12-07T01:00:00+00:00",
+             "label": "person", "confidence": 0.5, "max_confidence": 0.5, "bbox": [0, 0, 1, 1],
+             "snapshot": {"subject": "snapshots.s1.cam1.a1"}}
+    assert detect_event({**start, "kind": "end"}) is None
+    c.add_detect("events.detect.s1.cam1", start)
+    c.add_detect("events.detect.s2.cam9", {**start, "event_id": "b1", "site": "s2", "camera": "cam9"})
+    c.add_detect("events.detect.s1.cam1", {"event_id": "a1", "kind": "end", "max_confidence": 0.8})
+    assert list(c.index.events) == ["a1"]
+    ev = c.index.events["a1"]
+    assert state_of(ev, False) == "edge" and ev["claim"]["confidence"] == 0.8 and ev["snapshot"]["subject"].endswith("a1")
+    rows, _ = c.index.query(status="edge")
+    assert [r["event_id"] for r in rows] == ["a1"]
+    c.counts.add("events.detect.s2.cam9", {"kind": "start", "ts": 1_765_000_000, "label": "person"})
+    c.counts.add("events.detect.s1.cam1", {"kind": "start", "ts": 1_765_000_000, "label": "person"})
+    assert {k[0] for k in c.counts.n} == {"s1"}
+    a = c.analytics(days=30)
+    assert a["sites"] == ["s1"]
+
+
+def test_console_owner_saves_rules_where_cvkit_verify_never_ran():
+    """On an edge's own NATS there's no KV cvkit_verify: an owner's first save creates it."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from cvkit_verify.console import Console, ConsoleConfig
+
+    class KV:
+        def __init__(self):
+            self.data = {}
+
+        async def update(self, k, v, last=0):
+            self.data[k] = v
+            return 1
+
+    class JS:
+        made = None
+
+        async def create_key_value(self, bucket, **_):
+            JS.made = bucket
+            return KV()
+
+    async def go():
+        c = Console(ConsoleConfig())
+        c.js, c.vkv = JS(), None
+        async with TestClient(TestServer(c.app())) as cl:
+            r = await cl.get("/api/rules")
+            assert (await r.json())["source"] == "config"
+            r = await cl.put("/api/rules", json={"rules": [{"name": "r", "labels": ["person"]}], "revision": 0})
+            assert r.status == 200, await r.text()
+        assert JS.made == "cvkit_verify" and "rules" in c.vkv.data
+        c.cfg.role = "reviewer"
+        async with TestClient(TestServer(c.app())) as cl:
+            r = await cl.put("/api/rules", json={"rules": [], "revision": 1})
+            assert r.status == 403
+            r = await cl.get("/api/rules")
+            assert r.status == 200
+    asyncio.run(go())

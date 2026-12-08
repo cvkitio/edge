@@ -81,6 +81,10 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .pill.rejected { background: var(--surface-2); color: var(--ink-3); }
 .pill.unverified { background: var(--warn-bg); color: var(--warn); }
 .pill.hailo { background: var(--surface-2); color: var(--c-hailo); }
+.pill.edge { background: var(--surface-2); color: var(--c-hailo); }
+body.ro .owner-only { display: none !important; }
+.role-badge { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px;
+  border-radius: 5px; background: var(--surface-2); color: var(--ink-2); margin-left: 6px; }
 .switch { display: flex; gap: 10px; align-items: center; font-weight: 600; }
 .switch input { width: 40px; height: 22px; appearance: none; border-radius: 11px; background: var(--bar-track); position: relative;
   cursor: pointer; border: 0; padding: 0; transition: background .15s; }
@@ -89,6 +93,7 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .switch input:checked { background: var(--accent); } .switch input:checked::after { left: 21px; }
 .switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cloud-card { padding: 12px 14px; display: grid; gap: 10px; margin-bottom: 14px; }
+.cloud-card[hidden] { display: none; }
 .cmp td.num, .cmp th.num { white-space: nowrap; }
 .pill.mark { background: var(--info-bg); color: var(--accent); }
 .more { display: flex; justify-content: center; padding: 18px; }
@@ -146,8 +151,22 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12.5px; padding: 6px 8px;
   border-radius: 6px; white-space: nowrap; z-index: 3; box-shadow: var(--shadow); }
-.zoom { display: grid; gap: 6px; padding: 0 16px 16px; }
-.zoom img { max-width: 100%; image-rendering: auto; border-radius: 8px; background: #000; justify-self: start; }
+.media { position: relative; background: #000; align-self: start; }
+.media video { width: 100%; display: block; background: #000; }
+.media .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 68px; height: 68px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.85); background: rgba(10,12,16,.55); color: #fff; cursor: pointer; display: grid; place-items: center;
+  padding: 0; transition: background .15s, transform .15s; }
+.media .play svg { width: 30px; height: 30px; fill: currentColor; margin-left: 4px; }
+.media .play:hover { background: rgba(10,12,16,.75); transform: translate(-50%, -50%) scale(1.06); }
+.media .play:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.media [hidden] { display: none !important; }
+#d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
+  background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
+#d-clip-note:empty { display: none; }
+.zoom-dlg { width: auto; max-width: min(1000px, calc(100vw - 24px)); }
+.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; justify-items: center; }
+.zoom #d-zoom-note { font-size: 13px; max-width: 70ch; justify-self: stretch; }
+.zoom img { max-width: 100%; max-height: calc(100vh - 160px); object-fit: contain; image-rendering: auto; border-radius: 8px; background: #000; }
 .dbg td { padding: 6px 8px; font-size: 13.5px; } .dbg td.when { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
 .dbg .k { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
 .dbg .k.event { background: var(--good-bg); color: var(--good); } .dbg .k.track { background: var(--warn-bg); color: var(--warn); }
@@ -159,7 +178,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 <body>
 <header>
   <div class="bar">
-    <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>cvkit <small>console</small></div>
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>cvkit <small>console</small><span class="role-badge" id="role-badge" hidden>review only</span></div>
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
       <button role="tab" data-tab="cameras">Cameras</button>
@@ -179,6 +198,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
         <option value="">Every verdict</option><option value="alert">Alerted</option>
         <option value="real">Real (incl. alerted)</option><option value="rejected">Rejected by the model</option>
         <option value="unverified">Unverified</option><option value="hailo">Hailo only (cloud off)</option>
+        <option value="edge">Detected (not checked)</option>
       </select>
       <select id="f-label" aria-label="Label">
         <option value="">Any label</option><option>person</option><option>vehicle</option>
@@ -202,7 +222,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   </section>
 
   <section id="analytics" hidden>
-    <div class="card cloud-card">
+    <div class="card cloud-card" id="cloud-card">
       <div class="row" style="justify-content:space-between">
         <label class="switch"><input type="checkbox" id="c-on" role="switch"> <span id="c-on-l">Cloud verification</span></label>
         <span class="muted" id="c-status" style="font-size:13px"></span>
@@ -211,7 +231,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       <div class="row">
         <label class="row" style="gap:6px;font-size:14px">While off, still check <input id="c-pct" type="number" min="0" max="100" step="1"
           style="width:70px"> % of detections with the model, only to measure the Hailo (it never changes an alert)</label>
-        <button class="btn primary" id="c-save">Save</button><span class="muted" id="c-msg" style="font-size:13px"></span>
+        <button class="btn primary owner-only" id="c-save">Save</button><span class="muted" id="c-msg" style="font-size:13px"></span>
       </div>
     </div>
     <div class="filters">
@@ -251,11 +271,12 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <section id="rules" hidden>
     <div class="banner" style="margin-bottom:12px">A verified detection raises an alert (Telegram/ntfy/webhook) when a rule
       matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.
-      With cloud verification off (Analytics tab), rules match the Hailo's label and its score stands in for the confidence.</div>
+      With cloud verification off (Analytics tab), rules match the Hailo's label and its score stands in for the confidence.
+      <span id="rules-ro" hidden><br>This console is review-only: you can see the rules but not change them.</span></div>
     <div class="stack" id="rule-list"></div>
     <div class="row" style="margin-top:12px">
-      <button class="btn" id="rule-add">Add rule</button>
-      <button class="btn primary" id="rule-save">Save rules</button>
+      <button class="btn owner-only" id="rule-add">Add rule</button>
+      <button class="btn primary owner-only" id="rule-save">Save rules</button>
       <span id="rule-msg" class="muted"></span>
     </div>
   </section>
@@ -272,8 +293,8 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   </section>
 
   <section id="health" hidden>
-    <h2>Edge links</h2>
-    <div class="card scroll"><table id="h-leafs"></table></div>
+    <div id="h-leafs-wrap"><h2>Edge links</h2>
+    <div class="card scroll"><table id="h-leafs"></table></div></div>
     <h2>emd agents</h2>
     <div class="card scroll"><table id="h-agents"></table></div>
     <h2>Cameras (Hailo detector)</h2>
@@ -286,16 +307,19 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 <dialog id="dlg"><div style="position:relative">
   <button class="btn close" id="dlg-close" aria-label="Close">Close</button>
   <div class="detail">
-    <div><img id="d-img" alt=""></div>
+    <div class="media">
+      <img id="d-img" alt="">
+      <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
+      <video id="d-video" controls playsinline hidden></video>
+      <div class="muted" id="d-clip-note"></div>
+    </div>
     <div class="side">
       <div class="row" id="d-pills"></div>
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
       <dl class="kv" id="d-kv"></dl>
-      <div class="row"><button class="btn" id="d-clip">Play clip</button><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button>
+      <div class="row"><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
-      <video id="d-video" controls playsinline hidden style="width:100%;border-radius:8px;background:#000"></video>
-      <div class="muted" id="d-clip-note" style="font-size:13px"></div>
       <div>
         <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
         <div class="row">
@@ -310,9 +334,13 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       </div>
     </div>
   </div>
-  <div class="zoom" id="d-zoomed" hidden>
-    <div class="muted" id="d-zoom-note" style="font-size:13px"></div>
-    <img id="d-zoom-img" alt="Enlarged detection box">
+</div></dialog>
+
+<dialog id="d-zoomed" class="zoom-dlg" aria-label="Enlarged detection box"><div style="position:relative">
+  <button class="btn close" id="zoom-close" aria-label="Close">Close</button>
+  <div class="zoom">
+    <div class="muted" id="d-zoom-note"></div>
+    <img id="d-zoom-img" alt="Enlarged detection box" hidden>
   </div>
 </div></dialog>
 
@@ -337,6 +365,9 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let TZ = "Australia/Hobart";
+// what this console lets you do (GET /api/me): role owner | reviewer; cloud = cvkit-verify runs here
+let ME = {role: "owner", cloud: true, leafs: true, events_from: "verified"};
+const RO = () => ME.role !== "owner";
 const fmtTime = iso => iso ? new Date(iso).toLocaleString("en-AU", {timeZone: TZ, day: "numeric", month: "short",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}) : "";
 const gb = b => b == null ? "" : b >= 1e9 ? (b / 1e9).toFixed(2) + " GB" : (b / 1e6).toFixed(1) + " MB";
@@ -380,7 +411,7 @@ $("#site").onchange = () => {
 tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
 
 // ---- events
-const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified", hailo: "Hailo only"};
+const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified", hailo: "Hailo only", edge: "Detected"};
 const MARK = {false_alarm: "False alarm", correct: "Correct"};
 let lastId = null, rows = {};
 function filters() {
@@ -463,15 +494,15 @@ function openEvent(id) {
   $("#d-desc").textContent = v.description || e.reason || "";
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
-      : e.status === "hailo" ? "cloud off: the Hailo decided" : "not checked"],
+      : e.status === "hailo" ? "cloud off: the Hailo decided" : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
     ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
       `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
     ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
-  $("#d-zoomed").hidden = true; $("#d-zoom").disabled = !e.claim.bbox;
-  const vid = $("#d-video"); vid.pause(); vid.removeAttribute("src"); vid.hidden = true; $("#d-clip-note").textContent = "";
+  $("#d-zoom").disabled = !e.claim.bbox;
+  showSnapshot(); $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
   $("#dlg").showModal();
@@ -487,9 +518,20 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
     if (old) old.replaceWith(card(current));
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 });
+// the clip plays in the snapshot's place; showSnapshot puts the still back
+function showSnapshot() {
+  const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
+  $("#d-img").hidden = false; $("#d-clip").hidden = false;
+}
+const zoomDlg = $("#d-zoomed");
+function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
+$("#zoom-close").onclick = closeZoom;
+zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
 $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
+  $("#d-zoom-img").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
+  if (!zoomDlg.open) zoomDlg.showModal();
   try {
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
     let r;
@@ -499,20 +541,26 @@ $("#d-zoom").onclick = async () => {
     if (!r.ok) throw new Error(await r.text());
     const blob = await r.blob();
     if (current.event_id !== id) return;
-    $("#d-zoom-img").src = URL.createObjectURL(blob);
+    const img = $("#d-zoom-img");
+    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob); img.hidden = false;
     $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
       "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
-    $("#d-zoomed").hidden = false;
-    $("#d-zoomed").scrollIntoView({behavior: "smooth", block: "nearest"});
-  } catch (err) { $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; $("#d-zoomed").hidden = false;
-    $("#d-zoomed").scrollIntoView({behavior: "smooth", block: "nearest"}); }
+  } catch (err) { if (current.event_id === id) $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };
 $("#d-clip").onclick = () => {
   const v = $("#d-video"), id = current.event_id;
   $("#d-clip-note").textContent = "Fetching the clip from the edge box…";
-  v.onloadeddata = () => { $("#d-clip-note").textContent = "Recorded on the edge from before the detection until it ended."; };
-  v.onerror = async () => { try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play it." : await r.text(); } catch (e) { $("#d-clip-note").textContent = "Couldn't fetch it."; } v.hidden = true; };
+  v.onloadeddata = () => { $("#d-clip-note").textContent = "";
+    v.title = "Recorded on the edge from before the detection until it ended."; };
+  v.onerror = async () => {
+    if (current.event_id !== id) return;
+    showSnapshot();
+    try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play the clip." : await r.text(); }
+    catch (e) { $("#d-clip-note").textContent = "Couldn't fetch the clip."; }
+  };
+  $("#d-img").hidden = true; $("#d-clip").hidden = true;
   v.src = `/api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
 };
 $("#d-debug").onclick = () => {
@@ -520,8 +568,9 @@ $("#d-debug").onclick = () => {
   if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }
   openDebug(current.site, current.camera, current.camera_name, t - 120);
 };
-$("#dlg-close").onclick = () => { $("#d-video").pause(); $("#dlg").close(); };
+$("#dlg-close").onclick = () => $("#dlg").close();
 $("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
 
 // ---- what happened (edge debug timeline)
 let DBG = null;
@@ -601,7 +650,7 @@ async function loadCameras() {
     t.innerHTML = `<div class="live">${c.live ? `<div class="none">Loading…</div>` : `<div class="none">No live still for this camera</div>`}</div>
       <div class="body">
         <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
-          <button class="btn rename" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
+          <button class="btn rename owner-only" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
           ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
         <form class="rename-form row" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
           <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
@@ -713,7 +762,8 @@ function bars(el, title, buckets, bucket, data, series, opts = {}) {
   sv.onmouseleave = () => tip.hidden = true;
 }
 async function loadAnalytics() {
-  loadCloud();
+  $("#cloud-card").hidden = !ME.cloud;
+  if (ME.cloud) loadCloud();
   const days = +$("#a-range").value, bucket = days > 7 ? "day" : "hour";
   const p = new URLSearchParams({days, bucket}); if (SITE()) p.set("site", SITE()); if ($("#a-camera").value) p.set("camera", $("#a-camera").value);
   const d = await api("/api/analytics?" + p);
@@ -786,6 +836,7 @@ function drawCloud() {
 async function loadCloud() {
   try { CLOUD = await api("/api/cloud"); } catch (e) { $("#c-status").textContent = "Couldn't read the setting: " + e.message; return; }
   $("#c-on").checked = CLOUD.enabled; $("#c-pct").value = CLOUD.sample_pct; drawCloud();
+  if (RO()) { $("#c-on").disabled = true; $("#c-pct").disabled = true; }
 }
 $("#c-on").onchange = drawCloud;
 $("#c-save").onclick = async () => {
@@ -808,7 +859,7 @@ function ruleCard(r, i) {
   el.innerHTML = `<div class="row" style="justify-content:space-between">
       <input data-k="name" value="${esc(r.name)}" aria-label="Rule name" style="font-weight:600;flex:1;min-width:180px">
       <label class="row" style="gap:6px"><input type="checkbox" data-k="enabled" ${r.enabled === false ? "" : "checked"}> On</label>
-      <button class="btn" data-del>Delete</button></div>
+      <button class="btn owner-only" data-del>Delete</button></div>
     <div class="checks"><span class="muted" style="font-size:13px">Watch for</span>
       ${FAMILIES.map(f => `<label><input type="checkbox" data-label="${f}" ${r.labels.includes(f) ? "checked" : ""}> ${f}</label>`).join("")}</div>
     <div class="fields">
@@ -841,6 +892,7 @@ function drawRules() {
   }
   $("#cam-list").innerHTML = ["*", ...cameras].map(c => `<option value="${esc(c)}">`).join("");
   rules.forEach((r, i) => list.appendChild(ruleCard(r, i)));
+  if (RO()) list.querySelectorAll("input").forEach(i => { i.disabled = true; });
   if (!rules.length) list.innerHTML = `<div class="card empty">No rules: nothing will alert.</div>`;
 }
 async function loadRules() {
@@ -885,8 +937,9 @@ $("#st-refresh").onclick = () => loadStorage(true, true);
 // ---- health
 async function loadHealth() {
   const d = await api("/api/health");
+  $("#h-leafs-wrap").hidden = d.leafs == null;
   $("#h-leafs").innerHTML = `<tr><th>Edge box</th><th>Address</th><th class="num">Round trip</th><th class="num">Messages in</th><th class="num">Data in</th></tr>` +
-    (d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
+    (!d.leafs ? "" : d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
       `<tr><td><span class="pill real">linked</span> ${esc(l.name)}</td><td>${esc(l.ip)}</td><td class="num">${esc(String(l.rtt || "").replace(/(\.\d)\d+/, "$1"))}</td>
        <td class="num">${(l.in_msgs || 0).toLocaleString()}</td><td class="num">${gb(l.in_bytes)}</td></tr>`).join("")
       : `<tr><td colspan="5"><span class="pill alert">no edge boxes linked</span></td></tr>`);
@@ -905,7 +958,12 @@ async function loadHealth() {
        <td class="num">${a.motion_events.toLocaleString()}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None configured.</td></tr>`);
 }
 
-api("/api/facets").then(f => {
+api("/api/me").then(m => { ME = m; }, () => {}).then(() => {
+  document.body.classList.toggle("ro", RO());
+  $("#role-badge").hidden = !RO();
+  $("#rules-ro").hidden = !RO();
+  return api("/api/facets");
+}).then(f => {
   TZ = f.tz || TZ; FACETS = f;
   $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
   $("#site").hidden = f.sites.length < 2 && !f.sites.length;

@@ -49,6 +49,9 @@ class Config:
     cameras: list[Camera]
     edge: str = field(default_factory=socket.gethostname)
     nats_url: str = "nats://127.0.0.1:4222"
+    nats_embedded: str | bool = False   # start a local nats-server: false | true | "auto" (only if url is silent)
+    nats_embedded_bin: str = ""         # default: $CVKIT_NATS_SERVER, <bundle>/bin, PATH (natsd.py)
+    nats_embedded_dir: str = ""         # JetStream store; default: <data dir>/nats
     stream: str = "EDGE_DETECT"
     stream_max_age_days: float = 7
     stream_max_bytes: int = 4 * 1024**3
@@ -132,7 +135,8 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
         mv=mv,
         discover=disc,
         **{k: v for k, v in raw.items()},
-        **{f"nats_{k}" if k == "url" else k: v for k, v in nats.items()},
+        **{f"nats_{k}" if k in ("url", "embedded", "embedded_bin", "embedded_dir") else k: v
+           for k, v in nats.items()},
         **model,
         **{f"snapshot_{k}": v for k, v in snap.items()},
     )

@@ -85,9 +85,9 @@ class FakeNC:
         raise asyncio.TimeoutError()
 
 
-def make_console():
+def make_console(**cfg):
     from cvkit_verify.console import Console, ConsoleConfig
-    c = Console(ConsoleConfig())
+    c = Console(ConsoleConfig(**cfg))
     c.nc, c.vkv, c.names_kv, c.push_kv, c.kv = FakeNC(), FakeKV(), FakeKV(), FakeKV(), FakeKV()
     c.names = {"home.tapo-parking": "Parking area"}
 
@@ -120,10 +120,8 @@ def make_console():
     return c
 
 
-@pytest.fixture(scope="module")
-def server():
+def serve(c):
     from aiohttp import web
-    c = make_console()
     loop = asyncio.new_event_loop()
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -138,7 +136,43 @@ def server():
     loop.run_until_complete(start())
     t = threading.Thread(target=loop.run_forever, daemon=True)
     t.start()
-    yield c, f"http://127.0.0.1:{port}"
+    return loop, f"http://127.0.0.1:{port}"
+
+
+@pytest.fixture(scope="module")
+def server():
+    c = make_console()
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def make_site_console():
+    """A reviewer console straight on an edge's NATS: Tier 1 events only, no cvkit-verify, one site of two."""
+    from cvkit_verify import console as cmod
+    c = make_console(role="reviewer", sites=["home"], nats_monitor="", verified_stream="", detect_stream="EDGE_DETECT")
+    c.index = cmod.Index(c.cfg.max_events)
+    c.index.sites = {"home"}
+    c.events_from, c.vkv = "detect", None
+    c.edge_status[("other", "box")] = {"_received": time.time(), "cameras": {"far-cam": {"state": "playing"}}}
+    c.edge_status = {k: v for k, v in c.edge_status.items() if c.site_ok(k[0])}   # what _on_status keeps
+    now = time.time()
+    for i, (site, cam, label) in enumerate([("home", "tapo-parking", "car"), ("home", "hik-2386", "person"),
+                                            ("other", "far-cam", "person")]):
+        ts = dt.datetime.fromtimestamp(now - 60 * (i + 1), dt.timezone.utc).isoformat()
+        c.add_detect(f"events.detect.{site}.{cam}", {
+            "schema": "cvkit.detect.v1", "event_id": f"d{i + 1}", "kind": "start", "site": site, "camera": cam,
+            "edge": "box", "ts": ts, "label": label, "confidence": 0.6, "max_confidence": 0.6,
+            "bbox": [0.1, 0.1, 0.4, 0.6], "model": "yolo"})
+    c.add_detect("events.detect.home.hik-2386", {"event_id": "d2", "kind": "end", "site": "home", "max_confidence": 0.9})
+    return c
+
+
+@pytest.fixture(scope="module")
+def site_server():
+    c = make_site_console()
+    loop, url = serve(c)
+    yield c, url
     loop.call_soon_threadsafe(loop.stop)
 
 
@@ -167,12 +201,18 @@ def test_events_list_and_event_dialog(server, page):
     page.locator(".ev").first.click()
     page.wait_for_selector("#dlg[open]")
     assert "Event id" in page.locator("#d-kv").inner_text()
-    page.click("#d-clip")                                                  # no clip: explains, doesn't crash
-    page.wait_for_function("document.querySelector('#d-clip-note').textContent.length > 0")
-    page.click("#d-zoom")                                                  # no snapshot here: says so, button comes back
-    page.wait_for_function("!document.querySelector('#d-zoomed').hidden")
-    assert "Couldn't enlarge" in page.locator("#d-zoom-note").inner_text()
+    assert page.locator("#d-clip").is_visible()                            # play button over the snapshot
+    page.click("#d-clip")                                                  # no clip: explains, puts the snapshot back
+    page.wait_for_function("document.querySelector('#d-clip-note').textContent.includes('lip')")
+    page.wait_for_function("!document.querySelector('#d-img').hidden && document.querySelector('#d-video').hidden")
+    assert page.locator("#d-clip").is_visible()
+    page.click("#d-zoom")                                                  # zoom opens as a popup over the dialog
+    page.wait_for_selector("#d-zoomed[open]")
+    page.wait_for_function("document.querySelector('#d-zoom-note').textContent.includes(\"Couldn't enlarge\")")
     assert not page.locator("#d-zoom").is_disabled()
+    page.click("#zoom-close")
+    page.wait_for_selector("#d-zoomed:not([open])", state="attached")
+    assert page.locator("#dlg[open]").count() == 1                         # the event dialog stays open
     page.click("#d-debug")
     page.wait_for_selector("#dbg-dlg[open]")
     page.wait_for_selector("#dbg-table tr")
@@ -259,3 +299,69 @@ def test_events_page_picks_up_new_events_live(server, page):
     page.wait_for_function(f"document.querySelectorAll('.ev').length === {n + 1}")
     assert page.locator(".ev").first.get_attribute("data-id") == "live-1"
     assert "live, updated" in page.locator("#ev-live").inner_text()
+
+
+# ---- reviewer role on an edge's own NATS (deploy/k8s-site.yaml)
+
+def test_reviewer_sees_events_of_its_site_only_and_can_mark(site_server, page):
+    c, url = site_server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    assert page.locator(".ev").count() == 2                               # the other site's event isn't shown
+    assert page.locator("#role-badge").is_visible()
+    assert "Detected" in page.locator("#ev-grid").inner_text()
+    page.locator(".ev", has_text="Parking area").click()
+    page.wait_for_selector("#dlg[open]")
+    assert "edge detector only" in page.locator("#d-kv").inner_text()
+    page.fill("#d-note", "the neighbour's car")
+    page.click('[data-mark="false_alarm"]')
+    page.wait_for_function("document.querySelector('#d-saved').textContent.includes('Saved')")
+    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "at": ""}
+
+
+def test_reviewer_ui_hides_every_change_control(site_server, page):
+    c, url = site_server
+    page.goto(url + "/#cameras")
+    page.wait_for_selector(".cam")
+    assert "far-cam" not in page.locator("#cam-grid").inner_text()
+    assert page.locator("button.rename").count() == 2 and not page.locator("button.rename").first.is_visible()
+    page.click('nav button[data-tab="rules"]')
+    page.wait_for_selector("section#rules:not([hidden])")
+    assert not page.locator("#rule-add").is_visible() and not page.locator("#rule-save").is_visible()
+    assert page.locator("#rules-ro").is_visible()
+    assert all(page.locator("#rule-list input").evaluate_all("els => els.map(e => e.disabled)"))
+    page.click('nav button[data-tab="analytics"]')
+    page.wait_for_selector("#a-stats .stat")
+    assert not page.locator("#cloud-card").is_visible()                  # no cvkit-verify here: no cloud switch
+    page.click('nav button[data-tab="health"]')
+    page.wait_for_selector("#h-cams tr", state="attached")
+    assert not page.locator("#h-leafs-wrap").is_visible()
+
+
+def test_reviewer_api_refuses_every_other_write(site_server):
+    import urllib.error
+    import urllib.request
+    c, url = site_server
+    writes = [("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": False}),
+              ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
+              ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
+              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"})]
+    for method, path, body in writes:
+        req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as ex:
+            urllib.request.urlopen(req, timeout=5)
+        assert ex.value.code == 403, (method, path, ex.value.code)
+    assert "home.hik-2386" not in c.names_kv.data and not c.names_kv.puts
+    me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
+    assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False}
+    with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
+        urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
+    assert ex.value.code == 404
+
+
+def test_owner_ui_shows_change_controls(server, page):
+    _, url = server
+    page.goto(url + "/#rules")
+    page.wait_for_selector("section#rules:not([hidden])")
+    assert page.locator("#rule-save").is_visible() and not page.locator("#role-badge").is_visible()

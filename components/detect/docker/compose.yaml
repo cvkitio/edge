@@ -1,0 +1,20 @@
+# cvkit-detect with Docker Compose (Linux x86-64 or arm64).
+#
+#   docker load -i cvkit-detect-<version>-docker-<arch>.tar.gz     (or build: see INSTALL.md)
+#   mkdir -p cvkit && docker compose run --rm cvkit setup --cidr 192.168.1.0/24    # once: find cameras
+#   docker compose up -d && docker compose logs -f
+#
+# Without ./cvkit/detect.toml it runs the bundled demo video. `setup` writes ./cvkit/detect.toml and
+# ./cvkit/cameras.env (the camera login, readable only by you).
+services:
+  cvkit:
+    image: cvkit-detect:${CVKIT_VERSION:-latest}
+    restart: unless-stopped
+    network_mode: host          # reach cameras on the LAN and let ONVIF discovery work; NATS on 127.0.0.1:4222
+    environment:
+      NATS_ARGS: ""             # e.g. "--http_port 8222" for the NATS monitoring page
+    volumes:
+      - ./cvkit:/config
+      - cvkit-data:/data
+volumes:
+  cvkit-data:

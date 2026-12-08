@@ -1,0 +1,10 @@
+# Python packages in the macOS and Windows bundles. Compiled with hashes per platform by
+# release/lock.sh; the bundle builder installs with --require-hashes.
+# No PyAV: every PyAV binary wheel (12.x to 19.x) bundles x264/x265 (GPL). Without it the motion-vector
+# shadow scores are off; detection, gating, clips and thumbnails don't need it.
+nats-py>=2.9,<3
+numpy
+opencv-python-headless           # its FFmpeg is an LGPL build
+onnxruntime ; sys_platform == "darwin"            # includes the CoreML provider
+onnxruntime-directml ; sys_platform == "win32"    # DirectML + CPU providers
+gstreamer-meta==1.28.9           # libs + plugins + python bindings; no [gpl] / [restricted] extras

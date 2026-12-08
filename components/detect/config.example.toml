@@ -7,7 +7,9 @@ site = "home"                  # NATS subject token: events.detect.<site>.<camer
 # status_interval_s = 30
 
 [nats]
-url = "nats://127.0.0.1:4222"  # the local leaf node; it forwards to the hub
+url = "nats://127.0.0.1:4222"  # the local leaf node, if any; it forwards to the hub
+embedded = "auto"              # nothing answers on url (a fresh box)? start nats-server with JetStream there
+embedded_dir = "/var/lib/cvkit/nats"
 # stream = "EDGE_DETECT"       # local JetStream stream (domain edge01)
 # stream_max_age_days = 7
 # stream_max_bytes = 4294967296

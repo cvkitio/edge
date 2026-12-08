@@ -64,3 +64,8 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 components/verify/evals/results/
+dist/
+release/local.env
+
+# ── Site overlays for components/verify/deploy/deploy-site.sh (names, addresses) ──
+components/verify/deploy/sites/

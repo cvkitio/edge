@@ -1,0 +1,23 @@
+#!/bin/sh
+# cvkit-detect postinst: system user, state dirs, a first config (never overwritten), the systemd unit.
+set -e
+if [ "$1" = configure ]; then
+  if ! getent passwd cvkit >/dev/null; then
+    adduser --system --group --home /var/lib/cvkit --no-create-home --shell /usr/sbin/nologin --quiet cvkit
+  fi
+  # Groups the Hailo and video devices may need; ignore the ones this OS doesn't have.
+  for g in video render; do getent group "$g" >/dev/null && adduser --quiet cvkit "$g" >/dev/null 2>&1 || true; done
+  install -d -o cvkit -g cvkit -m 0750 /var/lib/cvkit
+  install -d -o root -g cvkit -m 0750 /etc/cvkit
+  # The config holds site, cameras and maybe credentials: written once, then it's the admin's file.
+  # (Not a dpkg conffile, so upgrades and purges of the package never touch it.)
+  if [ ! -e /etc/cvkit/detect.toml ]; then
+    install -o root -g cvkit -m 0640 /usr/share/cvkit-detect/detect.toml.example /etc/cvkit/detect.toml
+    echo "cvkit-detect: wrote /etc/cvkit/detect.toml (the demo video). Find your cameras with: sudo cvkit setup"
+  fi
+  if [ -e /etc/systemd/system/cvkit-detect.service ]; then
+    echo "cvkit-detect: WARNING /etc/systemd/system/cvkit-detect.service (from install.sh) overrides the" \
+         "packaged unit; remove it and run 'systemctl daemon-reload' to use the package's."
+  fi
+fi
+#DEBHELPER#

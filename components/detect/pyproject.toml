@@ -14,6 +14,7 @@ onnx = ["onnxruntime>=1.20,<2", "numpy", "opencv-python-headless"]   # backend "
 [project.scripts]
 cvkit-detect = "cvkit_detect.__main__:main"
 cvkit-discover = "cvkit_detect.discover:main"
+cvkit = "cvkit_detect.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]

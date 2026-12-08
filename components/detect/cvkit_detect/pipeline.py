@@ -130,7 +130,8 @@ def ingest_description(cam: Camera) -> str:
     if cam.is_file:
         demux = "matroskademux" if cam.url.endswith((".mkv", ".webm")) else "qtdemux"
         # sync=true paces the file to real time; nothing downstream can stall it.
-        return (f'filesrc location="{cam.url}" ! {demux} ! {parse} ! '
+        # Forward slashes: gst_parse_launch treats a backslash as an escape (C:\clips\a.mp4 on Windows).
+        return (f'filesrc location="{cam.url.replace(chr(92), "/")}" ! {demux} ! {parse} ! '
                 "appsink name=ingest emit-signals=true sync=true max-buffers=30 drop=false")
     return (f'rtspsrc location="{cam.url}" protocols=tcp latency=200 ! rtp{cam.codec}depay ! {parse} ! '
             "appsink name=ingest emit-signals=true sync=false max-buffers=30 drop=false")

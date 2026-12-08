@@ -40,6 +40,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
 from . import config as config_mod  # noqa: E402
+from . import home, natsd  # noqa: E402
 from . import pipeline as pipeline_mod  # noqa: E402
 from . import clips as clips_mod  # noqa: E402
 from . import thumbs  # noqa: E402
@@ -156,6 +157,9 @@ class App:
                      "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
                      "waiting": len(self.pool.waiting), "denied": self.pool.denied}
             log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
+            playing = sum(1 for v in cams.values() if v["state"] == "playing")
+            log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
+                     self.published, ", ".join(n for n, v in cams.items() if v["gate"] == "open") or "none")
             for site in sorted({c.site for c in self.cfg.cameras}):
                 doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
                        "uptime_s": round(time.time() - self.started), "published": self.published,
@@ -266,10 +270,10 @@ class App:
         self.pool = Tier1Pool(self.cfg, self.cfg.cameras)
         self.cams = [CameraPipeline(self.cfg, cam, loop, self._on_result, self.pool) for cam in self.cfg.cameras]
         stop = asyncio.Event()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, stop.set)
-        from . import memdump   # SIGUSR2: write what the memory is made of (diagnostics only)
-        loop.add_signal_handler(signal.SIGUSR2, lambda: memdump.dump(os.path.join(self.cfg.clips.dir, "..", "memdump")))
+        _on_signals(loop, stop.set)
+        if hasattr(signal, "SIGUSR2"):   # SIGUSR2: write what the memory is made of (diagnostics only; not on Windows)
+            from . import memdump
+            loop.add_signal_handler(signal.SIGUSR2, lambda: memdump.dump(os.path.join(self.cfg.clips.dir, "..", "memdump")))
 
         pool_task = asyncio.create_task(self.pool.run(stop.is_set), name="tier1-pool")
         await asyncio.sleep(0.5)  # let the slots reach PLAYING before cameras borrow them
@@ -298,24 +302,50 @@ class App:
         await nc.drain()
 
 
-def main() -> None:
+def _on_signals(loop: asyncio.AbstractEventLoop, cb) -> None:
+    """Ctrl+C / SIGTERM -> cb. Windows has no loop.add_signal_handler, so use signal.signal there."""
+    sigs = [signal.SIGINT, signal.SIGTERM] + ([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])
+    for sig in sigs:
+        try:
+            loop.add_signal_handler(sig, cb)
+        except (NotImplementedError, RuntimeError):
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(cb))
+
+
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="cvkit-detect", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-c", "--config", default="/etc/cvkit/detect.toml")
+    ap.add_argument("--env-file", default=None,
+                    help="KEY=VALUE file (CAMERA_USER, CAMERA_PASS) read before the config; "
+                         "default: cameras.env next to the config, if present")
     ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", force=True)
+    env_file = args.env_file or os.path.join(os.path.dirname(os.path.abspath(args.config)), "cameras.env")
+    if os.path.isfile(env_file):
+        try:
+            home.load_env_file(env_file)
+        except OSError as ex:   # e.g. root-only on the Pi and we aren't root: systemd passes it instead
+            log.debug("env file %s: %s", env_file, ex)
     cfg = config_mod.load(args.config)
     if not cfg.edge:
         cfg.edge = socket.gethostname()
-    loop = asyncio.new_event_loop()
     code = 0
+    srv = None
     try:
+        store = cfg.nats_embedded_dir or str(home.data_dir() / "nats")
+        srv = natsd.maybe_start(cfg.nats_url, cfg.nats_embedded, store, cfg.nats_embedded_bin,
+                                os.path.join(store, "nats-server.log"))
+        loop = asyncio.new_event_loop()
         loop.run_until_complete(App(cfg).run())
     except Exception:
         logging.getLogger("cvkit_detect").exception("fatal")
         code = 1
+    finally:
+        if srv is not None:
+            srv.stop()
     if pipeline_mod.abandoned:
         logging.getLogger("cvkit_detect").warning(
             "exiting without joining %d stuck pipeline(s)", pipeline_mod.abandoned)
