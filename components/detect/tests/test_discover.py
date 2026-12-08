@@ -132,3 +132,23 @@ def test_resolve_codecs():
     with pytest.raises(ValueError):
         Camera("e", "rtsp://x/5", main_codec="vp8")
 
+
+def test_codec_compare_tool_splits_access_units_without_delimiters():
+    """tools/mv_codec_compare.py splits Annex B without AUDs (as GStreamer writes Axis H.265)."""
+    import importlib.util
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("mv_codec_compare", root / "tools" / "mv_codec_compare.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    fixtures = root.parent / "emd" / "tests" / "fixtures" / "mvprobe"
+    import re
+    for name, codec, aud in (("walker_320x180.h264", "h264", rb"\x00?\x00\x00\x01\x09."),
+                             ("walker_320x180.h265", "h265", rb"\x00?\x00\x00\x01\x46\x01.")):
+        data = (fixtures / name).read_bytes()
+        with_aud = tool.access_units(data, codec)
+        stripped, n = re.subn(aud, b"", data, flags=re.S)
+        assert n == 90
+        without = tool.access_units(stripped, codec)
+        assert len(with_aud) == len(without) == 90, name
+        assert sum(tool.is_key(a, codec) for a in without) == 3

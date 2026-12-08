@@ -1,0 +1,181 @@
+From ed70b4faa2299b2e41593d07de941a4c4c74a064 Mon Sep 17 00:00:00 2001
+From: cvkit prototype <noreply@example.invalid>
+Date: Mon, 7 Dec 2026 05:43:02 +0000
+Subject: [PATCH 2/2] avcodec/hevc: add mvs_only option to skip pixel
+ reconstruction
+
+Backport to 7.1 of the master patch of the same name: with mvs_only=1 the
+decoder parses every slice and derives motion vectors but skips intra
+prediction, dequantisation and inverse transforms, motion compensation,
+deblocking (including boundary strengths) and SAO; a picture's leading
+I slice is not parsed at all.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libavcodec/hevc/cabac.c   |  7 +++++-
+ libavcodec/hevc/filter.c  |  6 ++++-
+ libavcodec/hevc/hevcdec.c | 49 +++++++++++++++++++++++++++++++++++++++
+ libavcodec/hevc/hevcdec.h |  3 +++
+ 4 files changed, 63 insertions(+), 2 deletions(-)
+
+diff --git a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
+index 55d5741f87..349b9da21c 100644
+--- a/libavcodec/hevc/cabac.c
++++ b/libavcodec/hevc/cabac.c
+@@ -1022,7 +1022,8 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+     int pred_mode_intra = (c_idx == 0) ? lc->tu.intra_pred_mode :
+                                          lc->tu.intra_pred_mode_c;
+ 
+-    memset(coeffs, 0, trafo_size * trafo_size * sizeof(int16_t));
++    if (!s->mvs_only)
++        memset(coeffs, 0, trafo_size * trafo_size * sizeof(int16_t));
+ 
+     // Derive QP for dequant
+     if (!lc->cu.cu_transquant_bypass_flag) {
+@@ -1436,6 +1437,10 @@ void ff_hevc_hls_residual_coding(HEVCLocalContext *lc, const HEVCPPS *pps,
+         }
+     }
+ 
++    /* The coefficients are parsed; dequantised values are never read again */
++    if (s->mvs_only)
++        return;
++
+     if (lc->cu.cu_transquant_bypass_flag) {
+         if (explicit_rdpcm_flag || (sps->implicit_rdpcm_enabled &&
+                                     (pred_mode_intra == 10 || pred_mode_intra == 26))) {
+diff --git a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
+index 68ae0e9ef6..e6b2b3d164 100644
+--- a/libavcodec/hevc/filter.c
++++ b/libavcodec/hevc/filter.c
+@@ -755,6 +755,9 @@ void ff_hevc_deblocking_boundary_strengths(HEVCLocalContext *lc, const HEVCLayer
+     int boundary_upper, boundary_left;
+     int i, j, bs;
+ 
++    if (s->mvs_only) /* boundary strengths are only read by the deblocking filter */
++        return;
++
+     boundary_upper = y0 > 0 && !(y0 & 7);
+     if (boundary_upper &&
+         ((!s->sh.slice_loop_filter_across_slices_enabled_flag &&
+@@ -884,7 +887,8 @@ void ff_hevc_hls_filter(HEVCLocalContext *lc, const HEVCLayerContext *l,
+         (s->avctx->skip_loop_filter >= AVDISCARD_BIDIR &&
+          s->sh.slice_type == HEVC_SLICE_B) ||
+         (s->avctx->skip_loop_filter >= AVDISCARD_NONREF &&
+-        ff_hevc_nal_is_nonref(s->nal_unit_type)))
++        ff_hevc_nal_is_nonref(s->nal_unit_type)) ||
++        s->mvs_only)
+         skip = 1;
+ 
+     if (!skip)
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index 7f3e8611d4..033a5d83ed 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -70,6 +70,20 @@ static const uint8_t hevc_pel_weight[65] = { [2] = 0, [4] = 1, [6] = 2, [8] = 3,
+  */
+ 
+ /* free everything allocated  by pic_arrays_init() */
++static void intra_pred_noop(HEVCLocalContext *lc, const HEVCPPS *pps,
++                            int x0, int y0, int c_idx)
++{
++}
++
++static void add_residual_noop(uint8_t *dst, const int16_t *res, ptrdiff_t stride)
++{
++}
++
++static void put_pcm_noop(uint8_t *dst, ptrdiff_t stride, int width, int height,
++                         GetBitContext *gb, int pcm_bit_depth)
++{
++}
++
+ static void pic_arrays_free(HEVCLayerContext *l)
+ {
+     av_freep(&l->sao);
+@@ -695,6 +709,16 @@ static int set_sps(HEVCContext *s, HEVCLayerContext *l, const HEVCSPS *sps)
+     ff_hevc_dsp_init (&s->hevcdsp, sps->bit_depth);
+     ff_videodsp_init (&s->vdsp,    sps->bit_depth);
+ 
++    if (s->mvs_only) {
++        /* Intra prediction and residual reconstruction write pixels only:
++         * nothing read by the syntax or by motion vector derivation. */
++        for (int i = 0; i < 4; i++) {
++            s->hpc.intra_pred[i]        = intra_pred_noop;
++            s->hevcdsp.add_residual[i]  = add_residual_noop;
++        }
++        s->hevcdsp.put_pcm = put_pcm_noop;
++    }
++
+     l->sps    = ff_refstruct_ref_c(sps);
+     s->vps    = ff_refstruct_ref_c(sps->vps);
+ 
+@@ -2087,6 +2111,10 @@ static void hls_prediction_unit(HEVCLocalContext *lc,
+     if (s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_MVS)
+         l->tab_pu[y_pu * min_pu_width + x_pu] = (nPbW >> 2) | (nPbH >> 2) << 8;
+ 
++    /* Motion compensation only produces pixels; the motion field is complete */
++    if (s->mvs_only)
++        return;
++
+     if (current_mv.pred_flag & PF_L0) {
+         ref0 = refPicList[0].ref[current_mv.ref_idx[0]];
+         if (!ref0 || !ref0->f)
+@@ -2988,6 +3016,22 @@ static int decode_slice_data(HEVCContext *s, const HEVCLayerContext *l,
+     if (s->avctx->hwaccel)
+         return FF_HW_CALL(s->avctx, decode_slice, nal->raw_data, nal->raw_size);
+ 
++    /* An I slice carries no motion, so its slice data can be skipped once its
++     * part of the motion field reads as intra. That is simple to guarantee for
++     * a picture's first slice (clear the whole field); later I slices of a
++     * picture that mixes slice types are parsed as usual. */
++    if (s->mvs_only && s->sh.slice_type == HEVC_SLICE_I &&
++        s->sh.first_slice_in_pic_flag) {
++        memset(s->cur_frame->tab_mvf, 0, (size_t)pps->sps->min_pu_width *
++               pps->sps->min_pu_height * sizeof(*s->cur_frame->tab_mvf)); /* PF_INTRA */
++        s->mvs_only_skipped_slice = 1;
++        return 0;
++    }
++    if (s->mvs_only_skipped_slice && s->sh.slice_type == HEVC_SLICE_I &&
++        s->sh.dependent_slice_segment_flag)
++        return 0;
++    s->mvs_only_skipped_slice = 0;
++
+     if (s->avctx->profile == AV_PROFILE_HEVC_SCC) {
+         av_log(s->avctx, AV_LOG_ERROR,
+                "SCC profile is not yet implemented in hevc native decoder.\n");
+@@ -3188,6 +3232,8 @@ static int mvs_export_start(HEVCContext *s, HEVCLayerContext *l)
+     HEVCFrame *cur = l->cur_frame;
+     size_t cells = (size_t)sps->min_pu_width * sps->min_pu_height;
+ 
++    s->mvs_only_skipped_slice = 0;
++
+     if (s->avctx->export_side_data & AV_CODEC_EXPORT_DATA_MVS) {
+         FrameDecodeData *fdd = cur->f->private_ref ?
+                                (FrameDecodeData *)cur->f->private_ref->data : NULL;
+@@ -4224,6 +4270,9 @@ static void hevc_decode_flush(AVCodecContext *avctx)
+ static const AVOption options[] = {
+     { "apply_defdispwin", "Apply default display window from VUI", OFFSET(apply_defdispwin),
+         AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, PAR },
++    { "mvs_only", "Parse slices and derive motion vectors but skip pixel reconstruction "
++        "(output pictures are not valid images; use with +export_mvs)", OFFSET(mvs_only),
++        AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, PAR },
+     { "strict-displaywin", "stricly apply default display window size", OFFSET(apply_defdispwin),
+         AV_OPT_TYPE_BOOL, {.i64 = 0}, 0, 1, PAR },
+     { "view_ids", "Array of view IDs that should be decoded and output; a single -1 to decode all views",
+diff --git a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
+index 3310052700..005706cb03 100644
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -561,6 +561,9 @@ typedef struct HEVCContext {
+     int is_nalff;           ///< this flag is != 0 if bitstream is encapsulated
+                             ///< as a format defined in 14496-15
+     int apply_defdispwin;
++    /* Parse slices and derive motion vectors, skip pixel reconstruction */
++    int mvs_only;
++    int mvs_only_skipped_slice; ///< the current picture's I slice data was skipped
+ 
+     // multi-layer AVOptions
+     int         *view_ids;
+-- 
+2.43.0
+

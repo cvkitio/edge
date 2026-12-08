@@ -32,7 +32,7 @@ import av
 import cv2
 import numpy as np
 
-from cvkit_detect.motionvectors import MVConfig, MVField
+from cvkit_detect.motionvectors import MVConfig, MVField, vectors_from_side_data
 
 
 def encode(frames_dir: str, out: str, fps: int) -> None:
@@ -79,11 +79,7 @@ def run_sequence(seq: str, cfg: MVConfig, fps: int, blob: int, tmp: str) -> dict
                 f = MVField(cfg, fr.width, fr.height)
             sd = fr.side_data.get("MOTION_VECTORS")
             if sd is not None:
-                a = sd.to_ndarray()
-                a = a[a["source"] < 0]
-                s = np.maximum(a["motion_scale"].astype(np.float32), 1.0)
-                f.add(t, a["dst_x"], a["dst_y"], a["motion_x"] / s, a["motion_y"] / s,
-                      a["w"].astype(np.float32) * a["h"] / 256.0)
+                f.add(t, *vectors_from_side_data(sd.to_ndarray()))   # as the live probe: tiled, into the past
             else:
                 f.add(t, np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0))
             if i < lo or i > hi or i % 5:

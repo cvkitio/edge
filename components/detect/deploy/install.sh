@@ -33,13 +33,26 @@ gcc -O2 -shared -fPIC -I "$SRC/native/include" "$SRC/native/emd_inspector.c" -lm
   -o /opt/cvkit/lib/libemd_inspector.so.new
 mv /opt/cvkit/lib/libemd_inspector.so.new /opt/cvkit/lib/libemd_inspector.so
 
-# Motion-vector probe: emd_mvgrid.c + emd_mvprobe.c, linked dynamically against the system
-# libavcodec. Optional: if it does not build, cvkit-detect runs without motion-vector scores.
-# NOTE (licence, not solved here): Debian's / Raspberry Pi OS's libavcodec is built with
-# --enable-gpl (x264, x265), so the process loads a GPL libavcodec; see the HEVC report.
+# Motion-vector probe: emd_mvgrid.c + emd_mvprobe.c, linked dynamically against libavcodec.
+# Optional: if it does not build, cvkit-detect runs without motion-vector scores.
+#  - With cvkit's LGPL libavcodec in /opt/cvkit/ffmpeg (components/detect/ffmpeg: the HEVC
+#    motion-vector patch, libavcodec_cvkit.so.61), the probe links that, through an rpath, and
+#    H.265 cameras get scores too. Debian's libavcodec stays as it is for everything else
+#    (gst-libav, python3-av, Hailo); the suffixed soname keeps the two apart in one process.
+#  - Otherwise the system libavcodec: H.264 only. NOTE (licence): Debian's / Raspberry Pi OS's
+#    libavcodec is built with --enable-gpl (x264, x265).
+CVKIT_FFMPEG=${CVKIT_FFMPEG:-/opt/cvkit/ffmpeg}
+if [ -f "$CVKIT_FFMPEG/lib/pkgconfig/libavcodec_cvkit.pc" ]; then
+  MV_LIBAV="$(PKG_CONFIG_PATH="$CVKIT_FFMPEG/lib/pkgconfig" pkg-config --cflags --libs libavcodec_cvkit libavutil_cvkit) -Wl,-rpath,$CVKIT_FFMPEG/lib"
+  echo "motion-vector probe: cvkit libavcodec in $CVKIT_FFMPEG (H.264 + H.265)"
+else
+  MV_LIBAV="$(pkg-config --cflags --libs libavcodec libavutil)"
+  echo "motion-vector probe: system libavcodec (H.264 only)"
+fi
+# shellcheck disable=SC2086
 if gcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -shared -fPIC -I "$SRC/native/include" \
      "$SRC/native/emd_mvgrid.c" "$SRC/native/emd_mvprobe.c" \
-     $(pkg-config --cflags --libs libavcodec libavutil) -lm -pthread \
+     $MV_LIBAV -lm -pthread \
      -o /opt/cvkit/lib/libemd_mvprobe.so.new; then
   mv /opt/cvkit/lib/libemd_mvprobe.so.new /opt/cvkit/lib/libemd_mvprobe.so
 else
