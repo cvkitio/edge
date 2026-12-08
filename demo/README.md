@@ -55,8 +55,10 @@ offline over 10 minutes of every feed, with YOLOX-tiny as ground truth (`calibra
   and a few MEVA school scenes really are busy most of the time.
 - **What didn't work:** a single bigger margin for every feed (800 B: duty 38% but only 86% of events, because
   small figures in low-resolution feeds add only a few hundred bytes), margins scaled from each feed's own
-  frame-size percentiles (busy feeds inflate them), and temporal denoising at encode time (frames shrink, but
-  the frame-to-frame ratio stays the same).
+  frame-size percentiles (busy feeds inflate them).
+- **Helps a little, not done yet:** temporal denoising at encode time (`hqdn3d` after scaling). On 20 of the
+  feeds it takes the calibrated duty from 27% to 24% and the events let through from 94% to 96%. Worth folding
+  into `build_feeds.py` at the next full rebuild (then calibrate again).
 - **What works: a per-feed gate.** Each feed loops the same footage forever, so `calibrate_gate.py` tunes its
   gate on exactly what it will replay, the way an install-time calibration would tune a real camera:
   `floor_ratio = 1.5`, `floor_min_bytes` 200-2000 B, and for feeds busy with things YOLO ignores (snow, a
