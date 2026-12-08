@@ -14,6 +14,16 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
             Over ``warn_pct`` of a limit, it alerts the configured sinks (once a day per item).
   Health    leaf links to the hub, and when each camera last produced an event.
 
+It also runs straight against one edge box's own NATS (deploy/k8s-site.yaml), with no hub and no cvkit-verify:
+set ``detect_stream`` to the edge's stream (``EDGE_DETECT``) and leave ``verified_stream`` empty, or name one that
+doesn't exist. Events then come from the Tier 1 start events themselves (state ``edge``: detected, not checked),
+the cloud switch is hidden and the rules are shown as configured.
+
+  role = "owner"       everything (the default)
+  role = "reviewer"    view everything and mark events correct / false alarm, nothing else: every other write
+                       answers 403 and the page hides those controls
+  sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site)
+
   cvkit-console -c /etc/cvkit-verify/config.toml       (the [console] table; see deploy/k8s.yaml)
 """
 
@@ -76,7 +86,10 @@ class ConsoleConfig:
     fallback_model: str = ""                                  # cvkit-verify's `fallback`
     count_batch: int = 500          # DETECT events per fetch when counting for the analytics
     count_pause_s: float = 0.2
-    app_dir: str = "/host/srv-data/cvkit/viewer-web"   # the viewer app's web build (cvkitio/viewer tool/deploy-web.sh)      # pause between fetches: the first replay of 30 days takes a few minutes, gently
+    app_dir: str = "/host/srv-data/cvkit/viewer-web"   # the viewer app's web build (cvkitio/viewer tool/deploy-web.sh)
+    role: str = "owner"             # owner | reviewer (see the module doc)
+    sites: list[str] = field(default_factory=list)   # show only these sites ([] = all)
+    nats_label: str = "nas01 hub"   # what the Storage tab calls the server it's connected to
 
 
 def load(path: str) -> ConsoleConfig:
@@ -89,7 +102,30 @@ def load(path: str) -> ConsoleConfig:
     cfg.edges = edges
     cfg.config_rules = list(d.get("alert", []))
     cfg.fallback_model = str(d.get("fallback", ""))
+    if cfg.role not in ROLES:
+        raise ValueError(f"[console] role must be one of {', '.join(ROLES)}, not {cfg.role!r}")
+    cfg.sites = [str(x) for x in cfg.sites]
     return cfg
+
+
+ROLES = ("owner", "reviewer")
+# The only write a reviewer may make: a review mark on an event.
+REVIEWER_WRITES = re.compile(r"^/api/events/[A-Za-z0-9_-]{1,64}/review$")
+
+
+def detect_event(doc: dict) -> dict | None:
+    """A Tier 1 start event (cvkit.detect.v1) in the shape of a verified event, for a console with no cvkit-verify.
+
+    State ``edge``: the edge detector reported it and nothing checked it.
+    """
+    if doc.get("kind") != "start" or not doc.get("event_id"):
+        return None
+    return {"schema": "cvkit.verified.v1", "event_id": doc["event_id"], "site": doc.get("site", ""),
+            "camera": doc.get("camera", ""), "edge": doc.get("edge"), "ts": doc.get("ts", ""),
+            "claim": {"label": doc.get("label", ""), "confidence": doc.get("max_confidence", doc.get("confidence")),
+                      "bbox": doc.get("bbox"), "model": doc.get("model")},
+            "mode": "edge", "status": "edge", "reason": "", "real": None, "verdict": None, "model": None,
+            "cost": 0, "dedupe_of": None, "snapshot": doc.get("snapshot")}
 
 
 def prom_values(text: str, name: str) -> list[float]:
@@ -111,10 +147,15 @@ class Index:
         self.order: list[str] = []
         self.alerts: dict[str, dict] = {}
         self.fallback = ""        # cvkit-verify's fallback model, to label events from before fallback_from existed
+        self.sites: set[str] = set()   # keep only these sites' events (empty = all)
 
     def add(self, subject: str, doc: dict) -> None:
         eid = doc.get("event_id")
         if not eid:
+            return
+        parts = subject.split(".")
+        site = doc.get("site") or (parts[1] if subject.startswith("alerts.") and len(parts) > 1 else "")
+        if self.sites and site not in self.sites:
             return
         if subject.startswith("alerts."):
             self.alerts[eid] = doc
@@ -178,14 +219,16 @@ def thumbnail(jpeg: bytes, width: int) -> bytes:
 
 
 def state_of(d: dict, alerted: bool) -> str:
-    """alert | real | rejected | hailo (cloud off: the Hailo decided) | unverified (the model couldn't be asked)."""
+    """alert | real | rejected | hailo (cloud off: the Hailo decided) | unverified (the model couldn't be asked)
+    | edge (no cvkit-verify: the edge detector's own event)."""
     if alerted:
         return "alert"
     if d.get("real") is True:
         return "real"
     if d.get("real") is False:
         return "rejected"
-    return "hailo" if d.get("status") == "hailo" else "unverified"
+    st = d.get("status")
+    return st if st in ("hailo", "edge") else "unverified"
 
 
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -209,15 +252,18 @@ class Counts:
     holds every verified event. Memory: one int per (site, camera, stage, hour) with activity.
     """
 
-    def __init__(self):
+    def __init__(self, sites: list[str] | None = None):
         self.n: dict[tuple[str, str, str, int], int] = defaultdict(int)
         self.labels: dict[tuple[str, str, str], int] = defaultdict(int)   # (site, camera, label) -> Hailo starts
+        self.sites = set(sites or [])
 
     def add(self, subject: str, doc: dict) -> None:
         parts = subject.split(".")
         if len(parts) < 4:
             return
         kind, site, cam = parts[1], parts[2], parts[3]
+        if self.sites and site not in self.sites:
+            return
         if kind == "motion" and doc.get("kind") == "open":
             stage = "motion"
         elif kind == "detect" and doc.get("kind") == "start":
@@ -245,12 +291,15 @@ class Console:
         self.cfg = cfg
         self.index = Index(cfg.max_events)
         self.index.fallback = cfg.fallback_model
+        self.index.sites = set(cfg.sites)
+        self.events_from = "verified"   # or "detect": no VERIFIED stream here (an edge's own NATS), see connect()
+        self.vkv = None                 # KV cvkit_verify (rules, cloud): absent where cvkit-verify never ran
         self.reviews: dict[str, dict] = {}
         self.storage: dict = {"items": [], "checked": None}
         self.alerter = Alerter([], cfg.tz)
         self.warned: dict[str, str] = {}   # item -> date last warned
         self.http: aiohttp.ClientSession | None = None
-        self.counts = Counts()
+        self.counts = Counts(cfg.sites)
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
         self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
@@ -268,7 +317,10 @@ class Console:
         except Exception:  # noqa: BLE001
             self.kv = await self.js.create_key_value(bucket=self.cfg.kv_bucket, history=5,
                                                      description="cvkit-console review marks")
-        self.vkv = await self.js.key_value(self.cfg.verify_kv)
+        try:
+            self.vkv = await self.js.key_value(self.cfg.verify_kv)
+        except Exception:  # noqa: BLE001  no cvkit-verify on this server: rules come from the config, no cloud switch
+            self.vkv = None
         try:
             self.push_kv = await self.js.key_value(fcm.BUCKET)
         except Exception:  # noqa: BLE001
@@ -277,9 +329,19 @@ class Console:
         await self.load_reviews()
         self.names_kv = await names.bucket(self.js)
         self.names = await names.load(self.names_kv)
-        for subj in ("events.verified.>", "alerts.>"):
-            await self.js.subscribe(subj, stream=self.cfg.verified_stream, ordered_consumer=True,
-                                    cb=self._on_msg, config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL))
+        if self.cfg.verified_stream:
+            try:
+                await self.js.stream_info(self.cfg.verified_stream)
+            except Exception:  # noqa: BLE001
+                log.warning("stream %s not found: events come from %s (Tier 1, unchecked)",
+                            self.cfg.verified_stream, self.cfg.detect_stream)
+                self.events_from = "detect"
+        else:
+            self.events_from = "detect"
+        if self.events_from == "verified":
+            for subj in ("events.verified.>", "alerts.>"):
+                await self.js.subscribe(subj, stream=self.cfg.verified_stream, ordered_consumer=True,
+                                        cb=self._on_msg, config=ConsumerConfig(deliver_policy=DeliverPolicy.ALL))
         await self.nc.subscribe("edge.status.>", cb=self._on_status)
         await self.nc.subscribe("verify.status", cb=self._on_verify_status)
         asyncio.create_task(self._count_detect())
@@ -299,26 +361,46 @@ class Console:
                                          deliver_policy=DeliverPolicy.BY_START_SEQUENCE if last_seq else DeliverPolicy.ALL,
                                          opt_start_seq=last_seq + 1 if last_seq else None)
                     sub = await self.js.pull_subscribe("events.>", stream=self.cfg.detect_stream, config=cfg)
-                try:
-                    msgs = await sub.fetch(self.cfg.count_batch, timeout=10)
+                try:   # events straight from DETECT should show within seconds; counts alone can wait
+                    msgs = await sub.fetch(self.cfg.count_batch, timeout=2 if self.events_from == "detect" else 10)
                 except nats.errors.TimeoutError:
                     continue
                 for m in msgs:
                     last_seq = m.metadata.sequence.stream
                     try:
-                        self.counts.add(m.subject, json.loads(m.data))
+                        doc = json.loads(m.data)
                     except ValueError:
-                        pass
+                        continue
+                    self.counts.add(m.subject, doc)
+                    if self.events_from == "detect" and m.subject.startswith("events.detect."):
+                        self.add_detect(m.subject, doc)
                 await asyncio.sleep(self.cfg.count_pause_s)
             except Exception as ex:  # noqa: BLE001  server restarted, consumer gone: start again after last_seq
                 log.warning("DETECT counting: %s; resuming after seq %d", type(ex).__name__, last_seq)
                 sub = None
                 await asyncio.sleep(10)
 
+    def add_detect(self, subject: str, doc: dict) -> None:
+        """A Tier 1 event as the console's event (no cvkit-verify): starts add one, ends update its score."""
+        ev = detect_event(doc)
+        if ev is not None:
+            self.index.add(subject, ev)
+        elif doc.get("kind") == "end" and doc.get("event_id") in self.index.events:
+            claim = self.index.events[doc["event_id"]].get("claim") or {}
+            if doc.get("max_confidence") is not None:
+                claim["confidence"] = doc["max_confidence"]
+            if doc.get("snapshot"):
+                self.index.events[doc["event_id"]]["snapshot"] = doc["snapshot"]
+
+    def site_ok(self, site: str) -> bool:
+        return not self.cfg.sites or site in self.cfg.sites
+
     async def _on_status(self, m) -> None:
         try:
             d = json.loads(m.data)
         except ValueError:
+            return
+        if not self.site_ok(str(d.get("site", ""))):
             return
         d["_received"] = time.time()
         self.edge_status[(str(d.get("site", "")), str(d.get("edge", "")))] = d
@@ -385,7 +467,7 @@ class Console:
                             "gate_duty": c.get("gate_duty"), "last_error": c.get("last_error"),
                             "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam))})
         for e in self.cfg.edges:          # emd agents: no stills yet, listed so they aren't forgotten
-            if e.metrics:
+            if e.metrics and self.site_ok(e.site):
                 out.append({"site": e.site, "edge": e.name, "camera": f"{e.name} (emd)", "live": False,
                             "state": "see Health", "last_event": None})
         for (site, cam), ev in sorted(last.items()):
@@ -478,7 +560,7 @@ class Console:
                 continue
             s_, cam = d.get("site", ""), d.get("camera", "")
             st = state_of(d, False)
-            bump(s_, cam, "hailo_only" if st == "hailo" else st, t_)
+            bump(s_, cam, "hailo_only" if st in ("hailo", "edge") else st, t_)
             alerted = eid in self.index.alerts
             if alerted:
                 bump(s_, cam, "alerts", t_)
@@ -494,7 +576,7 @@ class Console:
             mark = (self.reviews.get(eid) or {}).get("mark")
             if mark:
                 funnel[cam][mark] += 1
-            mode = "hailo" if d.get("status") == "hailo" else "cloud"
+            mode = "hailo" if d.get("status") in ("hailo", "edge") else "cloud"
             e = eff[mode]
             fam = FAMILY.get((d.get("claim") or {}).get("label", ""), (d.get("claim") or {}).get("label", "") or "?")
             e["events"] += 1
@@ -585,7 +667,7 @@ class Console:
         return items
 
     async def check_storage(self) -> dict:
-        items: list[dict] = await self.stream_items(self.js, "nas01 hub", None)
+        items: list[dict] = await self.stream_items(self.js, self.cfg.nats_label, None)
         for e in self.cfg.edges:
             if e.domain and e.streams:
                 items += await self.stream_items(self.nc.jetstream(domain=e.domain), e.name, e.streams)
@@ -643,12 +725,16 @@ class Console:
             log.warning("storage: %s (%s)", text, ",".join(sinks) or "no sinks")
 
     async def health(self) -> dict:
-        leafs, cams = [], []
+        leafs, cams = ([], []) if self.cfg.nats_monitor else (None, [])
         try:
+            if not self.cfg.nats_monitor:   # no monitor port: nothing to show (an edge's own server has no leafs)
+                raise LookupError
             async with self.http.get(f"{self.cfg.nats_monitor}/leafz", timeout=aiohttp.ClientTimeout(total=5)) as r:
                 for lf in (await r.json()).get("leafs", []):
                     leafs.append({"name": lf.get("name"), "ip": lf.get("ip"), "rtt": lf.get("rtt"),
                                   "in_msgs": lf.get("in_msgs"), "in_bytes": lf.get("in_bytes")})
+        except LookupError:
+            pass
         except Exception as ex:  # noqa: BLE001
             leafs.append({"error": type(ex).__name__})
         try:
@@ -658,6 +744,8 @@ class Console:
             subjects = []
         for subj, n in subjects:
             _, _, site, cam = subj.split(".", 3)
+            if not self.site_ok(site):
+                continue
             last = None
             try:
                 m = await self.js.get_last_msg(self.cfg.detect_stream, subj, direct=True)
@@ -667,7 +755,7 @@ class Console:
             cams.append({"site": site, "camera": cam, "events": n, "last": last})
         agents = []
         for e in self.cfg.edges:
-            if not e.metrics:
+            if not e.metrics or not self.site_ok(e.site):
                 continue
             try:
                 async with self.http.get(e.metrics, timeout=aiohttp.ClientTimeout(total=5)) as r:
@@ -697,6 +785,13 @@ class Console:
             return web.Response(text=html, content_type="text/html",
                                 headers={"Cache-Control": "no-cache", "X-Frame-Options": "DENY",
                                          "Referrer-Policy": "no-referrer"})
+
+        @r.get("/api/me")
+        async def me(_):
+            """What this console lets its user do, and where its events come from (the page adapts to it)."""
+            return web.json_response({"role": self.cfg.role, "sites": self.cfg.sites, "events_from": self.events_from,
+                                      "cloud": self.events_from == "verified" and self.vkv is not None,
+                                      "leafs": bool(self.cfg.nats_monitor)})
 
         @r.get("/app")
         async def app_root(_):
@@ -733,7 +828,7 @@ class Console:
         async def facets(_):
             pairs = {(d.get("site", ""), d.get("camera", "")) for d in self.index.events.values()}
             pairs |= {(c["site"], c["camera"]) for c in self.cameras() if c.get("live")}
-            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site})
+            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site and self.site_ok(e.site)})
             return web.json_response({"cameras": sorted({p[1] for p in pairs}), "sites": sites,
                                       "site_cameras": {s: sorted(c for (x, c) in pairs if x == s) for s in sites},
                                       "names": {f"{s}/{c}": names.label(self.names, s, c) for (s, c) in pairs
@@ -758,6 +853,8 @@ class Console:
             site, cam = req.match_info["site"], req.match_info["camera"]
             if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
                 raise web.HTTPBadRequest(text="bad site or camera")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
             try:
                 since = float(req.query.get("since") or time.time() - 600)
             except ValueError:
@@ -808,6 +905,8 @@ class Console:
             site, cam = req.match_info["site"], req.match_info["camera"]
             if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
                 raise web.HTTPBadRequest(text="bad site or camera")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
             name = " ".join(str((await req.json()).get("name", "")).split())[:60]
             k = names.key(site, cam)
             if name and name != cam:
@@ -827,6 +926,8 @@ class Console:
             site, cam = req.match_info["site"], req.match_info["camera"]
             if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
                 raise web.HTTPBadRequest(text="bad site or camera name")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
             try:
                 w = min(1920, max(160, int(req.query.get("w", 640))))
             except ValueError:
@@ -909,6 +1010,8 @@ class Console:
         @r.get("/api/rules")
         async def get_rules(_):
             try:
+                if self.vkv is None:
+                    raise LookupError
                 e = await self.vkv.get("rules")
                 return web.json_response({"rules": json.loads(e.value), "revision": e.revision})
             except Exception:  # noqa: BLE001  not seeded yet: cvkit-verify is using its config rules
@@ -925,6 +1028,7 @@ class Console:
                 rules = parse_rules(json.dumps(body.get("rules")))
             except (ValueError, TypeError) as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
+            await verify_kv()
             try:   # optimistic: refuse if someone else saved since this page loaded
                 rev = await self.vkv.update("rules", dump_rules(rules), last=int(body.get("revision") or 0))
             except Exception:  # noqa: BLE001
@@ -932,9 +1036,18 @@ class Console:
             log.info("rules saved (revision %s): %s", rev, ", ".join(r.name for r in rules))
             return web.json_response({"rules": json.loads(dump_rules(rules)), "revision": rev})
 
+        async def verify_kv():
+            """KV cvkit_verify, made on the first save where cvkit-verify never ran (rules wait there for it)."""
+            if self.vkv is None:
+                self.vkv = await self.js.create_key_value(bucket=self.cfg.verify_kv, history=10,
+                                                          description="cvkit-verify settings (model, rules)")
+            return self.vkv
+
         @r.get("/api/cloud")
         async def get_cloud(_):
             try:
+                if self.vkv is None:
+                    raise LookupError
                 e = await self.vkv.get("cloud")
                 c, rev = parse_cloud(e.value), e.revision
             except Exception:  # noqa: BLE001  never set: on, no sampling
@@ -950,7 +1063,7 @@ class Console:
                 c = parse_cloud(json.dumps(await req.json()))
             except (ValueError, TypeError) as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
-            rev = await self.vkv.put("cloud", json.dumps(c).encode())
+            rev = await (await verify_kv()).put("cloud", json.dumps(c).encode())
             log.info("cloud setting saved (revision %s): %s", rev, c)
             return web.json_response({**c, "revision": rev})
 
@@ -1052,7 +1165,16 @@ class Console:
                 resp.enable_compression()
             return resp
 
-        app = web.Application(client_max_size=1 << 20, middlewares=[compress])
+        @web.middleware
+        async def role(req, handler):
+            """A reviewer reads everything and writes only review marks; every other write is refused here, so a
+            new endpoint is closed to reviewers unless it's added to REVIEWER_WRITES."""
+            if (self.cfg.role != "owner" and req.method not in ("GET", "HEAD", "OPTIONS")
+                    and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
+                raise web.HTTPForbidden(text="this console is review-only: you can mark events, not change settings")
+            return await handler(req)
+
+        app = web.Application(client_max_size=1 << 20, middlewares=[role, compress])
         app.add_routes(r)
         return app
 
