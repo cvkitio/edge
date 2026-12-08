@@ -42,11 +42,14 @@ test() {
       dpkg -i /out/$(basename "$DEB") >/dev/null
       [ \"\$(sha256sum /etc/cvkit/detect.toml)\" = \"\$sum0\" ] && echo 'config preserved across reinstall'
       cvkit paths
+      # the motion-vector probe ships and loads (the detector runs without scores if it doesn't)
+      PYTHONPATH=/usr/lib/cvkit-detect:/usr/lib/cvkit-detect/vendor python3 -c 'from cvkit_detect import motionvectors as m; m.load_library(); print(\"mvprobe: loaded\")'
       su -s /bin/sh cvkit -c 'cd /var/lib/cvkit && PYTHONPATH=/usr/lib/cvkit-detect/vendor python3 /release/smoke.py --cmd cvkit-detect --model /models/yolox_tiny.onnx \
           --clip /usr/share/cvkit-detect/samples/person-bicycle-car-detection.mp4 --timeout 300 --emulated'
       apt-get remove -y -qq cvkit-detect >/dev/null && test -f /etc/cvkit/detect.toml && echo 'remove keeps /etc/cvkit'
       apt-get purge -y -qq cvkit-detect >/dev/null; test ! -d /var/lib/cvkit && test -f /etc/cvkit/detect.toml && echo 'purge keeps /etc/cvkit, drops /var/lib/cvkit'
-    " 2>&1 | tee "$LOGS/deb-install-test.txt" | grep -E "SMOKE|EVENT|preserved|keeps|^cvkit:|config |error|Error" || true
+    " 2>&1 | tee "$LOGS/deb-install-test.txt" | grep -E "SMOKE|EVENT|preserved|keeps|^cvkit:|config |mvprobe|error|Error" || true
+  grep -q "mvprobe: loaded" "$LOGS/deb-install-test.txt" || { echo "mvprobe did not load"; exit 1; }
   grep -q "SMOKE PASS" "$LOGS/deb-install-test.txt"
 }
 

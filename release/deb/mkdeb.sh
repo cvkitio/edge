@@ -34,6 +34,12 @@ gcc -O2 -shared -fPIC -Wl,-z,relro,-z,now -I "$REPO/components/emd/include" "$RE
   -lm -o "$L/libemd_inspector.so"
 strip --strip-unneeded "$L/libemd_inspector.so"
 chmod 0644 "$L/libemd_inspector.so"
+# Motion-vector probe, linked dynamically against the distribution's libavcodec (the same one python3-av uses)
+gcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -shared -fPIC -Wl,-z,relro,-z,now -I "$REPO/components/emd/include" \
+  "$REPO/components/emd/src/emd_mvgrid.c" "$REPO/components/emd/src/emd_mvprobe.c" \
+  $(pkg-config --cflags --libs libavcodec libavutil) -lm -pthread -o "$L/libemd_mvprobe.so"
+strip --strip-unneeded "$L/libemd_mvprobe.so"
+chmod 0644 "$L/libemd_mvprobe.so"
 # nats-server (Apache-2.0)
 NS=$(eval echo "\$NATS_SHA256_linux_$ARCH")
 T=$(fetch "https://github.com/nats-io/nats-server/releases/download/v${NATS_VERSION}/nats-server-v${NATS_VERSION}-linux-${ARCH}.tar.gz" \
@@ -145,7 +151,7 @@ Version: $DEBVER
 Architecture: $ARCH
 Maintainer: Andrew Sinclair <noreply@cvkit.net>
 Installed-Size: $SIZE
-Depends: python3 (>= 3.11), python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, python3-numpy, python3-opencv, python3-av, adduser, libc6 (>= 2.34)
+Depends: python3 (>= 3.11), python3-gi, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-base-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, python3-numpy, python3-opencv, python3-av, libavcodec61 | libavcodec-extra61, libavutil59, adduser, libc6 (>= 2.34)
 Recommends: hailo-all
 Suggests: python3-onnxruntime
 Section: video

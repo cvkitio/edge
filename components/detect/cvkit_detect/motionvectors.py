@@ -181,7 +181,7 @@ class MVField:
 # -- libemd_mvprobe.so -----------------------------------------------------------------------------
 
 LIB_ENV = "CVKIT_EMD_MVPROBE"
-LIB_PATHS = ("/opt/cvkit/lib/libemd_mvprobe.so",)
+LIB_PATHS = ("/opt/cvkit/lib/libemd_mvprobe.so", "/usr/lib/cvkit-detect/libemd_mvprobe.so")
 CODECS = {"h264": 0, "h265": 1}
 
 
