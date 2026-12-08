@@ -151,8 +151,22 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
 .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12.5px; padding: 6px 8px;
   border-radius: 6px; white-space: nowrap; z-index: 3; box-shadow: var(--shadow); }
-.zoom { display: grid; gap: 6px; padding: 0 16px 16px; }
-.zoom img { max-width: 100%; image-rendering: auto; border-radius: 8px; background: #000; justify-self: start; }
+.media { position: relative; background: #000; align-self: start; }
+.media video { width: 100%; display: block; background: #000; }
+.media .play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 68px; height: 68px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.85); background: rgba(10,12,16,.55); color: #fff; cursor: pointer; display: grid; place-items: center;
+  padding: 0; transition: background .15s, transform .15s; }
+.media .play svg { width: 30px; height: 30px; fill: currentColor; margin-left: 4px; }
+.media .play:hover { background: rgba(10,12,16,.75); transform: translate(-50%, -50%) scale(1.06); }
+.media .play:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.media [hidden] { display: none !important; }
+#d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
+  background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
+#d-clip-note:empty { display: none; }
+.zoom-dlg { width: auto; max-width: min(1000px, calc(100vw - 24px)); }
+.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; justify-items: center; }
+.zoom #d-zoom-note { font-size: 13px; max-width: 70ch; justify-self: stretch; }
+.zoom img { max-width: 100%; max-height: calc(100vh - 160px); object-fit: contain; image-rendering: auto; border-radius: 8px; background: #000; }
 .dbg td { padding: 6px 8px; font-size: 13.5px; } .dbg td.when { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
 .dbg .k { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
 .dbg .k.event { background: var(--good-bg); color: var(--good); } .dbg .k.track { background: var(--warn-bg); color: var(--warn); }
@@ -293,16 +307,19 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 <dialog id="dlg"><div style="position:relative">
   <button class="btn close" id="dlg-close" aria-label="Close">Close</button>
   <div class="detail">
-    <div><img id="d-img" alt=""></div>
+    <div class="media">
+      <img id="d-img" alt="">
+      <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
+      <video id="d-video" controls playsinline hidden></video>
+      <div class="muted" id="d-clip-note"></div>
+    </div>
     <div class="side">
       <div class="row" id="d-pills"></div>
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
       <dl class="kv" id="d-kv"></dl>
-      <div class="row"><button class="btn" id="d-clip">Play clip</button><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button>
+      <div class="row"><button class="btn" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
-      <video id="d-video" controls playsinline hidden style="width:100%;border-radius:8px;background:#000"></video>
-      <div class="muted" id="d-clip-note" style="font-size:13px"></div>
       <div>
         <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
         <div class="row">
@@ -317,9 +334,13 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       </div>
     </div>
   </div>
-  <div class="zoom" id="d-zoomed" hidden>
-    <div class="muted" id="d-zoom-note" style="font-size:13px"></div>
-    <img id="d-zoom-img" alt="Enlarged detection box">
+</div></dialog>
+
+<dialog id="d-zoomed" class="zoom-dlg" aria-label="Enlarged detection box"><div style="position:relative">
+  <button class="btn close" id="zoom-close" aria-label="Close">Close</button>
+  <div class="zoom">
+    <div class="muted" id="d-zoom-note"></div>
+    <img id="d-zoom-img" alt="Enlarged detection box" hidden>
   </div>
 </div></dialog>
 
@@ -480,8 +501,8 @@ function openEvent(id) {
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
-  $("#d-zoomed").hidden = true; $("#d-zoom").disabled = !e.claim.bbox;
-  const vid = $("#d-video"); vid.pause(); vid.removeAttribute("src"); vid.hidden = true; $("#d-clip-note").textContent = "";
+  $("#d-zoom").disabled = !e.claim.bbox;
+  showSnapshot(); $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
   $("#dlg").showModal();
@@ -497,9 +518,20 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
     if (old) old.replaceWith(card(current));
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 });
+// the clip plays in the snapshot's place; showSnapshot puts the still back
+function showSnapshot() {
+  const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
+  $("#d-img").hidden = false; $("#d-clip").hidden = false;
+}
+const zoomDlg = $("#d-zoomed");
+function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
+$("#zoom-close").onclick = closeZoom;
+zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
 $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
+  $("#d-zoom-img").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
+  if (!zoomDlg.open) zoomDlg.showModal();
   try {
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
     let r;
@@ -509,20 +541,26 @@ $("#d-zoom").onclick = async () => {
     if (!r.ok) throw new Error(await r.text());
     const blob = await r.blob();
     if (current.event_id !== id) return;
-    $("#d-zoom-img").src = URL.createObjectURL(blob);
+    const img = $("#d-zoom-img");
+    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob); img.hidden = false;
     $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
       "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
-    $("#d-zoomed").hidden = false;
-    $("#d-zoomed").scrollIntoView({behavior: "smooth", block: "nearest"});
-  } catch (err) { $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; $("#d-zoomed").hidden = false;
-    $("#d-zoomed").scrollIntoView({behavior: "smooth", block: "nearest"}); }
+  } catch (err) { if (current.event_id === id) $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };
 $("#d-clip").onclick = () => {
   const v = $("#d-video"), id = current.event_id;
   $("#d-clip-note").textContent = "Fetching the clip from the edge box…";
-  v.onloadeddata = () => { $("#d-clip-note").textContent = "Recorded on the edge from before the detection until it ended."; };
-  v.onerror = async () => { try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play it." : await r.text(); } catch (e) { $("#d-clip-note").textContent = "Couldn't fetch it."; } v.hidden = true; };
+  v.onloadeddata = () => { $("#d-clip-note").textContent = "";
+    v.title = "Recorded on the edge from before the detection until it ended."; };
+  v.onerror = async () => {
+    if (current.event_id !== id) return;
+    showSnapshot();
+    try { const r = await fetch(`/api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play the clip." : await r.text(); }
+    catch (e) { $("#d-clip-note").textContent = "Couldn't fetch the clip."; }
+  };
+  $("#d-img").hidden = true; $("#d-clip").hidden = true;
   v.src = `/api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
 };
 $("#d-debug").onclick = () => {
@@ -530,8 +568,9 @@ $("#d-debug").onclick = () => {
   if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }
   openDebug(current.site, current.camera, current.camera_name, t - 120);
 };
-$("#dlg-close").onclick = () => { $("#d-video").pause(); $("#dlg").close(); };
+$("#dlg-close").onclick = () => $("#dlg").close();
 $("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
 
 // ---- what happened (edge debug timeline)
 let DBG = null;
