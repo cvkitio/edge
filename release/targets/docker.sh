@@ -31,7 +31,7 @@ test() {
     port=$(docker port "$name" 4222 | head -1 | cut -d: -f2)
     local ok=0
     timeout 1300 uv run -q --no-project --with "nats-py==2.17.0" python "$REPO/release/smoke.py" \
-      --connect "nats://127.0.0.1:$port" --timeout 1200 > "$LOGS/docker-smoke-$a.txt" 2>&1 || ok=$?
+      --connect "nats://127.0.0.1:$port" --timeout 1200 $( [ "$a" = "$(docker version -f '{{.Server.Arch}}')" ] || echo "--emulated --timeout 400") > "$LOGS/docker-smoke-$a.txt" 2>&1 || ok=$?
     docker logs "$name" > "$LOGS/docker-container-$a.txt" 2>&1
     docker rm -f "$name" >/dev/null
     grep -E "start (person|car|bicycle)|summary" "$LOGS/docker-container-$a.txt" | head -3
