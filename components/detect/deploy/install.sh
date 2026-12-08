@@ -12,7 +12,8 @@
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 
-DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-venv python3-opencv python3-av gstreamer1.0-libav gcc libc6-dev >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-venv python3-opencv python3-av gstreamer1.0-libav gcc libc6-dev \
+  pkg-config libavcodec-dev >/dev/null
 
 id cvkit >/dev/null 2>&1 || useradd --system --home-dir /var/lib/cvkit --shell /usr/sbin/nologin cvkit
 install -d -o cvkit -g cvkit -m 0750 /var/lib/cvkit /var/lib/cvkit/samples
@@ -31,6 +32,20 @@ install -d -m 0755 /opt/cvkit/lib
 gcc -O2 -shared -fPIC -I "$SRC/native/include" "$SRC/native/emd_inspector.c" -lm \
   -o /opt/cvkit/lib/libemd_inspector.so.new
 mv /opt/cvkit/lib/libemd_inspector.so.new /opt/cvkit/lib/libemd_inspector.so
+
+# Motion-vector probe: emd_mvgrid.c + emd_mvprobe.c, linked dynamically against the system
+# libavcodec. Optional: if it does not build, cvkit-detect runs without motion-vector scores.
+# NOTE (licence, not solved here): Debian's / Raspberry Pi OS's libavcodec is built with
+# --enable-gpl (x264, x265), so the process loads a GPL libavcodec; see the HEVC report.
+if gcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -shared -fPIC -I "$SRC/native/include" \
+     "$SRC/native/emd_mvgrid.c" "$SRC/native/emd_mvprobe.c" \
+     $(pkg-config --cflags --libs libavcodec libavutil) -lm -pthread \
+     -o /opt/cvkit/lib/libemd_mvprobe.so.new; then
+  mv /opt/cvkit/lib/libemd_mvprobe.so.new /opt/cvkit/lib/libemd_mvprobe.so
+else
+  echo "warning: libemd_mvprobe.so did not build; motion-vector scores off" >&2
+  rm -f /opt/cvkit/lib/libemd_mvprobe.so.new
+fi
 
 [ -d /opt/cvkit/venv ] || python3 -m venv --system-site-packages /opt/cvkit/venv
 # Build from a scratch copy so root-owned build/ and egg-info never land in $SRC.

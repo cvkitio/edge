@@ -1,5 +1,4 @@
 import math
-import time
 
 import numpy as np
 import pytest
@@ -113,11 +112,34 @@ def test_no_score_before_a_window_of_frames():
     assert f.classes() is None
 
 
-def test_h265_cameras_get_no_probe_thread():
-    p = MotionVectorProbe(MVConfig(), "h265", "cam")
+def _lib_or_skip():
+    from cvkit_detect import motionvectors as mv
+    try:
+        return mv.load_library()
+    except (OSError, FileNotFoundError):
+        pytest.skip("libemd_mvprobe.so not built (set CVKIT_EMD_MVPROBE)")
+
+
+def test_unknown_codec_or_missing_library_means_no_scores(monkeypatch):
+    p = MotionVectorProbe(MVConfig(), "mjpeg", "cam")
     assert not p.supported
     p.start(0, [(b"x", True)])
-    assert not p.active and p.stop(1) is None
+    assert not p.active and p.stop(1) is None and p.score_box((0, 0, 1, 1)) is None
+    assert p.stats() == {"decoded": 0, "dropped": 0, "ms_per_frame": None, "sway_frac": None}
+
+    from cvkit_detect import motionvectors as mv
+    monkeypatch.setattr(mv, "_lib", None)
+    monkeypatch.setenv(mv.LIB_ENV, "/nonexistent/libemd_mvprobe.so")
+    monkeypatch.setattr(mv, "LIB_PATHS", ())
+    monkeypatch.setattr(mv, "__file__", "/nonexistent/motionvectors.py")
+    p = MotionVectorProbe(MVConfig(), "h264", "cam")
+    assert not p.supported and p.score_box((0, 0, 1, 1)) is None
+
+
+def test_h265_needs_a_libavcodec_that_exports_hevc_vectors():
+    lib = _lib_or_skip()
+    p = MotionVectorProbe(MVConfig(), "h265", "cam")
+    assert p.supported == bool(lib.emd_mvprobe_codec_supported(1))
 
 
 def _encode(seconds=5):
@@ -152,16 +174,15 @@ def _encode(seconds=5):
 
 
 def test_probe_decodes_a_real_stream_and_tells_walker_from_swayer():
+    _lib_or_skip()
     aus = _encode()
     p = MotionVectorProbe(MVConfig(), "h264", "cam")
+    assert p.supported
     t0 = 1000.0
     p.start(t0, [])
     for i, (au, key) in enumerate(aus):
         p.feed(au, key, t0 + i / FPS)
-    deadline = time.time() + 20
-    while not p.q.empty() and time.time() < deadline:
-        time.sleep(0.05)
-    time.sleep(0.2)
+    assert p.drain(20)
     n = len(aus)
     walker = ((40 + 6 * (n - 30)) / W, 150 / H, (80 + 6 * n) / W, 190 / H)
     swayer = (430 / W, 40 / H, 510 / W, 80 / H)
@@ -172,3 +193,6 @@ def test_probe_decodes_a_real_stream_and_tells_walker_from_swayer():
     assert ep["frames"] > 0.8 * n and ep["max_travel_blob"] >= 1
     st = p.stats()
     assert st["decoded"] >= ep["frames"] and st["ms_per_frame"] is not None
+    assert set(st) == {"decoded", "dropped", "ms_per_frame", "sway_frac"}
+    assert set(ep) == {"frames", "max_travel_blob", "max_travel", "mean_sway", "mean_jitter", "dropped", "cells"}
+    p.close()

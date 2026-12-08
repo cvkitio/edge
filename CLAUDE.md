@@ -90,6 +90,8 @@ These are enforced by CI and will cause build failures if violated:
 | `emd_mqtt` | `emd/mqtt.h` | `emd_mqtt_client_t`, `emd_mqtt_cfg_t`, `emd_mqtt_publish_str` |
 | `emd_supervisor` | `emd/supervisor.h` | `emd_supervisor_run`, `emd_sdnotify` |
 | `emd_cam` | `emd/agent_abi.h` | Phase 2: `emd_cam_t`, `emd_cam_open`, `emd_cam_update_inspector_cfg` |
+| `emd_mvgrid` | `emd/mvgrid.h` | Motion-vector grid scoring (travel / sway / jitter), no libav; `emd_mvgrid_t`, `emd_mvclasses_t` |
+| `emd_mvprobe` | `emd/mvprobe.h` | Optional `libemd_mvprobe.so` for cvkit-detect: libavcodec (dynamic, LGPL) motion-vector decode on its own thread. Never linked into the `emd` binary |
 
 ---
 

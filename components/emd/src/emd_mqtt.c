@@ -176,7 +176,7 @@ static int do_connect(emd_mqtt_client_t *c) {
     if (c->fd < 0) return -1;
 
     /* Build CONNECT packet */
-    char client_id[128];
+    char client_id[sizeof c->cfg.client_id + sizeof c->cfg.instance_id];   /* "%s-%s" always fits */
     snprintf(client_id, sizeof(client_id), "%s-%s",
              c->cfg.client_id, c->cfg.instance_id);
 

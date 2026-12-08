@@ -82,3 +82,26 @@ emd_add_test(test_mqtt)
 
 # TOML parser + config loader
 emd_add_test(test_config)
+
+# ---------------------------------------------------------------------------
+# Motion-vector grid (no libav) and probe (libemd_mvprobe.so, when built)
+# ---------------------------------------------------------------------------
+emd_add_test(test_mvgrid)
+target_link_libraries(test_mvgrid PRIVATE emd_mvgrid)
+
+if(EMD_HAVE_MVPROBE)
+    emd_add_test(test_mvprobe)
+    target_link_libraries(test_mvprobe PRIVATE emd_mvprobe pthread)
+    set_target_properties(test_mvprobe PROPERTIES BUILD_RPATH "${LIBAV_LIBRARY_DIRS}")
+    # libavcodec's own dependencies (a patched build outside the default path)
+    set_tests_properties(test_mvprobe PROPERTIES
+        ENVIRONMENT "LD_LIBRARY_PATH=${LIBAV_LIBRARY_DIRS}")
+    target_compile_definitions(test_mvprobe PRIVATE
+        MVPROBE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mvprobe/walker_320x180.h264")
+
+    # Benchmark tool (not a test): decode a clip, print ns/frame and costs.
+    add_executable(bench_mvprobe bench_mvprobe.c)
+    target_link_libraries(bench_mvprobe PRIVATE emd_mvprobe PkgConfig::LIBAV)
+    target_include_directories(bench_mvprobe SYSTEM PRIVATE ${LIBAV_INCLUDE_DIRS})
+    set_target_properties(bench_mvprobe PROPERTIES BUILD_RPATH "${LIBAV_LIBRARY_DIRS}")
+endif()

@@ -12,6 +12,9 @@ project(emd
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
+# Strict C11 hides POSIX declarations (clock_gettime, nanosleep, gmtime_r,
+# getaddrinfo, ...). Ask for POSIX.1-2008 explicitly rather than GNU C.
+add_compile_definitions(_POSIX_C_SOURCE=200809L)
 
 # ---------------------------------------------------------------------------
 # Build types
@@ -179,6 +182,41 @@ set_target_properties(emd_shared PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION 1
 )
+
+# ---------------------------------------------------------------------------
+# Motion-vector probe (optional): libemd_mvprobe.so for cvkit-detect.
+# Links libavcodec dynamically (LGPL); the static emd binary never links it.
+# Skipped, with a message, when libavcodec is not found.
+# ---------------------------------------------------------------------------
+# The grid scoring needs no libav: a static library for tests and tools.
+add_library(emd_mvgrid STATIC src/emd_mvgrid.c)
+target_link_libraries(emd_mvgrid PUBLIC m)
+target_include_directories(emd_mvgrid PUBLIC ${CMAKE_SOURCE_DIR}/include)
+set_target_properties(emd_mvgrid PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+option(EMD_BUILD_MVPROBE "Build libemd_mvprobe.so if libavcodec is available" ON)
+set(EMD_HAVE_MVPROBE OFF)
+if(EMD_BUILD_MVPROBE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBAV QUIET IMPORTED_TARGET libavcodec libavutil)
+    endif()
+    if(LIBAV_FOUND)
+        add_library(emd_mvprobe SHARED src/emd_mvgrid.c src/emd_mvprobe.c)
+        target_link_libraries(emd_mvprobe PRIVATE PkgConfig::LIBAV m pthread)
+        target_include_directories(emd_mvprobe PUBLIC ${CMAKE_SOURCE_DIR}/include)
+        # libav headers are not ours to warn about
+        target_include_directories(emd_mvprobe SYSTEM PRIVATE ${LIBAV_INCLUDE_DIRS})
+        # a libavcodec outside the default search path (a patched build) is
+        # found at build time; installs rely on ld.so.conf or LD_LIBRARY_PATH
+        set_target_properties(emd_mvprobe PROPERTIES OUTPUT_NAME emd_mvprobe
+            BUILD_RPATH "${LIBAV_LIBRARY_DIRS}")
+        set(EMD_HAVE_MVPROBE ON)
+        message(STATUS "libemd_mvprobe: libavcodec ${LIBAV_libavcodec_VERSION}")
+    else()
+        message(STATUS "libemd_mvprobe: libavcodec not found (pkg-config), skipped")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Main executable

@@ -211,7 +211,7 @@ Frame sizes alone can't tell trees from people: on two outdoor home cameras (69-
 
 ### Travel or sway: motion vectors (shadow)
 
-The encoder has already worked out where every block moved, and that tells swaying from travelling. Over a few seconds, leaves, IR noise and insects go back and forth, so their motion vectors cancel out. A person or a car keeps going one way, so theirs add up. `motionvectors.py` decodes the H.264 sub-stream only while the gate is open (PyAV with `+export_mvs`, in its own thread). Per cell of a 32-column grid it computes **efficiency = |Σ vectors| ÷ Σ |vector|** over 4 s, removing the camera's own shake (the median vector) first. Active cells are then classed as:
+The encoder has already worked out where every block moved, and that tells swaying from travelling. Over a few seconds, leaves, IR noise and insects go back and forth, so their motion vectors cancel out. A person or a car keeps going one way, so theirs add up. The probe decodes the sub-stream only while the gate is open, in C: `libemd_mvprobe.so` (`components/emd/src/emd_mvprobe.c` and `emd_mvgrid.c`), loaded through ctypes by `motionvectors.py` the way the Tier 0 inspector is. It runs libavcodec (linked dynamically, `+export_mvs`, one thread, no loop filter) on its own worker thread. Per cell of a 32-column grid it computes **efficiency = |Σ vectors| ÷ Σ |vector|** over 4 s, removing the camera's own shake (the median vector) first. Active cells are then classed as:
 
 - **travel:** 4-second efficiency ≥ 0.6
 - **sway:** each 0.5 s chunk is coherent but the 4 s window cancels out
@@ -226,4 +226,23 @@ It changes no decision yet. Where its scores appear:
 - **Each gate close** (`events.motion`) carries an episode summary: largest travel blob, mean sway and jitter cells.
 - **The heartbeat** carries `mv.sway_frac`: the share of the frame that keeps swaying. This is a learned scene feature for the context bandits.
 
-Replay saved clips with `tools/mv_replay.py` (it also draws overlays); `tools/mv_stats.py` reports the production scores from the hub (events by label against a candidate line, gate episodes with no event that a motion-vector vote could have closed). Settings are under `[mv]`, and `enabled = false` turns it off. libavcodec exports motion vectors for H.264 only, so H.265 cameras get no scores. Cost on the Pi: one software decode of the sub-stream while the gate is open, reported as `mv.ms_per_frame` in the heartbeat.
+Replay saved clips with `tools/mv_replay.py` (it also draws overlays); `tools/mv_stats.py` reports the production scores from the hub (events by label against a candidate line, gate episodes with no event that a motion-vector vote could have closed). Both use `MVField`, the numpy version of the same scoring, which `tests/test_mvprobe_parity.py` holds the C code to. Settings are under `[mv]`, and `enabled = false` turns it off.
+
+**Codecs.** H.264 always. H.265 only when libavcodec carries cvkit's HEVC motion-vector export patch; the probe then also skips pixel reconstruction (`mvs_only`). A stock libavcodec exports no HEVC vectors, so those cameras get no scores and a warning. Without `libemd_mvprobe.so` (`/opt/cvkit/lib`, or `CVKIT_EMD_MVPROBE`), every camera runs without scores. `deploy/install.sh` builds the library against the system `libavcodec-dev`. Note that Debian's and Raspberry Pi OS's libavcodec is built `--enable-gpl` (x264, x265), so the detector process loads a GPL libavcodec; an LGPL build is the open fix (see the HEVC export report).
+
+**Threads.** `feed()` copies the access unit into a preallocated byte ring and posts a semaphore: no lock, no allocation, 1–7 µs median on the Pi. Decoding inside `feed()` instead would hold the ingest thread for the whole decode (p99 up to 17 ms at 1080p), so the worker thread stays. Classes reach `score_box` through a lock-free triple buffer, recomputed every 0.2 s of stream time; episodes through a seqlock.
+
+**Cost**, decode plus scoring, per frame of the sub-stream while the gate is open. Clip: one outdoor camera clip at 15 fps, P-frames only. Grid: 32 columns, 4 s window. Measured with `components/emd/tests/bench_mvprobe.c` and the previous PyAV probe on the same clips.
+
+| | Pi 5, H.264 (stock libavcodec 7.1.5) | | | nas01, H.264 | | | nas01, H.265 (patched 7.1.5) | | |
+|---|---|---|---|---|---|---|---|---|---|
+| | 640x360 | 1280x720 | 1920x1080 | 640x360 | 1280x720 | 1920x1080 | 640x360 | 1280x720 | 1920x1080 |
+| Python probe, ms/frame | 1.81 | 5.13 | 10.87 | 1.86 | 4.82 | 9.76 | 1.55 | 3.61 | 6.02 |
+| C probe, ms/frame | **0.80** | **3.14** | **6.81** | **0.84** | **2.97** | **5.97** | **0.89** | **2.68** | **5.04** |
+| of which libavcodec alone | 0.78 | 3.05 | 6.54 | 0.90 | 2.65 | 5.73 | 0.83 | 2.61 | 4.93 |
+| `MVField.add` (Python), ms | 0.36 | 0.62 | 1.05 | 0.43 | 0.81 | 1.34 | 0.36 | 0.56 | 0.66 |
+| `emd_mvgrid_add` (C), ms | 0.020 | 0.063 | 0.134 | 0.026 | 0.086 | 0.179 | 0.018 | 0.048 | 0.059 |
+| `score_box`: Python / C | 0.46 ms / 1.1 µs | 0.47 ms / 1.7 µs | 0.46 ms / 1.7 µs | 0.68 ms / 0.9 µs | 0.99 ms / 1.1 µs | 0.62 ms / 1.2 µs | 0.69 ms / 0.6 µs | 0.56 ms / 1.4 µs | 0.65 ms / 1.1 µs |
+| Memory added per camera: Python / C | 20 / 2.2 MB | 73 / 3.3 MB | 161 / 4.8 MB | 43 / 9 MB | 143 / 13 MB | 307 / 20 MB | 41 / 10 MB | 139 / 19 MB | 294 / 33 MB |
+
+Classes cost 0.04–0.06 ms per recompute, and summary 3–5 µs. nas01 ran at load average 8–9, so its numbers carry roughly ±15% noise. Memory is the resident-set growth of a fresh process, so it includes the decoder and the queue (2 MiB at most). On the Pi the C probe still costs one software decode per frame, reported as `mv.ms_per_frame` in the heartbeat.

@@ -271,6 +271,9 @@ class App:
         self.cams = [CameraPipeline(self.cfg, cam, loop, self._on_result, self.pool) for cam in self.cfg.cameras]
         stop = asyncio.Event()
         _on_signals(loop, stop.set)
+        if hasattr(signal, "SIGUSR2"):   # SIGUSR2: write what the memory is made of (diagnostics only; not on Windows)
+            from . import memdump
+            loop.add_signal_handler(signal.SIGUSR2, lambda: memdump.dump(os.path.join(self.cfg.clips.dir, "..", "memdump")))
 
         pool_task = asyncio.create_task(self.pool.run(stop.is_set), name="tier1-pool")
         await asyncio.sleep(0.5)  # let the slots reach PLAYING before cameras borrow them
