@@ -533,3 +533,30 @@ def test_console_owner_saves_rules_where_cvkit_verify_never_ran():
             r = await cl.get("/api/rules")
             assert r.status == 200
     asyncio.run(go())
+
+
+def test_out_of_credit_goes_hailo_only_then_retries(monkeypatch):
+    v = service.Verifier(service.Config(fallback="other/model", rules=[alerts.Rule(labels=["person"], min_confidence=0.5,
+                                                                                   unverified=False)]))
+    v.key = "k"
+    calls = []
+
+    def no_credit(key, model, jpg, claim, **kw):
+        calls.append(model)
+        return vision.Verdict(model, False, error="HTTP 402: insufficient credits")
+
+    monkeypatch.setattr(vision, "verify", no_credit)
+    monkeypatch.setattr(alerts.Alerter, "push", lambda self, *a: [])
+    js = FakeJS()
+    asyncio.run(v.process(js, [start("axis-81-2", "person", 0.7, "e1")]))
+    assert calls == [v.model]                                   # no fallback call on the same key
+    ver = [d for s, d in js.published if s.startswith("events.verified.")]
+    assert ver[0]["status"] == "hailo" and ver[0]["reason"] == "cloud credit used up"
+    assert len([d for s, d in js.published if s.startswith("alerts.")]) == 1   # the Hailo still alerts
+    asyncio.run(v.process(js, [start("axis-81-3", "person", 0.8, "e2")]))
+    assert calls == [v.model]                                   # while out of credit: no calls at all
+    v.no_credit_until = 0                                       # retry window over
+    monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
+        model, True, real=True, label="person", confidence=0.9))
+    asyncio.run(v.process(js, [start("axis-81-12", "person", 0.8, "e3")]))
+    assert [d for s, d in js.published if s.startswith("events.verified.")][-1]["status"] == "verified"
