@@ -153,6 +153,14 @@ bool emd_mvprobe_codec_supported(emd_mvcodec_t codec)
     return false;
 }
 
+void emd_mvprobe_libav(char *buf, size_t bufsz)
+{
+    if (!buf || !bufsz) return;
+    unsigned v = avcodec_version();
+    snprintf(buf, bufsz, "libavcodec %u.%u.%u, %s", v >> 16, (v >> 8) & 0xffu, v & 0xffu,
+             avcodec_license());
+}
+
 /* ---- worker: decoder and frames ------------------------------------------ */
 
 static int open_decoder(emd_mvprobe_t *p)
@@ -234,24 +242,26 @@ static void on_frame(emd_mvprobe_t *p, const AVFrame *f, double now)
     if (sd) {
         atomic_fetch_add_explicit(&p->mv_frames, 1, memory_order_relaxed);
         size_t count = sd->size / sizeof(AVMotionVector);
-        if (count > p->vecs_cap) {
+        const AVMotionVector *mv = (const AVMotionVector *)sd->data;
+        /* HEVC prediction units larger than 16x16 become 16x16 tiles
+         * (emd_mv_tile): count them first */
+        size_t need = 0;
+        for (size_t i = 0; i < count; i++)
+            if (mv[i].source < 0) need += emd_mv_tile_count(mv[i].w, mv[i].h);
+        if (need > p->vecs_cap) {
             size_t cap = p->vecs_cap ? p->vecs_cap : 4096;
-            while (cap < count) cap *= 2;
+            while (cap < need) cap *= 2;
             emd_mv_t *v = realloc(p->vecs, cap * sizeof(*v));
             if (!v) return;
             p->vecs = v;
             p->vecs_cap = cap;
         }
-        const AVMotionVector *mv = (const AVMotionVector *)sd->data;
         for (size_t i = 0; i < count; i++) {
             if (mv[i].source >= 0) continue;          /* keep vectors into the past */
             double s = mv[i].motion_scale > 1 ? (double)mv[i].motion_scale : 1.0;
-            emd_mv_t *o = &p->vecs[n++];
-            o->x    = mv[i].dst_x;
-            o->y    = mv[i].dst_y;
-            o->dx   = (float)((double)mv[i].motion_x / s);
-            o->dy   = (float)((double)mv[i].motion_y / s);
-            o->area = (float)mv[i].w * (float)mv[i].h / 256.0f;   /* in macroblocks */
+            n += emd_mv_tile(mv[i].dst_x, mv[i].dst_y, mv[i].w, mv[i].h,
+                             (float)((double)mv[i].motion_x / s),
+                             (float)((double)mv[i].motion_y / s), p->vecs + n);
         }
     }
     if (emd_mvgrid_add(p->grid, now, p->vecs, n) != 0) return;

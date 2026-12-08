@@ -195,10 +195,20 @@ target_include_directories(emd_mvgrid PUBLIC ${CMAKE_SOURCE_DIR}/include)
 set_target_properties(emd_mvgrid PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 option(EMD_BUILD_MVPROBE "Build libemd_mvprobe.so if libavcodec is available" ON)
+# cvkit's patched LGPL build (components/detect/ffmpeg/build.sh) installs
+# libavcodec_cvkit / libavutil_cvkit; it is preferred when pkg-config sees it
+# (PKG_CONFIG_PATH=/opt/cvkit/ffmpeg/lib/pkgconfig), else the system libavcodec.
+option(EMD_MVPROBE_SYSTEM_LIBAV "Link libemd_mvprobe.so to the system libavcodec even if the cvkit build is found" OFF)
 set(EMD_HAVE_MVPROBE OFF)
 if(EMD_BUILD_MVPROBE)
     find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
+    if(PkgConfig_FOUND AND NOT EMD_MVPROBE_SYSTEM_LIBAV)
+        pkg_check_modules(LIBAV QUIET IMPORTED_TARGET libavcodec_cvkit libavutil_cvkit)
+        if(LIBAV_FOUND)
+            set(LIBAV_libavcodec_VERSION "${LIBAV_libavcodec_cvkit_VERSION} (cvkit build)")
+        endif()
+    endif()
+    if(PkgConfig_FOUND AND NOT LIBAV_FOUND)
         pkg_check_modules(LIBAV QUIET IMPORTED_TARGET libavcodec libavutil)
     endif()
     if(LIBAV_FOUND)

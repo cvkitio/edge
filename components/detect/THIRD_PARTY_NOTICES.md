@@ -52,3 +52,10 @@ The package contains cvkit-detect, the inspector library, nats-py 2.17.0 (Apache
 2.15.3 (Apache-2.0) and the sample video (CC-BY 4.0). GStreamer, FFmpeg (gst-libav, python3-av), OpenCV
 and the Hailo runtime are not in the package: apt installs them from Debian and Raspberry Pi OS as
 dependencies, under those packages' own licences.
+
+## H.265 motion-vector libraries (`ffmpeg/`, optional, `/opt/cvkit`)
+
+| Component | Licence | Notes |
+|---|---|---|
+| FFmpeg 7.1.5 libavcodec and libavutil, patched (`libavcodec_cvkit.so.61`, `libavutil_cvkit.so.59`) | LGPL-2.1-or-later | Built by `ffmpeg/build.sh` with no `--enable-gpl`, `--enable-nonfree` or `--enable-version3` (the script checks `config.h`): H.264, HEVC and H.261 decoders only. The two patches in `ffmpeg/patches/` (HEVC motion-vector export and the `mvs_only` option) are under FFmpeg's licence. Source: https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz plus those patches. The tarball carries the licence, the patches and the source location in `opt/cvkit/ffmpeg/share/cvkit-ffmpeg/`. |
+| `libemd_mvprobe.so` | as this repository | links the libraries above dynamically |

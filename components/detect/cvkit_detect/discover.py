@@ -188,6 +188,36 @@ def sdp_codec(sdp: str) -> str | None:
     return "h264" if m.group(1).upper() == "H264" else "h265"
 
 
+def stream_codec(url: str, timeout: float = 4.0) -> str | None:
+    """"h264" or "h265": what a camera URL (RTSP DESCRIBE, its SDP) or a test file (its sample entry)
+    carries; None if that cannot be told (camera unreachable, unknown container)."""
+    if url.startswith("rtsp://"):
+        u = urllib.parse.urlsplit(url)
+        if not u.hostname:
+            return None
+        path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        st, sdp = rtsp_describe(u.hostname, path, urllib.parse.unquote(u.username or ""),
+                                urllib.parse.unquote(u.password or ""), port=u.port or 554, timeout=timeout)
+        return sdp_codec(sdp) if st == 200 else None
+    if "://" in url:
+        return None
+    try:
+        with open(url, "rb") as f:
+            head = f.read(4 << 20)
+            f.seek(0, os.SEEK_END)
+            if f.tell() > len(head):    # an MP4 not written faststart keeps its moov at the end
+                f.seek(-min(4 << 20, f.tell() - len(head)), os.SEEK_END)
+                head += f.read()
+    except OSError:
+        return None
+    # MP4/MOV sample entries, Matroska codec ids
+    if re.search(rb"hvc1|hev1|V_MPEGH/ISO/HEVC", head):
+        return "h265"
+    if re.search(rb"avc1|avc3|V_MPEG4/ISO/AVC", head):
+        return "h264"
+    return None
+
+
 def http_get(ip: str, path: str, user: str, pw: str, timeout: float = 3.0) -> tuple[int, str]:
     url = f"http://{ip}{path}"
     mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()

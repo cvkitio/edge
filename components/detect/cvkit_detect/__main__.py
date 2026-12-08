@@ -268,6 +268,8 @@ class App:
         log.info("connected to %s; stream %s; model %s; %d camera(s)",
                  self.cfg.nats_url, self.cfg.stream, self.cfg.model, len(self.cfg.cameras))
 
+        # codec = "auto": ask each camera (RTSP DESCRIBE) before anything is built for it
+        await loop.run_in_executor(None, config_mod.resolve_codecs, self.cfg)
         self.pool = Tier1Pool(self.cfg, self.cfg.cameras)
         self.cams = [CameraPipeline(self.cfg, cam, loop, self._on_result, self.pool) for cam in self.cfg.cameras]
         stop = asyncio.Event()

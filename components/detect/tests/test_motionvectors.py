@@ -3,7 +3,9 @@ import math
 import numpy as np
 import pytest
 
-from cvkit_detect.motionvectors import MotionVectorProbe, MVConfig, MVField
+from pathlib import Path
+
+from cvkit_detect.motionvectors import MotionVectorProbe, MVConfig, MVField, tile_blocks, vectors_from_side_data
 
 W, H, FPS = 640, 360, 10
 
@@ -125,7 +127,8 @@ def test_unknown_codec_or_missing_library_means_no_scores(monkeypatch):
     assert not p.supported
     p.start(0, [(b"x", True)])
     assert not p.active and p.stop(1) is None and p.score_box((0, 0, 1, 1)) is None
-    assert p.stats() == {"decoded": 0, "dropped": 0, "ms_per_frame": None, "sway_frac": None}
+    assert p.stats() == {"decoded": 0, "dropped": 0, "ms_per_frame": None, "sway_frac": None, "mv_frames": 0,
+                         "mvs_only": False}
 
     from cvkit_detect import motionvectors as mv
     monkeypatch.setattr(mv, "_lib", None)
@@ -193,6 +196,130 @@ def test_probe_decodes_a_real_stream_and_tells_walker_from_swayer():
     assert ep["frames"] > 0.8 * n and ep["max_travel_blob"] >= 1
     st = p.stats()
     assert st["decoded"] >= ep["frames"] and st["ms_per_frame"] is not None
-    assert set(st) == {"decoded", "dropped", "ms_per_frame", "sway_frac"}
+    assert set(st) == {"decoded", "dropped", "ms_per_frame", "sway_frac", "mv_frames", "mvs_only"}
+    assert st["mv_frames"] > 0 and not st["mvs_only"]
     assert set(ep) == {"frames", "max_travel_blob", "max_travel", "mean_sway", "mean_jitter", "dropped", "cells"}
     p.close()
+
+
+# -- H.265: prediction units up to 64x64, tiled to 16x16 -------------------------------------------
+
+def test_h264_blocks_pass_through_untiled():
+    x, y = np.array([8, 24, 36]), np.array([8, 8, 40])
+    w, h = np.array([16, 16, 8]), np.array([16, 8, 4])
+    ox, oy, dx, dy, area = tile_blocks(x, y, w, h, [1, 2, 3], [0, 0, 1])
+    assert list(ox) == [8, 24, 36] and list(oy) == [8, 8, 40]
+    assert np.allclose(area, [1.0, 0.5, 0.125]) and list(dx) == [1, 2, 3]
+
+
+def test_a_64x64_pu_becomes_16_tiles_with_the_same_total_weight():
+    ox, oy, dx, dy, area = tile_blocks([96], [64], [64], [64], [3.0], [0.5])
+    assert len(ox) == 16
+    assert sorted(set(ox.tolist())) == [72, 88, 104, 120] and sorted(set(oy.tolist())) == [40, 56, 72, 88]
+    assert np.all(dx == 3.0) and np.all(dy == 0.5) and math.isclose(area.sum(), 16.0)
+    # AMP shapes: 32x8 -> two 16x8; 24x32 -> 16 and 8 wide, two rows
+    ox, oy, _, _, area = tile_blocks([16, 12], [4, 16], [32, 24], [8, 32], [1, 0], [1, 0])
+    assert list(ox[:2]) == [8, 24] and list(oy[:2]) == [4, 4] and math.isclose(area[:2].sum(), 1.0)
+    assert list(ox[2:]) == [8, 20, 8, 20] and math.isclose(area[2:].sum(), 24 * 32 / 256)
+
+
+def test_tiles_match_the_c_probe():
+    """tile_blocks (numpy, for the offline tools) and emd_mv_tile (C, the live probe) must agree."""
+    import ctypes
+    from cvkit_detect.motionvectors import MV_DTYPE
+    lib = _lib_or_skip()
+    rng = np.random.default_rng(7)
+    sizes = [(64, 64), (32, 32), (16, 16), (8, 8), (64, 32), (32, 64), (32, 8), (32, 24), (16, 4), (16, 12),
+             (64, 16), (64, 48), (8, 4), (4, 8), (48, 64), (0, 32)]
+    for w, h in sizes:
+        cx, cy = int(rng.integers(32, 1900)), int(rng.integers(32, 1060))
+        dx, dy = float(rng.normal()), float(rng.normal())
+        n = lib.emd_mv_tile_count(w, h)
+        out = np.zeros(n, MV_DTYPE)
+        assert lib.emd_mv_tile(cx, cy, w, h, dx, dy, out.ctypes.data_as(ctypes.c_void_p)) == n
+        ox, oy, odx, ody, area = tile_blocks([cx], [cy], [w], [h], [dx], [dy])
+        assert len(ox) == n, (w, h)
+        assert list(out["x"]) == list(ox) and list(out["y"]) == list(oy), (w, h)
+        assert np.allclose(out["area"], area) and np.allclose(out["dx"], odx) and np.allclose(out["dy"], ody)
+
+
+def test_tiled_pu_scores_like_the_macroblocks_it_covers():
+    """A car coded as one 64x64 PU per frame must light up the cells it covers, as H.264's 16
+    macroblocks would, not one cell."""
+    cfg = MVConfig(global_comp=False)
+    big, mbs = MVField(cfg, W, H), MVField(cfg, W, H)
+    for i in range(40):
+        t = i / FPS
+        big.add(t, *tile_blocks([320], [180], [64], [64], [4.0], [0.0]))
+        xs, ys = blocks(288, 148, 352, 212)
+        mbs.add(t, xs, ys, np.full(xs.shape, 4.0), np.zeros(xs.shape), np.ones(xs.shape))
+    a, b = big.classes(), mbs.classes()
+    assert (a["travel"] == b["travel"]).all() and a["travel"].sum() == 16
+
+
+def test_vectors_from_side_data_keeps_the_past_and_tiles():
+    a = np.zeros(3, dtype=[("source", "i4"), ("w", "u1"), ("h", "u1"), ("src_x", "i2"), ("src_y", "i2"),
+                           ("dst_x", "i2"), ("dst_y", "i2"), ("flags", "u8"), ("motion_x", "i4"),
+                           ("motion_y", "i4"), ("motion_scale", "u2")])
+    a["source"] = [-1, 1, -1]
+    a["w"], a["h"] = [32, 16, 16], [32, 16, 16]
+    a["dst_x"], a["dst_y"] = [16, 100, 200], [16, 100, 8]
+    a["motion_x"], a["motion_scale"] = [8, 4, 2], 4
+    x, y, dx, dy, area = vectors_from_side_data(a)
+    assert len(x) == 5                       # 4 tiles + 1; the future-pointing vector is dropped
+    assert list(dx) == [2.0] * 4 + [0.5] and math.isclose(area.sum(), 5.0)
+
+
+FIXTURES = Path(__file__).resolve().parents[2] / "emd" / "tests" / "fixtures" / "mvprobe"
+
+
+def _aud_split(data: bytes, hevc: bool) -> list[bytes]:
+    starts = [i for i in range(len(data) - 4) if data[i:i + 3] == b"\0\0\1" and
+              (((data[i + 3] >> 1) & 0x3F) == 35 if hevc else (data[i + 3] & 0x1F) == 9)]
+    starts = [s - 1 if s and data[s - 1] == 0 else s for s in starts]
+    return [data[a:b] for a, b in zip(starts, starts[1:] + [len(data)])]
+
+
+def test_h265_probe_tells_walker_from_swayer():
+    """The live probe on a real H.265 stream (P-frames, one reference, like a camera). Needs
+    libemd_mvprobe.so on a libavcodec with cvkit's HEVC export patch (components/detect/ffmpeg)."""
+    lib = _lib_or_skip()
+    if not lib.emd_mvprobe_codec_supported(1):
+        pytest.skip("this libavcodec exports no HEVC motion vectors (stock build)")
+    aus = _aud_split((FIXTURES / "walker_320x180.h265").read_bytes(), hevc=True)
+    assert len(aus) == 90
+    p = MotionVectorProbe(MVConfig(), "h265", "cam")
+    assert p.supported
+    t0, fw, fh = 1000.0, 320, 180
+    p.start(t0, [])
+    for i, au in enumerate(aus):
+        p.feed(au, i % 30 == 0, t0 + i / 15)
+    assert p.drain(20)
+    n = len(aus)
+    w = p.score_box(((10 + 5 * (n - 30)) / fw, 40 / fh, (42 + 5 * n) / fw, 72 / fh))
+    s = p.score_box((200 / fw, 120 / fh, 290 / fw, 152 / fh))
+    assert w["active"] > 0 and w["eff"] > 0.6 and w["travel"] > 0.5, w
+    assert s["active"] == 0 or s["eff"] < w["eff"] - 0.3, s
+    st = p.stats()
+    assert st["mvs_only"] and st["mv_frames"] >= n - 3
+    p.close()
+
+
+def test_a_library_that_does_not_load_falls_through_to_the_next(monkeypatch, tmp_path):
+    from cvkit_detect import motionvectors as mv
+    real = _lib_or_skip()._name
+    broken = tmp_path / "libemd_mvprobe.so"
+    broken.write_bytes(b"not an ELF file")      # e.g. linked to a libavcodec that was removed
+    monkeypatch.setattr(mv, "_lib", None)
+    monkeypatch.delenv(mv.LIB_ENV, raising=False)
+    monkeypatch.setattr(mv, "LIB_PATHS", (str(broken), real))
+    lib = mv.load_library()
+    assert lib._name == real
+    assert "libavcodec" in mv.libav_info(lib)
+    monkeypatch.setattr(mv, "_lib", None)
+    monkeypatch.setattr(mv, "LIB_PATHS", (str(broken),))
+    monkeypatch.setattr(mv, "__file__", "/nonexistent/motionvectors.py")
+    with pytest.raises(OSError):
+        mv.load_library()
+    p = MotionVectorProbe(MVConfig(), "h264", "cam")     # no scores, a warning, no crash
+    assert not p.supported

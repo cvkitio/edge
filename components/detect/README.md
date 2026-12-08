@@ -246,7 +246,13 @@ It changes no decision yet. Where its scores appear:
 
 Replay saved clips with `tools/mv_replay.py` (it also draws overlays); `tools/mv_stats.py` reports the production scores from the hub (events by label against a candidate line, gate episodes with no event that a motion-vector vote could have closed). Both use `MVField`, the numpy version of the same scoring, which `tests/test_mvprobe_parity.py` holds the C code to. Settings are under `[mv]`, and `enabled = false` turns it off.
 
-**Codecs.** H.264 always. H.265 only when libavcodec carries cvkit's HEVC motion-vector export patch; the probe then also skips pixel reconstruction (`mvs_only`). A stock libavcodec exports no HEVC vectors, so those cameras get no scores and a warning. Without `libemd_mvprobe.so` (`/opt/cvkit/lib`, or `CVKIT_EMD_MVPROBE`), every camera runs without scores. `deploy/install.sh` builds the library against the system `libavcodec-dev`. Note that Debian's and Raspberry Pi OS's libavcodec is built `--enable-gpl` (x264, x265), so the detector process loads a GPL libavcodec; an LGPL build is the open fix (see the HEVC export report).
+**Codecs.** H.264 always. H.265 needs a libavcodec with cvkit's HEVC motion-vector export patch: `ffmpeg/` builds one (FFmpeg 7.1.5 plus `ffmpeg/patches/`, LGPL-2.1, decoders only), and `ffmpeg/Dockerfile` builds it with the probe for any architecture as a tarball for `/opt/cvkit`. With it, the probe decodes H.265 with `mvs_only`, which parses the stream but skips all pixel reconstruction (same vectors, a fraction of the work). A stock libavcodec exports no HEVC vectors, so H.265 cameras then get no scores and a warning, and H.264 cameras are unaffected. `codec = "auto"` on a camera asks it at startup (RTSP DESCRIBE) which codec it sends.
+
+- **Block sizes.** H.264 gives a vector per block of 16x16 or smaller. An H.265 prediction unit can be up to 64x64 (or an asymmetric shape such as 32x8), which is wider than a grid cell on a sub-stream. So blocks larger than 16x16 are split into 16x16 tiles, each with the block's vector and its share of the area (`emd_mv_tile`, `tile_blocks`). A car coded as one 64x64 unit then marks the cells it covers, as its 16 macroblocks would in H.264.
+- **Agreement with H.264**, the same scene encoded both ways and run through the probe (`tools/mv_codec_compare.py`): per-second travel cells correlate at r = 0.999 (CDnet `fall`) and 0.996 (`highway`), with means within 2–5%. H.265 marks fewer cells active and jitter, because its large merged blocks carry less noise. On real cameras (Axis, `videocodec=h265`) the vectors arrive as expected: 32x32 coding trees, P-frames only. The scenes captured so far were static, at night, so they don't test a moving object yet. There the H.264 encoder produced 145 travel cells a second of noise vectors on one camera and H.265 6. Recheck the thresholds (`active_frac`, sway) on daytime H.265 footage before trusting sway maps there.
+- **Libraries on the Pi.** The patched libraries are named `libavcodec_cvkit.so.61` / `libavutil_cvkit.so.59` and live in `/opt/cvkit/ffmpeg/lib`. `libemd_mvprobe.so` finds them through an rpath. Debian's FFmpeg (`libavcodec.so.61`, needed by Hailo's software, gst-libav and python3-av) stays installed and untouched. The suffix matters: the dynamic loader satisfies a dependency with any already-loaded library of the same soname, so an unsuffixed copy would end up serving the whole process, or none of it. `deploy/install.sh` links the probe to `/opt/cvkit/ffmpeg` when it is there and to the system libavcodec otherwise. The log says which: `motion vectors: … (libavcodec 61.19.101, LGPL version 2.1 or later); H.265: yes`.
+- **Licence.** The cvkit build is LGPL-2.1-or-later (`build.sh` stops unless configure and `config.h` say so). The detector process still loads Debian's GPL libavcodec through gst-libav and python3-av; that is a separate fix.
+- Without `libemd_mvprobe.so` (`/opt/cvkit/lib`, or `CVKIT_EMD_MVPROBE`), every camera runs without scores. If a candidate library exists but won't load (say its libavcodec was removed), the next candidate is tried.
 
 **Threads.** `feed()` copies the access unit into a preallocated byte ring and posts a semaphore: no lock, no allocation, 1–7 µs median on the Pi. Decoding inside `feed()` instead would hold the ingest thread for the whole decode (p99 up to 17 ms at 1080p), so the worker thread stays. Classes reach `score_box` through a lock-free triple buffer, recomputed every 0.2 s of stream time; episodes through a seqlock.
 
@@ -262,5 +268,18 @@ Replay saved clips with `tools/mv_replay.py` (it also draws overlays); `tools/mv
 | `emd_mvgrid_add` (C), ms | 0.020 | 0.063 | 0.134 | 0.026 | 0.086 | 0.179 | 0.018 | 0.048 | 0.059 |
 | `score_box`: Python / C | 0.46 ms / 1.1 µs | 0.47 ms / 1.7 µs | 0.46 ms / 1.7 µs | 0.68 ms / 0.9 µs | 0.99 ms / 1.1 µs | 0.62 ms / 1.2 µs | 0.69 ms / 0.6 µs | 0.56 ms / 1.4 µs | 0.65 ms / 1.1 µs |
 | Memory added per camera: Python / C | 20 / 2.2 MB | 73 / 3.3 MB | 161 / 4.8 MB | 43 / 9 MB | 143 / 13 MB | 307 / 20 MB | 41 / 10 MB | 139 / 19 MB | 294 / 33 MB |
+
+**H.265 on the Pi 5** (cvkit's LGPL libavcodec 7.1.5 with NEON, `components/detect/ffmpeg/Dockerfile`; 8 Dec 2026; one thread, with the detector service running). Clips: a VIRAT surveillance scene encoded with x265, P only, plus the same scene in H.264 for comparison, and two real Axis sub-streams, each recorded in both codecs at the same time. Tool: `bench_mvprobe`, and a libavcodec-only decode loop for the three decode modes.
+
+| ms/frame | VIRAT 640x360 | VIRAT 1280x720 | VIRAT 1920x1080 | Axis 1024x768 | Axis 1280x720 |
+|---|---|---|---|---|---|
+| probe, H.264 (decode + scoring) | 0.46 | 2.19 | 6.89 | 1.64 | 2.88 |
+| **probe, H.265** (`mvs_only` + scoring) | **0.18** | **1.08** | **4.01** | **0.61** | **0.73** |
+| libavcodec H.265: full decode | 0.82 | 4.12 | 13.94 | 3.00 | 5.76 |
+| libavcodec H.265: no loop filter | 0.79 | 3.57 | 11.65 | 2.52 | 5.31 |
+| libavcodec H.265: `mvs_only` | 0.16 | 1.00 | 3.87 | 0.49 | 0.60 |
+
+`mvs_only` costs 3.6–9.6x less than a full H.265 decode here, and an H.265 camera costs the probe less than the same scene in H.264. The exported vectors are byte-identical, on arm64 and x86-64, to those from a full decode by the patched FFmpeg master build. That holds on 10 clips: three real Axis streams, CDnet, VIRAT with B-frames, and 4 slices with WPP.
+
 
 Classes cost 0.04–0.06 ms per recompute, and summary 3–5 µs. nas01 ran at load average 8–9, so its numbers carry roughly ±15% noise. Memory is the resident-set growth of a fresh process, so it includes the decoder and the queue (2 MiB at most). On the Pi the C probe still costs one software decode per frame, reported as `mv.ms_per_frame` in the heartbeat.

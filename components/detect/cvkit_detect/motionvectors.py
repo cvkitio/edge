@@ -64,6 +64,45 @@ class MVConfig:
     sync: bool = False           # decode inside feed() on the ingest thread instead of a worker
 
 
+TILE = 16  # px: an H.264 macroblock, the largest block H.264 gives a vector for
+
+
+def tile_blocks(x, y, w, h, dx, dy):
+    """libavcodec's motion vectors as 16x16 tiles: (x, y, dx, dy, area) for MVField.add.
+
+    H.264 blocks are 16x16 at most, and pass through unchanged. An H.265 prediction unit can be up to
+    64x64 (and AMP shapes such as 32x8), which at a 32-column grid spans several cells; binned by its
+    centre, all its motion would land in one cell. So each block larger than 16 px in either direction
+    becomes tiles of at most 16x16, each with the block's vector and its own share of the area (in
+    16x16 macroblocks; the weight is unchanged in total). The camera-shake median then also counts a
+    big block once per tile, as H.264 counts its many small blocks. emd_mv_tile() in emd_mvgrid.c does
+    the same for the live probe.
+    """
+    x, y = np.asarray(x, np.int32), np.asarray(y, np.int32)
+    w, h = np.asarray(w, np.int32), np.asarray(h, np.int32)
+    dx, dy = np.asarray(dx, np.float32), np.asarray(dy, np.float32)
+    nx, ny = np.maximum((w + TILE - 1) // TILE, 1), np.maximum((h + TILE - 1) // TILE, 1)
+    n = nx * ny
+    if not len(n) or n.max() == 1:
+        return x, y, dx, dy, (w * h).astype(np.float32) / (TILE * TILE)
+    rep = np.repeat(np.arange(len(n)), n)
+    k = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)   # tile index inside its block
+    tx, ty = k % nx[rep], k // nx[rep]
+    bw, bh = w[rep], h[rep]
+    tw, th = np.minimum(TILE, bw - tx * TILE), np.minimum(TILE, bh - ty * TILE)
+    ox = x[rep] - bw // 2 + tx * TILE + tw // 2
+    oy = y[rep] - bh // 2 + ty * TILE + th // 2
+    return ox, oy, dx[rep], dy[rep], (tw * th).astype(np.float32) / (TILE * TILE)
+
+
+def vectors_from_side_data(a) -> tuple:
+    """A PyAV MOTION_VECTORS array (``side_data.to_ndarray()``) -> (x, y, dx, dy, area) for MVField.add,
+    as the live probe takes them: vectors into the past only, in pixels, tiled (tile_blocks)."""
+    a = a[a["source"] < 0]
+    s = np.maximum(a["motion_scale"].astype(np.float32), 1.0)
+    return tile_blocks(a["dst_x"], a["dst_y"], a["w"], a["h"], a["motion_x"] / s, a["motion_y"] / s)
+
+
 class MVField:
     """Per-frame motion vectors accumulated on a grid; the scoring, with no decoder (testable)."""
 
@@ -240,15 +279,24 @@ _lib = None
 
 
 def load_library(path: str | None = None) -> ctypes.CDLL:
-    """libemd_mvprobe.so: $CVKIT_EMD_MVPROBE, /opt/cvkit/lib, or next to this module."""
+    """libemd_mvprobe.so: $CVKIT_EMD_MVPROBE, /opt/cvkit/lib, or next to this module.
+
+    A candidate that exists but does not load (say, linked to cvkit's patched libavcodec in
+    /opt/cvkit/ffmpeg, which has since been removed) is logged and the next one tried."""
     global _lib
     if _lib is not None and path is None:
         return _lib
     candidates = [path] if path else [os.environ.get(LIB_ENV), *LIB_PATHS,
                                       str(Path(__file__).with_name("libemd_mvprobe.so"))]
+    errors = []
     for c in candidates:
         if c and Path(c).exists():
-            lib = ctypes.CDLL(c)
+            try:
+                lib = ctypes.CDLL(c)
+            except OSError as ex:
+                log.warning("motion vectors: %s does not load: %s", c, ex)
+                errors.append(f"{c}: {ex}")
+                continue
             P, d, u32, b = ctypes.c_void_p, ctypes.c_double, ctypes.c_uint32, ctypes.c_bool
             sigs = {
                 "emd_mvcfg_default": (None, [ctypes.POINTER(_Cfg)]),
@@ -274,14 +322,30 @@ def load_library(path: str | None = None) -> ctypes.CDLL:
                 "emd_mvprobe_score_box": (ctypes.c_int, [P, d, d, d, d, ctypes.POINTER(_Box)]),
                 "emd_mvprobe_stats": (None, [P, ctypes.POINTER(_Stats)]),
                 "emd_mvprobe_drain": (b, [P, u32]),
+                "emd_mv_tile_count": (u32, [u32, u32]),
+                "emd_mv_tile": (u32, [ctypes.c_int32, ctypes.c_int32, u32, u32, ctypes.c_float, ctypes.c_float, P]),
+                "emd_mvprobe_libav": (None, [ctypes.c_char_p, ctypes.c_size_t]),
             }
             for name, (res, args) in sigs.items():
                 fn = getattr(lib, name)
                 fn.restype, fn.argtypes = res, args
             if path is None:
                 _lib = lib
+                log.info("motion vectors: %s (%s); H.265: %s", c, libav_info(lib),
+                         "yes" if lib.emd_mvprobe_codec_supported(CODECS["h265"]) else
+                         "no (this libavcodec has no HEVC motion-vector export)")
             return lib
+    if errors:
+        raise OSError("libemd_mvprobe.so does not load: " + "; ".join(errors))
     raise FileNotFoundError(f"libemd_mvprobe.so not found (set {LIB_ENV}); tried {candidates}")
+
+
+def libav_info(lib: ctypes.CDLL | None = None) -> str:
+    """"libavcodec 61.19.101, LGPL version 2.1 or later": the libavcodec the probe runs on, and its
+    licence as it reports it at run time."""
+    buf = ctypes.create_string_buffer(128)
+    (lib or load_library()).emd_mvprobe_libav(buf, len(buf))
+    return buf.value.decode(errors="replace")
 
 
 class _ClassesBuf:
@@ -457,7 +521,8 @@ class MotionVectorProbe:
 
     def stats(self) -> dict:
         if not self.supported:
-            return {"decoded": 0, "dropped": 0, "ms_per_frame": None, "sway_frac": None}
+            return {"decoded": 0, "dropped": 0, "ms_per_frame": None, "sway_frac": None, "mv_frames": 0,
+                    "mvs_only": False}
         st = _Stats()
         self._lib.emd_mvprobe_stats(self._p, ctypes.byref(st))
         if st.decoded >= 50 and st.mv_frames == 0 and not self._warned_no_mvs:
@@ -466,7 +531,7 @@ class MotionVectorProbe:
         sway = None if math.isnan(st.sway_frac) else round(float(st.sway_frac), 3)
         return {"decoded": st.decoded, "dropped": st.dropped,
                 "ms_per_frame": round(st.busy_ns / 1e6 / st.decoded, 2) if st.decoded else None,
-                "sway_frac": sway}
+                "sway_frac": sway, "mv_frames": st.mv_frames, "mvs_only": bool(st.mvs_only)}
 
     def drain(self, timeout_s: float = 20.0) -> bool:
         """Wait until everything fed so far is decoded (tests, tools)."""

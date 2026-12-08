@@ -66,6 +66,27 @@ typedef struct {
     float   area;
 } emd_mv_t;
 
+/* Tile size for emd_mv_tile(): an H.264 macroblock. */
+#define EMD_MV_TILE 16u
+
+/* How many vectors emd_mv_tile() writes for a w x h block (1 for 16x16 or
+ * smaller, 16 for 64x64). */
+uint32_t emd_mv_tile_count(uint32_t w, uint32_t h);
+
+/* One libavcodec block (centre cx, cy and size w x h in pixels, displacement
+ * dx, dy in pixels) as emd_mv_t, split into tiles of at most 16x16.
+ *
+ * H.264 blocks are 16x16 at most and come out as one vector. An H.265
+ * prediction unit can be up to 64x64 (or an AMP shape such as 32x8), wider
+ * than a grid cell at sub-stream sizes; binned by its centre, all of its
+ * motion would land in one cell. Each tile carries the block's vector and its
+ * own share of the area (in 16x16 macroblocks), so the total weight is
+ * unchanged. A block with w or h of 0 carries no weight.
+ * MVField's counterpart is tile_blocks() in motionvectors.py.
+ * Writes emd_mv_tile_count(w, h) vectors to out; returns that count. */
+uint32_t emd_mv_tile(int32_t cx, int32_t cy, uint32_t w, uint32_t h, float dx, float dy,
+                     emd_mv_t *out);
+
 /* Cell classes. */
 enum {
     EMD_MV_INACTIVE = 0,
