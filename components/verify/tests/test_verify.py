@@ -466,6 +466,8 @@ def test_console_config_role_and_sites(tmp_path):
     cfg = console.load(str(p))
     assert (cfg.role, cfg.sites, cfg.verified_stream, cfg.detect_stream) == ("reviewer", ["s1"], "", "EDGE_DETECT")
     assert console.load(str(tmp_path / "missing.toml")).role == "owner"     # default: today's behaviour
+    p.write_text('[console]\nrole = "viewer"\nsites = ["demo"]\n')
+    assert (console.load(str(p)).role, console.load(str(p)).sites) == ("viewer", ["demo"])
     p.write_text('[console]\nrole = "admin"\n')
     try:
         console.load(str(p))

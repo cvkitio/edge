@@ -22,6 +22,8 @@ the cloud switch is hidden and the rules are shown as configured.
   role = "owner"       everything (the default)
   role = "reviewer"    view everything and mark events correct / false alarm, nothing else: every other write
                        answers 403 and the page hides those controls
+  role = "viewer"      read-only, for the public demo: every write answers 403 (review marks too), and so do the
+                       super-resolution zoom and the registered-devices list; the page hides those controls
   sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site)
 
   cvkit-console -c /etc/cvkit-verify/config.toml       (the [console] table; see deploy/k8s.yaml)
@@ -87,7 +89,7 @@ class ConsoleConfig:
     count_batch: int = 500          # DETECT events per fetch when counting for the analytics
     count_pause_s: float = 0.2
     app_dir: str = "/host/srv-data/cvkit/viewer-web"   # the viewer app's web build (cvkitio/viewer tool/deploy-web.sh)
-    role: str = "owner"             # owner | reviewer (see the module doc)
+    role: str = "owner"             # owner | reviewer | viewer (see the module doc)
     sites: list[str] = field(default_factory=list)   # show only these sites ([] = all)
     nats_label: str = "nas01 hub"   # what the Storage tab calls the server it's connected to
 
@@ -108,9 +110,12 @@ def load(path: str) -> ConsoleConfig:
     return cfg
 
 
-ROLES = ("owner", "reviewer")
+ROLES = ("owner", "reviewer", "viewer")
 # The only write a reviewer may make: a review mark on an event.
 REVIEWER_WRITES = re.compile(r"^/api/events/[A-Za-z0-9_-]{1,64}/review$")
+# Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
+# costs CPU per click) and the push devices registered on this console.
+VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?)$")
 
 
 def detect_event(doc: dict) -> dict | None:
@@ -1143,7 +1148,8 @@ class Console:
 
         @r.get("/api/storage")
         async def storage(req):
-            if req.query.get("refresh") or not self.storage["checked"]:
+            # a viewer (public demo) can't make the console re-check every server on demand
+            if (req.query.get("refresh") and self.cfg.role != "viewer") or not self.storage["checked"]:
                 await self.check_storage()
             return web.json_response({**self.storage, "warn_pct": self.cfg.warn_pct})
 
@@ -1167,9 +1173,15 @@ class Console:
 
         @web.middleware
         async def role(req, handler):
-            """A reviewer reads everything and writes only review marks; every other write is refused here, so a
-            new endpoint is closed to reviewers unless it's added to REVIEWER_WRITES."""
-            if (self.cfg.role != "owner" and req.method not in ("GET", "HEAD", "OPTIONS")
+            """A reviewer reads everything and writes only review marks; a viewer writes nothing. Every other write
+            is refused here, so a new endpoint is closed to both unless it's added to REVIEWER_WRITES."""
+            read = req.method in ("GET", "HEAD", "OPTIONS")
+            if self.cfg.role == "viewer":
+                if not read:
+                    raise web.HTTPForbidden(text="this console is read-only")
+                if VIEWER_DENIED_READS.match(req.path):
+                    raise web.HTTPForbidden(text="not available on this read-only console")
+            elif (self.cfg.role != "owner" and not read
                     and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
                 raise web.HTTPForbidden(text="this console is review-only: you can mark events, not change settings")
             return await handler(req)

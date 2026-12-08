@@ -147,10 +147,10 @@ def server():
     loop.call_soon_threadsafe(loop.stop)
 
 
-def make_site_console():
-    """A reviewer console straight on an edge's NATS: Tier 1 events only, no cvkit-verify, one site of two."""
+def make_site_console(role="reviewer"):
+    """A reviewer (or viewer) console straight on an edge's NATS: Tier 1 events only, no cvkit-verify, one site of two."""
     from cvkit_verify import console as cmod
-    c = make_console(role="reviewer", sites=["home"], nats_monitor="", verified_stream="", detect_stream="EDGE_DETECT")
+    c = make_console(role=role, sites=["home"], nats_monitor="", verified_stream="", detect_stream="EDGE_DETECT")
     c.index = cmod.Index(c.cfg.max_events)
     c.index.sites = {"home"}
     c.events_from, c.vkv = "detect", None
@@ -171,6 +171,15 @@ def make_site_console():
 @pytest.fixture(scope="module")
 def site_server():
     c = make_site_console()
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+@pytest.fixture(scope="module")
+def demo_server():
+    """The public demo: a viewer console (read-only, no review marks) on the demo edge's NATS."""
+    c = make_site_console(role="viewer")
     loop, url = serve(c)
     yield c, url
     loop.call_soon_threadsafe(loop.stop)
@@ -358,6 +367,55 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
         urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
     assert ex.value.code == 404
+
+
+# ---- viewer role: the public demo
+
+def test_viewer_sees_events_but_no_review_zoom_or_change_controls(demo_server, page):
+    c, url = demo_server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    assert page.locator(".ev").count() == 2                               # its site only
+    assert page.locator("#role-badge").inner_text().lower() == "read only"
+    assert not page.locator("#f-review").is_visible()
+    page.locator(".ev", has_text="Parking area").click()
+    page.wait_for_selector("#dlg[open]")
+    assert page.locator("#d-debug").is_visible()                          # "what happened" stays: it's the point
+    assert not page.locator("#d-zoom").is_visible()
+    assert not page.locator('[data-mark="false_alarm"]').is_visible() and not page.locator("#d-note").is_visible()
+    page.keyboard.press("Escape")
+    page.click('nav button[data-tab="cameras"]')
+    page.wait_for_selector(".cam")
+    assert not page.locator("button.rename").first.is_visible()
+    page.click('nav button[data-tab="rules"]')
+    page.wait_for_selector("section#rules:not([hidden])")
+    assert not page.locator("#rule-save").is_visible() and "read-only" in page.locator("#rules-ro").inner_text()
+    page.click('nav button[data-tab="storage"]')
+    assert not page.locator("#st-refresh").is_visible()
+    assert not c.kv.puts and not c.names_kv.puts
+
+
+def test_viewer_api_refuses_every_write_and_private_reads(demo_server):
+    import urllib.error
+    import urllib.request
+    c, url = demo_server
+    calls = [("POST", "/api/events/d1/review", {"mark": "correct", "note": "x"}),
+             ("POST", "/api/events/d1/review", {"mark": ""}),
+             ("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": True}),
+             ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
+             ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
+             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None)]
+    for method, path, body in calls:
+        req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"Content-Type": "application/json"})
+        with pytest.raises(urllib.error.HTTPError) as ex:
+            urllib.request.urlopen(req, timeout=5)
+        assert ex.value.code == 403, (method, path, ex.value.code)
+    assert not c.kv.puts and not c.names_kv.puts and not c.push_kv.puts
+    for path in ("/api/events", "/api/facets", "/api/cameras", "/api/analytics", "/api/rules", "/api/storage?refresh=1"):
+        assert urllib.request.urlopen(url + path, timeout=5).status == 200, path
+    me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
+    assert me["role"] == "viewer" and me["sites"] == ["home"]
 
 
 def test_owner_ui_shows_change_controls(server, page):
