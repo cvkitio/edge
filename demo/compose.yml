@@ -1,0 +1,10 @@
+# Demo stream server: loops the built feeds as RTSP cameras on :8554.
+#   DEMO=/srv/data/cvkit/demo docker compose -f demo/compose.yml up -d
+services:
+  streams:
+    image: bluenviron/mediamtx:1.9.3-ffmpeg
+    restart: unless-stopped
+    ports: ["8554:8554"]
+    volumes:
+      - ${DEMO:?set DEMO to the build_feeds output}/mediamtx.yml:/mediamtx.yml:ro
+      - ${DEMO}/feeds:/feeds:ro

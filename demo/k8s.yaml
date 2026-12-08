@@ -1,0 +1,160 @@
+# The public demo on one k3s node, in its own namespace with its own NATS, so demo events never mix with a
+# real site's. Applied by demo/deploy.sh, which fills in the placeholders NAMESPACE, DETECT_IMAGE, VERIFY_IMAGE
+# and creates the two ConfigMaps from the files make_configs.py wrote (they hold the stream server's address,
+# so they live with the feeds, outside the repo):
+#   cvkit-demo-detect    detect.toml   cvkit-detect: 40 synthetic cameras, CPU ONNX, site "demo"
+#   cvkit-demo-console   config.toml   cvkit-console, role "viewer": read-only, no review marks, no zoom
+#
+#   stream server (demo/compose.yml, :8554) --RTSP--> cvkit-detect --> nats (EDGE_DETECT) <-- cvkit-console
+#
+# Nothing here is exposed outside the cluster: the console is a ClusterIP Service. deploy.sh prints how to put
+# it on the tailnet. NATS has no login, so a NetworkPolicy keeps other namespaces off it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cvkit-demo-nats
+  namespace: NAMESPACE
+data:
+  nats.conf: |
+    port: 4222
+    http_port: 8222
+    max_payload: 2MB
+    jetstream {
+      store_dir: /data
+      max_memory_store: 64MB
+      max_file_store: 3GB
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nats-data
+  namespace: NAMESPACE
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 4Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nats
+  namespace: NAMESPACE
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: nats}}
+  template:
+    metadata:
+      labels: {app: nats}
+    spec:
+      containers:
+        - name: nats
+          image: nats:2.10-alpine
+          args: ["-c", "/etc/nats/nats.conf"]
+          env:
+            - {name: GOMEMLIMIT, value: "400MiB"}   # GC before the limit below, not an OOM kill
+          ports: [{containerPort: 4222, name: client}, {containerPort: 8222, name: monitor}]
+          readinessProbe: {httpGet: {path: "/healthz?js-enabled-only=true", port: monitor}, periodSeconds: 10}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          volumeMounts: [{name: config, mountPath: /etc/nats}, {name: data, mountPath: /data}]
+      volumes:
+        - {name: config, configMap: {name: cvkit-demo-nats}}
+        - {name: data, persistentVolumeClaim: {claimName: nats-data}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+  namespace: NAMESPACE
+spec:
+  selector: {app: nats}
+  ports: [{port: 4222, targetPort: client, name: client}, {port: 8222, targetPort: monitor, name: monitor}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nats-same-namespace-only
+  namespace: NAMESPACE
+spec:
+  podSelector: {matchLabels: {app: nats}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {}}]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: detect-data
+  namespace: NAMESPACE
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 10Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-demo-detect
+  namespace: NAMESPACE
+spec:
+  replicas: 1
+  strategy: {type: Recreate}             # one writer for the clips
+  selector: {matchLabels: {app: cvkit-demo-detect}}
+  template:
+    metadata:
+      labels: {app: cvkit-demo-detect}
+    spec:
+      containers:
+        - name: detect
+          image: DETECT_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/bin/tini", "--", "/opt/cvkit/venv/bin/cvkit-detect", "-c", "/config/detect.toml"]
+          env:
+            - {name: CVKIT_DATA_DIR, value: /data}
+          resources:
+            requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "4", memory: 3Gi}
+          volumeMounts: [{name: config, mountPath: /config}, {name: data, mountPath: /data}]
+      volumes:
+        - {name: config, configMap: {name: cvkit-demo-detect}}
+        - {name: data, persistentVolumeClaim: {claimName: detect-data}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-demo-console
+  namespace: NAMESPACE
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cvkit-demo-console}}
+  template:
+    metadata:
+      labels: {app: cvkit-demo-console}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      containers:
+        - name: console
+          image: VERIFY_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
+          ports: [{containerPort: 8080, name: http}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
+          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 384Mi}
+      volumes:
+        - {name: config, configMap: {name: cvkit-demo-console}}
+        - {name: tmp, emptyDir: {sizeLimit: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cvkit-demo-console
+  namespace: NAMESPACE
+spec:
+  selector: {app: cvkit-demo-console}
+  ports: [{port: 80, targetPort: http, name: http}]
