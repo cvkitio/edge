@@ -155,8 +155,19 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   model (realesr-general-x4v3, BSD-3-Clause; exported to ONNX at image build, `tools/export_sr.py`, run with
   onnxruntime on the CPU). It is for looking: super-resolution invents plausible detail. The snapshot it starts
   from is the 640 px Tier 1 frame, so very small boxes stay soft.
-- **Sites**: every event carries `site`; the header's site picker filters every tab. Each `[[console.edge]]` names
-  its `site`.
+- **Sites**: every event carries `site`; the header's site picker filters every tab once there are two or more
+  sites. It lists every configured site (the config's `sites` plus the Admin tab's, KV `cvkit_sites`), so a new
+  site is there before its first event. Each `[[console.edge]]` names its `site`.
+- **Admin** (owners only; hidden, and 403 from its API, for everyone else): every site with its edge boxes, leaf
+  link (the hub's NATS monitor, or when DETECT last heard from the site), cameras and last event. *Add a site*
+  generates the new edge box's detect.toml, nats.conf, `docker run` line and 1Password-to-file steps, and *Add to
+  the hub* sources its `EDGE_DETECT` into DETECT and puts it on the site list without a restart. Sites can be
+  removed (with an in-page confirmation). Runbook: [docs/deployment/adding-a-site.md](../../docs/deployment/adding-a-site.md);
+  a one-machine test of it: `deploy/multisite-test/run.sh`.
+- **Sign-in** (`[auth]`, `cvkit_verify/auth.py`): `mode = "oidc"` asks people to sign in with Google or Microsoft
+  (code flow with PKCE, a signed HttpOnly session cookie) and gives each verified email a role, and optionally
+  sites, from `[auth.users]`. `mode = "basic"` trusts a proxy's basic-auth login (owner by default), and
+  `mode = "none"` (the default) has no sign-in. Setting up the two OAuth clients: section 14 of the runbook.
 - **Watch rules**: add, edit, switch off or delete alert rules. They live in NATS KV `cvkit_verify.rules`,
   seeded once from the `[[alert]]` tables in the config; cvkit-verify reloads them within a minute. Saves are
   validated and refused if someone else saved in the meantime.
@@ -183,7 +194,9 @@ committed):
   console and it shows verdicts.
 - **`role = "reviewer"`**: view every tab and mark events correct / false alarm with a note. Every other write
   (rules, cloud switch, camera names, app devices and test pushes, anything added later) answers 403, and the
-  page hides those controls. `role = "owner"` (the default) is everything, as before.
+  page hides those controls. `role = "owner"` (the default) is everything, as before. With `[auth] mode = "basic"`
+  the shared login itself is an owner (the site's admin, Admin tab included) unless `basic_role` says otherwise;
+  with `mode = "oidc"` each person's role comes from `[auth.users]`.
 - **`sites = ["..."]`**: only those sites' events, cameras, analytics and health; other sites' cameras can't be
   asked for stills, clips or timelines.
 - **On the LAN** through the node's Traefik with one shared login (basicAuth; the htpasswd line in Secret

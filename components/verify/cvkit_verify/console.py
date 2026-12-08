@@ -24,7 +24,14 @@ the cloud switch is hidden and the rules are shown as configured.
                        answers 403 and the page hides those controls
   role = "viewer"      read-only, for the public demo: every write answers 403 (review marks too), and so do the
                        super-resolution zoom and the registered-devices list; the page hides those controls
-  sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site)
+  sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site). Sites added in the
+                       Admin tab (KV ``cvkit_sites``) join this list without a restart; with no list, every site shows
+  [auth]               who may sign in and with which role (cvkit_verify/auth.py): mode = "none" (the role above for
+                       everyone; the default), "oidc" (sign in with Google or Microsoft; [auth.users] maps verified
+                       emails to roles and, optionally, sites) or "basic" (a proxy's basic-auth login, owner by default)
+  Admin tab            owner only (hidden, and 403 for anyone else): every site's edges, leaf link, cameras and last
+                       event; add a site (the edge box's files, ready to copy, and the hub side: DETECT's source and
+                       the site list) or remove one. See docs/deployment/adding-a-site.md
 
   cvkit-console -c /etc/cvkit-verify/config.toml       (the [console] table; see deploy/k8s.yaml)
 """
@@ -41,6 +48,7 @@ import re
 import shutil
 import time
 import tomllib
+import urllib.parse
 from collections import OrderedDict, defaultdict
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
@@ -51,7 +59,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import fcm, names, superres
+from . import auth as auth_, fcm, names, sites as sitelib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -92,6 +100,11 @@ class ConsoleConfig:
     role: str = "owner"             # owner | reviewer | viewer (see the module doc)
     sites: list[str] = field(default_factory=list)   # show only these sites ([] = all)
     nats_label: str = "nas01 hub"   # what the Storage tab calls the server it's connected to
+    auth: auth_.AuthConfig = field(default_factory=auth_.AuthConfig)   # the [auth] table
+    sites_kv: str = sitelib.BUCKET                    # sites added in the Admin tab
+    hub_leaf: str = "hub.example:7422"                # Add site defaults: the hub's leaf listener as edge boxes see it,
+    hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
+    detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
 
 
 def load(path: str) -> ConsoleConfig:
@@ -107,6 +120,7 @@ def load(path: str) -> ConsoleConfig:
     if cfg.role not in ROLES:
         raise ValueError(f"[console] role must be one of {', '.join(ROLES)}, not {cfg.role!r}")
     cfg.sites = [str(x) for x in cfg.sites]
+    cfg.auth = auth_.load(d.get("auth", {}))
     return cfg
 
 
@@ -178,7 +192,7 @@ class Index:
 
     def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
               since: str = "", until: str = "", before: str = "", limit: int = 100,
-              reviews: dict[str, dict] | None = None) -> tuple[list[dict], bool]:
+              reviews: dict[str, dict] | None = None, sites: set[str] | None = None) -> tuple[list[dict], bool]:
         reviews = reviews or {}
         out, more = [], False
         seen_before = not before
@@ -188,6 +202,8 @@ class Index:
                 continue
             d = self.events[eid]
             if (site and d.get("site") != site) or (camera and d.get("camera") != camera):
+                continue
+            if sites is not None and d.get("site") not in sites:
                 continue
             lab = (d.get("verdict") or {}).get("label") or (d.get("claim") or {}).get("label", "")
             if label and label not in (lab, (d.get("claim") or {}).get("label")):
@@ -312,6 +328,29 @@ class Console:
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
+        self.site_store: sitelib.SiteStore | None = None
+        self.kv_sites: dict[str, dict] = {}   # sites added in the Admin tab (KV cvkit_sites)
+        self.refresh_sites()
+
+    def refresh_sites(self) -> None:
+        """Which sites this console shows: the config's list merged with the Admin tab's (see sites.allowed)."""
+        allowed = sitelib.allowed(self.cfg.sites, self.kv_sites)
+        self.index.sites = allowed
+        self.counts.sites = allowed
+
+    def site_list(self) -> list[str]:
+        """Every configured site, whether or not it has sent anything yet."""
+        return sitelib.merged(self.cfg.sites, self.kv_sites)
+
+    async def sites_loop(self) -> None:
+        """Pick up sites another console (or a second replica) added, within 15 s."""
+        while True:
+            await asyncio.sleep(15)
+            try:
+                self.kv_sites = await self.site_store.load()
+                self.refresh_sites()
+            except Exception as ex:  # noqa: BLE001  NATS restarting
+                log.warning("site list: %s", type(ex).__name__)
 
     # -- NATS ----------------------------------------------------------------
     async def connect(self) -> None:
@@ -334,6 +373,9 @@ class Console:
         await self.load_reviews()
         self.names_kv = await names.bucket(self.js)
         self.names = await names.load(self.names_kv)
+        self.site_store = await sitelib.SiteStore.open(self.js, self.cfg.sites_kv)
+        self.kv_sites = await self.site_store.load()
+        self.refresh_sites()
         if self.cfg.verified_stream:
             try:
                 await self.js.stream_info(self.cfg.verified_stream)
@@ -398,7 +440,34 @@ class Console:
                 self.index.events[doc["event_id"]]["snapshot"] = doc["snapshot"]
 
     def site_ok(self, site: str) -> bool:
-        return not self.cfg.sites or site in self.cfg.sites
+        return not self.index.sites or site in self.index.sites
+
+    def identity(self, req) -> dict | None:
+        """Who is asking, from the session cookie (oidc) or the proxy's header (basic): {user, role, sites}."""
+        a = self.cfg.auth
+        if a.mode == "oidc":
+            s = auth_.unsign(req.cookies.get(auth_.SESSION_COOKIE, ""), a.session_secret, "session")
+            u = a.user(s.get("e", "")) if s else None   # the mapping, not the cookie, says the role: config wins
+            return {"user": s["e"], "name": s.get("n", ""), "role": u.role, "sites": u.sites} if u else None
+        if a.mode == "basic":
+            login = req.headers.get(a.user_header, "").strip()
+            if not login:
+                return None
+            u = a.user(login) or auth_.User(role=a.basic_role)
+            return {"user": login, "role": u.role, "sites": u.sites}
+        return None
+
+    def role_of(self, req) -> str:
+        """The role for this request: the signed-in person's, else the console's."""
+        ident = req.get("ident") if hasattr(req, "get") else None
+        if ident is None:
+            ident = self.identity(req)
+        return ident["role"] if ident else self.cfg.role
+
+    def user_sites(self, req) -> set[str] | None:
+        """The sites this person may see, when [auth.users] limits them (None: every site the console shows)."""
+        ident = req.get("ident") if hasattr(req, "get") else None
+        return set(ident["sites"]) if ident and ident.get("sites") else None
 
     async def _on_status(self, m) -> None:
         try:
@@ -772,6 +841,90 @@ class Console:
                 agents.append({"edge": e.name, "error": type(ex).__name__})
         return {"leafs": leafs, "cameras": cams, "agents": agents}
 
+    async def admin_sites(self) -> dict:
+        """The Admin tab's sites table: every configured site (and any other that has sent something), with its edge
+        boxes, leaf link, cameras and last event."""
+        leaf_names: set[str] = set()
+        leafs_from = "stream"
+        if self.cfg.nats_monitor:
+            try:
+                async with self.http.get(f"{self.cfg.nats_monitor}/leafz", timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    leaf_names = {lf.get("name") for lf in (await r.json()).get("leafs", []) if lf.get("name")}
+                leafs_from = "monitor"
+            except Exception:  # noqa: BLE001  monitor unreachable: infer from DETECT's sources
+                pass
+        try:
+            info = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).info()
+        except Exception:  # noqa: BLE001
+            info = None
+        srcs = sitelib.source_states(info or {})
+        last: dict[str, str] = {}
+        for eid in reversed(self.index.order):
+            d = self.index.events[eid]
+            s_ = d.get("site", "")
+            if s_ not in last:
+                last[s_] = d.get("ts", "")
+        names_ = self.site_list()
+        seen = {s for (s, _) in self.edge_status} | set(last) | {e.site for e in self.cfg.edges if e.site}
+        names_ += sorted(s for s in seen if s and s not in names_ and self.site_ok(s))
+        now = time.time()
+        rows = []
+        for name in names_:
+            rec = self.kv_sites.get(name) or {}
+            cfg_edges = [e for e in self.cfg.edges if e.site == name]
+            domain = rec.get("domain") or next((e.domain for e in cfg_edges if e.domain), "")
+            edges = sorted({e for (s, e) in self.edge_status if s == name} | {e.name for e in cfg_edges}
+                           | ({rec["edge"]} if rec.get("edge") else set()))
+            cams = []
+            for (s, edge), doc in sorted(self.edge_status.items()):
+                if s != name:
+                    continue
+                age = round(now - doc.get("_received", now))
+                for cam, c in sorted((doc.get("cameras") or {}).items()):
+                    cams.append({"camera": cam, "name": names.label(self.names, name, cam), "edge": edge,
+                                 "state": c.get("state") if age < 120 else "no heartbeat", "fps": c.get("fps"),
+                                 "last_error": c.get("last_error"), "status_age_s": age})
+            src = srcs.get(domain) if domain else srcs.get(None)
+            if domain:
+                leaf = sitelib.leaf_state(src, leaf_names if rec.get("server_name") else set(),
+                                          rec.get("server_name", ""))
+            else:
+                leaf = "local"     # on the hub's own NATS: no leaf link
+            rows.append({"name": name, "from": "config" if name in self.cfg.sites else "admin" if rec else "seen",
+                         "mode": rec.get("mode") or ("leaf" if domain else "beside"), "domain": domain,
+                         "edges": edges, "leaf": leaf, "source": src, "in_detect": src is not None,
+                         "cameras": cams, "last_event": last.get(name) or None,
+                         "added": rec.get("added"), "by": rec.get("by"), "removable": bool(rec)})
+        return {"sites": rows, "leafs_from": leafs_from, "detect_stream": self.cfg.detect_stream,
+                "detect_exists": info is not None,
+                "defaults": {"hub": self.cfg.hub_leaf, "hub_nats": self.cfg.hub_nats, "image": self.cfg.detect_image,
+                             "labels": ["person", "car", "truck"], "all_labels": list(sitelib.LABELS)}}
+
+    async def add_site(self, r: "sitelib.SiteRequest", by: str = "") -> dict:
+        """The hub side of a new site: DETECT sources its EDGE_DETECT (option b), and it joins the site list."""
+        stream = "not needed (option a: the hub's own EDGE_DETECT)"
+        if r.mode == "leaf":
+            stream = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).add(r.domain)
+        await self.site_store.put(sitelib.record(r, by))
+        self.kv_sites = await self.site_store.load()
+        self.refresh_sites()
+        log.info("site %s added by %s (mode %s, domain %s): DETECT %s", r.name, by or "the owner", r.mode,
+                 r.domain, stream)
+        return {"site": r.name, "stream": stream}
+
+    async def remove_site(self, name: str, source: bool = True) -> dict:
+        rec = self.kv_sites.get(name)
+        if not rec:
+            raise LookupError(name)
+        dropped = False
+        if source and rec.get("domain"):
+            dropped = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).remove(rec["domain"])
+        await self.site_store.delete(name)
+        self.kv_sites = await self.site_store.load()
+        self.refresh_sites()
+        log.info("site %s removed (DETECT source %s)", name, "dropped" if dropped else "kept")
+        return {"site": name, "source_dropped": dropped}
+
     async def storage_loop(self) -> None:
         while True:
             try:
@@ -792,11 +945,15 @@ class Console:
                                          "Referrer-Policy": "no-referrer"})
 
         @r.get("/api/me")
-        async def me(_):
+        async def me(req):
             """What this console lets its user do, and where its events come from (the page adapts to it)."""
-            return web.json_response({"role": self.cfg.role, "sites": self.cfg.sites, "events_from": self.events_from,
+            us = self.user_sites(req)
+            ident = req.get("ident") or {}
+            return web.json_response({"role": self.role_of(req), "events_from": self.events_from,
+                                      "sites": [x for x in self.site_list() if us is None or x in us],
                                       "cloud": self.events_from == "verified" and self.vkv is not None,
-                                      "leafs": bool(self.cfg.nats_monitor)})
+                                      "leafs": bool(self.cfg.nats_monitor), "auth": self.cfg.auth.mode,
+                                      "user": ident.get("user"), "admin": self.role_of(req) == "owner" and us is None})
 
         @r.get("/app")
         async def app_root(_):
@@ -824,16 +981,22 @@ class Console:
                                           status=q.get("status", ""), review=q.get("review", ""),
                                           since=q.get("since", ""), until=q.get("until", ""),
                                           before=q.get("before", ""), limit=min(500, int(q.get("limit", 100))),
-                                          reviews=self.reviews)
+                                          reviews=self.reviews, sites=self.user_sites(req))
             for row in rows:
                 row["camera_name"] = names.label(self.names, row.get("site", ""), row.get("camera", ""))
             return web.json_response({"events": rows, "more": more, "total": len(self.index.order)})
 
         @r.get("/api/facets")
-        async def facets(_):
+        async def facets(req):
+            us = self.user_sites(req)
             pairs = {(d.get("site", ""), d.get("camera", "")) for d in self.index.events.values()}
             pairs |= {(c["site"], c["camera"]) for c in self.cameras() if c.get("live")}
-            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site and self.site_ok(e.site)})
+            if us is not None:
+                pairs = {p_ for p_ in pairs if p_[0] in us}
+            # every configured site, so a new one is in the picker before its first event
+            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site and self.site_ok(e.site)}
+                           | {s for s in self.site_list() if self.site_ok(s)})
+            sites = [x for x in sites if us is None or x in us]
             return web.json_response({"cameras": sorted({p[1] for p in pairs}), "sites": sites,
                                       "site_cameras": {s: sorted(c for (x, c) in pairs if x == s) for s in sites},
                                       "names": {f"{s}/{c}": names.label(self.names, s, c) for (s, c) in pairs
@@ -842,8 +1005,9 @@ class Console:
 
         @r.get("/api/cameras")
         async def cameras(req):
-            site = req.query.get("site", "")
-            return web.json_response({"cameras": [c for c in self.cameras() if not site or c["site"] == site]})
+            site, us = req.query.get("site", ""), self.user_sites(req)
+            return web.json_response({"cameras": [c for c in self.cameras() if (not site or c["site"] == site)
+                                                  and (us is None or c["site"] in us)]})
 
         async def edge_request(subject: str, body: dict, timeout: float = 6):
             m = await self.nc.request(subject, json.dumps(body).encode(), timeout=timeout)
@@ -963,7 +1127,15 @@ class Console:
             except ValueError:
                 days = 7.0
             bucket = "day" if q.get("bucket") == "day" else "hour"
-            return web.json_response(self.analytics(q.get("site", ""), q.get("camera", ""), days, bucket))
+            site, us = q.get("site", ""), self.user_sites(req)
+            if us is not None and not site:
+                if len(us) != 1:
+                    raise web.HTTPBadRequest(text="choose one of your sites")
+                site = next(iter(us))
+            a_ = self.analytics(site, q.get("camera", ""), days, bucket)
+            if us is not None:
+                a_["sites"] = [x for x in a_["sites"] if x in us]
+            return web.json_response(a_)
 
         @r.get("/api/snapshot/{eid}")
         async def snap(req):
@@ -1146,6 +1318,52 @@ class Console:
                 results.append({"id": k, "name": d.get("name"), "ok": ok, "error": err})
             return web.json_response({"results": results})
 
+        def who(req) -> str:
+            return ((req.get("ident") or {}).get("user") or "")[:120]
+
+        @r.get("/api/admin/sites")
+        async def admin_sites(_):
+            return web.json_response(await self.admin_sites())
+
+        @r.post("/api/admin/sites/preview")
+        async def admin_preview(req):
+            try:
+                sr = sitelib.SiteRequest.parse(await req.json())
+            except (ValueError, TypeError, AttributeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            return web.json_response(sitelib.generate(sr))
+
+        @r.post("/api/admin/sites")
+        async def admin_add(req):
+            try:
+                sr = sitelib.SiteRequest.parse(await req.json())
+            except (ValueError, TypeError, AttributeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            if sr.name in self.cfg.sites or sr.name in self.kv_sites:
+                raise web.HTTPConflict(text=f"site {sr.name} is already on the list")
+            if sr.mode == "leaf" and any(r_.get("domain") == sr.domain for r_ in self.kv_sites.values()):
+                raise web.HTTPConflict(text=f"JetStream domain {sr.domain} is already used by another site")
+            try:
+                res = await self.add_site(sr, who(req))
+            except (LookupError, asyncio.TimeoutError, nats.errors.Error) as ex:
+                raise web.HTTPBadGateway(text=f"the hub's NATS refused: {ex or type(ex).__name__}") from None
+            return web.json_response({**res, **sitelib.generate(sr)})
+
+        @r.delete("/api/admin/sites/{name}")
+        async def admin_remove(req):
+            name = req.match_info["name"]
+            if not NAME.fullmatch(name):
+                raise web.HTTPBadRequest(text="bad site name")
+            if name in self.cfg.sites and name not in self.kv_sites:
+                raise web.HTTPConflict(text=f"{name} is in the config file's sites list: remove it there")
+            try:
+                res = await self.remove_site(name, source=req.query.get("source", "1") != "0")
+            except LookupError:
+                raise web.HTTPNotFound(text=f"{name} wasn't added here") from None
+            except (asyncio.TimeoutError, nats.errors.Error) as ex:
+                raise web.HTTPBadGateway(text=f"the hub's NATS refused: {ex or type(ex).__name__}") from None
+            return web.json_response(res)
+
         @r.get("/api/storage")
         async def storage(req):
             # a viewer (public demo) can't make the console re-check every server on demand
@@ -1154,8 +1372,13 @@ class Console:
             return web.json_response({**self.storage, "warn_pct": self.cfg.warn_pct})
 
         @r.get("/api/health")
-        async def health(_):
-            return web.json_response(await self.health())
+        async def health(req):
+            h, us = await self.health(), self.user_sites(req)
+            if us is not None:
+                h["cameras"] = [c for c in h["cameras"] if c["site"] in us]
+                h["agents"] = [x for x in h["agents"] if next((e.site for e in self.cfg.edges if e.name == x["edge"]), "") in us]
+                h["leafs"] = None
+            return web.json_response(h)
 
         @r.get("/healthz")
         async def healthz(_):
@@ -1175,18 +1398,127 @@ class Console:
         async def role(req, handler):
             """A reviewer reads everything and writes only review marks; a viewer writes nothing. Every other write
             is refused here, so a new endpoint is closed to both unless it's added to REVIEWER_WRITES."""
+            if req.path.startswith("/auth/"):      # sign-in pages: anyone may sign in or out
+                return await handler(req)
             read = req.method in ("GET", "HEAD", "OPTIONS")
-            if self.cfg.role == "viewer":
+            role_ = self.role_of(req)
+            if req.path.startswith("/api/admin") and (role_ != "owner" or self.user_sites(req) is not None):
+                raise web.HTTPForbidden(text="the Admin tab is for owners of every site")
+            if role_ == "viewer":
                 if not read:
                     raise web.HTTPForbidden(text="this console is read-only")
                 if VIEWER_DENIED_READS.match(req.path):
                     raise web.HTTPForbidden(text="not available on this read-only console")
-            elif (self.cfg.role != "owner" and not read
+            elif (role_ != "owner" and not read
                     and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
                 raise web.HTTPForbidden(text="this console is review-only: you can mark events, not change settings")
             return await handler(req)
 
-        app = web.Application(client_max_size=1 << 20, middlewares=[role, compress])
+        a = self.cfg.auth
+        base_origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(a.base_url))
+
+        @web.middleware
+        async def signed_in(req, handler):
+            """With sign-in on, every page and API call needs a session: pages go to the sign-in page, API calls get
+            401. Writes must come from the console's own pages (Origin), on top of the SameSite=Lax cookie."""
+            req["ident"] = self.identity(req)
+            if a.mode != "oidc" or req.path.startswith("/auth/") or req.path == "/healthz":
+                return await handler(req)
+            if req["ident"] is None:
+                if req.path.startswith("/api/"):
+                    raise web.HTTPUnauthorized(text="sign in first", headers={"WWW-Authenticate": 'Bearer realm="cvkit"'})
+                nxt = auth_.safe_next(req.path_qs)
+                raise web.HTTPFound(f"{a.base_url}auth/login" + (f"?next={urllib.parse.quote(nxt)}" if nxt else ""))
+            origin = req.headers.get("Origin")
+            if req.method not in ("GET", "HEAD", "OPTIONS") and origin and origin != base_origin:
+                raise web.HTTPForbidden(text="cross-site request refused")
+            return await handler(req)
+
+        if a.mode == "oidc":
+            oidc = auth_.OIDC(a)
+            self.oidc = oidc
+
+            def cookie(resp, name, value, max_age):
+                resp.set_cookie(name, value, max_age=max_age, path=a.path, secure=a.secure, httponly=True, samesite="Lax")
+
+            @r.get("/auth/login")
+            async def login(req):
+                return web.Response(text=auth_.signin_page(a.providers, req.query.get("next", "")),
+                                    content_type="text/html", headers=auth_.PAGE_HEADERS)
+
+            @r.get("/auth/start/{provider}")
+            async def start(req):
+                p = req.match_info["provider"]
+                if p not in a.providers:
+                    raise web.HTTPNotFound(text="no such sign-in provider here")
+                oidc.http = self.http
+                try:
+                    url, st = await oidc.start(p, req.query.get("next", ""))
+                except Exception as ex:  # noqa: BLE001  provider unreachable
+                    log.warning("sign-in with %s: discovery failed: %s", p, type(ex).__name__)
+                    return web.Response(text=auth_.signin_page(a.providers, error=f"Couldn't reach {p.title()}; try again."),
+                                        content_type="text/html", status=502, headers=auth_.PAGE_HEADERS)
+                resp = web.HTTPFound(url)
+                cookie(resp, auth_.STATE_COOKIE, st, 600)
+                raise resp
+
+            @r.get("/auth/callback/{provider}")
+            async def callback(req):
+                p = req.match_info["provider"]
+                if p not in a.providers:
+                    raise web.HTTPNotFound(text="no such sign-in provider here")
+                oidc.http = self.http
+                try:
+                    claims, nxt = await oidc.finish(p, dict(req.query), req.cookies.get(auth_.STATE_COOKIE, ""))
+                    email = oidc.email(p, claims)
+                except auth_.SignInError as ex:
+                    log.info("sign-in with %s refused: %s", p, ex)
+                    resp = web.Response(text=auth_.signin_page(a.providers, error=str(ex)), content_type="text/html",
+                                        status=400, headers=auth_.PAGE_HEADERS)
+                    resp.del_cookie(auth_.STATE_COOKIE, path=a.path)
+                    return resp
+                except Exception as ex:  # noqa: BLE001  provider unreachable
+                    log.warning("sign-in with %s failed: %s", p, type(ex).__name__)
+                    return web.Response(text=auth_.signin_page(a.providers, error=f"Couldn't reach {p.title()}; try again."),
+                                        content_type="text/html", status=502, headers=auth_.PAGE_HEADERS)
+                user = a.user(email)
+                if user is None:
+                    log.info("sign-in by %s (%s): not on [auth.users]", email, p)
+                    resp = web.Response(text=auth_.refused_page(email), content_type="text/html", status=403,
+                                        headers=auth_.PAGE_HEADERS)
+                    resp.del_cookie(auth_.STATE_COOKIE, path=a.path)
+                    return resp
+                log.info("signed in: %s (%s) as %s", email, p, user.role)
+                ttl = int(a.session_hours * 3600)
+                resp = web.HTTPSeeOther(a.base_url + nxt)
+                cookie(resp, auth_.SESSION_COOKIE, auth_.sign({"e": email, "n": str(claims.get("name", ""))[:80], "p": p,
+                                                               "exp": time.time() + ttl}, a.session_secret, "session"), ttl)
+                resp.del_cookie(auth_.STATE_COOKIE, path=a.path)
+                raise resp
+
+            async def logout(_):
+                resp = web.HTTPSeeOther(f"{a.base_url}auth/login")
+                resp.del_cookie(auth_.SESSION_COOKIE, path=a.path)
+                raise resp
+            r.post("/auth/logout")(logout)
+            r.get("/auth/logout")(logout)
+
+        @web.middleware
+        async def own_sites(req, handler):
+            """A person limited to some sites ([auth.users] sites) can't name another site's camera or event."""
+            us = self.user_sites(req)
+            if us is not None and req.path.startswith("/api/"):
+                site = req.match_info.get("site") or req.query.get("site", "")
+                eid = req.match_info.get("eid")
+                if eid is not None:
+                    site = (self.index.events.get(eid) or {}).get("site", site or "?")
+                if site and site not in us:
+                    raise web.HTTPNotFound(text="no such site here")
+                if req.path.startswith(("/api/storage", "/api/rules", "/api/cloud", "/api/devices")) and req.method != "GET":
+                    raise web.HTTPForbidden(text="settings for every site are for owners of every site")
+            return await handler(req)
+
+        app = web.Application(client_max_size=1 << 20, middlewares=[signed_in, role, own_sites, compress])
         app.add_routes(r)
         return app
 
@@ -1194,6 +1526,7 @@ class Console:
         self.http = aiohttp.ClientSession()
         await self.connect()
         asyncio.create_task(self.storage_loop())
+        asyncio.create_task(self.sites_loop())
         host, port = self.cfg.listen.rsplit(":", 1)
         runner = web.AppRunner(self.app(), access_log=None)
         await runner.setup()

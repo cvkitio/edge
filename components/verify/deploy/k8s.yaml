@@ -110,6 +110,8 @@ spec:
           image: cvkit-verify:IMAGE_TAG
           imagePullPolicy: Never
           command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
+          # sign-in ([auth] mode = "oidc"): CVKIT_SESSION_SECRET and the client secrets, see adding-a-site.md
+          envFrom: [{secretRef: {name: cvkit-console-auth, optional: true}}]
           env:   # alert sinks only (storage warnings); no OpenRouter key
             - {name: TELEGRAM_BOT_TOKEN, valueFrom: {secretKeyRef: {name: cvkit-verify, key: TELEGRAM_BOT_TOKEN, optional: true}}}
             - {name: TELEGRAM_CHAT_ID, valueFrom: {secretKeyRef: {name: cvkit-verify, key: TELEGRAM_CHAT_ID, optional: true}}}
