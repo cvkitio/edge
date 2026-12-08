@@ -9,7 +9,7 @@
 #   - NetworkPolicies: the console takes traffic only from traefik and talks only to the demo NATS; the detector
 #     talks only to NATS and the demo stream server; nothing in the namespace can reach the LAN, the tailnet,
 #     the cluster API or the internet
-# NAMESPACE, STREAM_HOST and STREAM_PORT are filled in by deploy.sh.
+# NAMESPACE, STREAM_HOST, STREAM_PORT and STREAM_NAT_CIDR are filled in by deploy.sh.
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -21,7 +21,7 @@ apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata: {name: demo-slash, namespace: NAMESPACE}
 spec:
-  redirectRegex: {regex: "^(.*)/cvkit-demo$", replacement: "${1}/cvkit-demo/", permanent: true}
+  redirectRegex: {regex: "^.*/cvkit-demo$", replacement: "/cvkit-demo/", permanent: true}   # relative: keeps https behind Funnel
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -110,7 +110,9 @@ spec:
   egress:
     - to: [{podSelector: {matchLabels: {app: nats}}}]
       ports: [{port: 4222, protocol: TCP}]
-    - to: [{ipBlock: {cidr: STREAM_HOST/32}}]
+    # the stream server: its host address, and the Docker network its published port is DNATed to (the policy
+    # sees the post-DNAT address, so the host address alone never matches)
+    - to: [{ipBlock: {cidr: STREAM_HOST/32}}, {ipBlock: {cidr: STREAM_NAT_CIDR}}]
       ports: [{port: STREAM_PORT, protocol: TCP}, {port: STREAM_PORT, protocol: UDP}]
     - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
       ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]

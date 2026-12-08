@@ -68,6 +68,32 @@ offline over 10 minutes of every feed, with YOLOX-tiny as ground truth (`calibra
 Still open most of the time: the 2 CAVIAR lobbies, the Montréal street corners at night and the Vancouver
 intersection (there's always a car moving), and the three busiest MEVA school scenes.
 
+## Public access
+
+The demo runs on nas01 (k3s, namespace `cvkit-demo`) and is public at `https://<host>/cvkit-demo/` through a
+Tailscale Funnel path into traefik:
+
+    demo/deploy.sh /srv/data/cvkit/demo                     # images, ConfigMaps, k8s.yaml and public.yaml
+    sudo tailscale funnel --bg --set-path /cvkit-demo http://127.0.0.1:80/cvkit-demo
+
+Funnel keeps the path across tailscaled restarts. To take the demo offline:
+`sudo tailscale funnel --set-path /cvkit-demo off` (the console stays up inside the cluster).
+
+What stands between the internet and the demo (`demo/public.yaml`, tested through the public relay):
+
+| Layer | Guard | Checked |
+|---|---|---|
+| Console | `role = "viewer"`: every write is a 403; zoom (super-resolution) and the push-device list are 403 too | POST/PUT/DELETE refused; `/api/devices`, `/api/snapshot/*/zoom` 403 |
+| traefik | Only `GET`/`HEAD` under `/cvkit-demo/`, never `/cvkit-demo/app`; anything else is traefik's 404 and never reaches the pod. Request bodies over 1 KB: 413 | POST, PUT, DELETE, OPTIONS 404; 5 KB body 413 |
+| traefik | Rate limit 60/s (burst 120) and 40 requests in flight, for all visitors together: Funnel traffic reaches traefik from one address, so the limits can't be per visitor. The pods' CPU and memory limits cap the rest | 300 requests at once: 141 served, 159 got 429, normal again 3 s later |
+| traefik | CSP (`default-src 'none'`, self only, no `eval`, Google Fonts), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `noindex`, no `Server` banner | headers present; the page runs with no CSP violations |
+| Network | Console: in from traefik only, out to the demo NATS only. Detector: out to NATS and the stream server only. NATS: in from the namespace only, no egress | from the pods, the LAN, the Pi, nas01's SSH, the k8s API, the tailnet and the internet are all refused |
+| Pods | non-root console with a read-only root filesystem; CPU and memory limits on every pod | |
+
+The stream server's published port is DNATed by Docker to its container, and NetworkPolicies see the post-DNAT
+address, so `deploy.sh` also allows the container's Docker network (on the stream port only). Set
+`STREAM_NAT_CIDR` if it can't find it.
+
 ## Privacy and licences
 
 - MEVA actors consented.

@@ -41,7 +41,16 @@ sed -e "s|NAMESPACE|$NS|g" -e "s|DETECT_IMAGE|docker.io/library/cvkit-detect:dem
 stream=$(grep -o -m1 -E 'rtsp://[^/"]+' "$DEMO/detect.k8s.toml" | sed -E 's#rtsp://([^@]*@)?##')
 STREAM_HOST=${stream%%:*}; STREAM_PORT=${stream##*:}; [ "$STREAM_PORT" != "$stream" ] || STREAM_PORT=554
 [[ $STREAM_HOST =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "stream host must be an IPv4 address for the NetworkPolicy: $STREAM_HOST" >&2; exit 1; }
-sed -e "s|NAMESPACE|$NS|g" -e "s|STREAM_HOST|$STREAM_HOST|g" -e "s|STREAM_PORT|$STREAM_PORT|g" demo/public.yaml | k apply -f -
+# Docker DNATs the stream server's published port to its container, and the NetworkPolicy sees that address:
+# allow the container's network too (STREAM_NAT_CIDR, found from the container publishing the port).
+if [ -z "${STREAM_NAT_CIDR:-}" ]; then
+  c=$(docker ps --filter "publish=$STREAM_PORT" --format '{{.Names}}' | head -1)
+  net=$(docker inspect "$c" -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | awk '{print $1}')
+  STREAM_NAT_CIDR=$(docker network inspect "$net" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
+fi
+[[ ${STREAM_NAT_CIDR:-} =~ ^[0-9.]+/[0-9]+$ ]] || { echo "can't find the stream server's Docker network: set STREAM_NAT_CIDR" >&2; exit 1; }
+sed -e "s|NAMESPACE|$NS|g" -e "s|STREAM_HOST|$STREAM_HOST|g" -e "s|STREAM_PORT|$STREAM_PORT|g" \
+    -e "s|STREAM_NAT_CIDR|$STREAM_NAT_CIDR|g" demo/public.yaml | k apply -f -
 k rollout status deploy/nats --timeout=120s
 for d in cvkit-demo-detect cvkit-demo-console; do
   k rollout restart "deploy/$d" >/dev/null
