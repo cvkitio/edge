@@ -29,6 +29,18 @@ carry a P-frame after every keyframe that is several times the quiet floor,
 and when one such frame was enough, a gate that opened once stayed open until
 `max_open_s` on quiet indoor scenes.
 
+The floor follows the *smallest* quiet frames, which suits a clean scene. A
+dark or noisy scene has quiet frames spread over 2–5×, for example 70–800 B
+from sensor noise in a dim hall, so the minimum sits far below a typical quiet
+frame and the gate never closes. `floor_quantile = 0.5` makes the floor track
+the median quiet frame instead; it settles over the first 50 P-frames, and
+after `max_open_s` it restarts from the recent median rather than from zero.
+In replays of 14 cameras' 15-minute recordings (Dec 2026), it closed the gate
+on two noisy indoor cameras (0.74 and 1.0 duty to 0.0 and 0.18). On the quiet
+cameras, 5-second injected bursts of +300 B a frame were all still caught.
+Don't use it on cameras that look at trees or grass in wind: there it lifts
+the floor to the wind's level and misses people (use `mv_confirm_blob`).
+
 **Tier 1** (`pipeline.py`) is a second GStreamer pipeline fed through an
 `appsrc`. When the gate opens, the encoded frames since the last keyframe are
 replayed so decoding starts at once (ask the camera for a 1 s keyframe
