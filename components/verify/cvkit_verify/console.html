@@ -494,7 +494,7 @@ function openEvent(id) {
   $("#d-desc").textContent = v.description || e.reason || "";
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
-      : e.status === "hailo" ? "cloud off: the Hailo decided" : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
+      : e.status === "hailo" ? `${e.reason === "cloud credit used up" ? "cloud credit used up" : "cloud off"}: the Hailo decided` : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
     ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
       `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
     ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
