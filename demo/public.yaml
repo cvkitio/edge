@@ -1,0 +1,124 @@
+# The public demo at https://<host>/cvkit-demo/ (applied by demo/deploy.sh; the Funnel route is in demo/README.md).
+#
+# Defence in depth around a console that is already read-only (role = "viewer": every write is a 403):
+#   - traefik routes only GET/HEAD under /cvkit-demo/ to the console, and never /cvkit-demo/app (the viewer app);
+#     every other method or path under the prefix gets traefik's 404 and never reaches the pod
+#   - global rate and concurrency limits (Funnel traffic reaches traefik from one address, so limits can't be per
+#     visitor); the pods' CPU and memory limits in k8s.yaml cap what an abusive client can cost nas01
+#   - security headers: a CSP that allows only this origin (plus Google Fonts), no framing, no referrer, no sniffing
+#   - NetworkPolicies: the console takes traffic only from traefik and talks only to the demo NATS; the detector
+#     talks only to NATS and the demo stream server; nothing in the namespace can reach the LAN, the tailnet,
+#     the cluster API or the internet
+# NAMESPACE, STREAM_HOST and STREAM_PORT are filled in by deploy.sh.
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: demo-strip, namespace: NAMESPACE}
+spec:
+  stripPrefix: {prefixes: ["/cvkit-demo"]}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: demo-slash, namespace: NAMESPACE}
+spec:
+  redirectRegex: {regex: "^(.*)/cvkit-demo$", replacement: "${1}/cvkit-demo/", permanent: true}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: demo-headers, namespace: NAMESPACE}
+spec:
+  headers:
+    contentSecurityPolicy: >-
+      default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+      font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self';
+      manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+    frameDeny: true
+    contentTypeNosniff: true
+    referrerPolicy: no-referrer
+    permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+    customResponseHeaders:
+      Server: ""
+      X-Robots-Tag: "noindex, nofollow"
+      Cross-Origin-Opener-Policy: same-origin
+      Cross-Origin-Resource-Policy: same-origin
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: demo-ratelimit, namespace: NAMESPACE}
+spec:
+  rateLimit: {average: 60, burst: 120, period: 1s}     # every visitor together; the cameras page alone polls 8/s
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: demo-inflight, namespace: NAMESPACE}
+spec:
+  inFlightReq: {amount: 40}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: demo-nobody, namespace: NAMESPACE}
+spec:
+  buffering: {maxRequestBodyBytes: 1024}              # GET/HEAD only: there's never a body to accept
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata: {name: cvkit-demo-public, namespace: NAMESPACE}
+spec:
+  entryPoints: [web]
+  routes:
+    - kind: Rule
+      match: Path(`/cvkit-demo`)
+      priority: 1001
+      middlewares: [{name: demo-slash}]
+      services: [{name: cvkit-demo-console, port: 80}]
+    - kind: Rule
+      match: >-
+        PathPrefix(`/cvkit-demo/`) && !PathPrefix(`/cvkit-demo/app`) && (Method(`GET`) || Method(`HEAD`))
+      priority: 1000
+      middlewares:
+        - {name: demo-ratelimit}
+        - {name: demo-inflight}
+        - {name: demo-nobody}
+        - {name: demo-headers}
+        - {name: demo-strip}
+      services: [{name: cvkit-demo-console, port: 80}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: console-traefik-in-nats-out, namespace: NAMESPACE}
+spec:
+  podSelector: {matchLabels: {app: cvkit-demo-console}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{port: 8080, protocol: TCP}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: nats}}}]
+      ports: [{port: 4222, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: detect-nats-and-streams-out, namespace: NAMESPACE}
+spec:
+  podSelector: {matchLabels: {app: cvkit-demo-detect}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{podSelector: {matchLabels: {app: nats}}}]
+      ports: [{port: 4222, protocol: TCP}]
+    - to: [{ipBlock: {cidr: STREAM_HOST/32}}]
+      ports: [{port: STREAM_PORT, protocol: TCP}, {port: STREAM_PORT, protocol: UDP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nats-no-egress, namespace: NAMESPACE}
+spec:
+  podSelector: {matchLabels: {app: nats}}
+  policyTypes: [Egress]
+  egress: []
