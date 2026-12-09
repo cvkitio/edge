@@ -541,7 +541,7 @@ class Console:
                 continue
             hb_age = now - s.get("last_hb", 0)
             status = ("no heartbeat" if hb_age > 180 else "streaming" if s.get("state") == "playing" and (s.get("fps") or 0) > 0
-                      else s.get("state") or "unknown")
+                      else "no frames" if s.get("state") == "playing" else s.get("state") or "unknown")
             out.append({"site": site, "camera": cam, "name": names.label(self.names, site, cam), "edge": s.get("edge", ""),
                         "status": status, "last_ok": s.get("last_ok"), "last_hb": s.get("last_hb"), "first": s.get("first"),
                         "fps": s.get("fps"), "error": s.get("error", ""), "last_event": last_ev.get((site, cam))})

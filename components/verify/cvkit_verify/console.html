@@ -1466,7 +1466,7 @@ $("#st-refresh").onclick = () => loadStorage(true, true);
 async function loadHealth() {
   loadStorage().catch(err => { $("#st-table").innerHTML = `<tr><td class="muted">Storage: ${esc(err.message)}</td></tr>`; });
   const d = await api("api/health");
-  const seen = d.seen || [], order = {"no heartbeat": 0, "stopped": 1, "reconnecting": 2, "unknown": 3, "streaming": 9};
+  const seen = d.seen || [], order = {"no heartbeat": 0, "no frames": 1, "stopped": 1, "reconnecting": 2, "unknown": 3, "streaming": 9};
   seen.sort((a, b) => ((order[a.status] ?? 4) - (order[b.status] ?? 4)) || a.site.localeCompare(b.site) ||
     (a.name || a.camera).localeCompare(b.name || b.camera, undefined, {numeric: true}));
   const bad = seen.filter(c => c.status !== "streaming");
