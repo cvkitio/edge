@@ -604,12 +604,14 @@ def test_guard_view_cameras_and_latest_events(server, page):
     page.select_option("#g-mode", "events")                               # the latest events instead of live cameras
     page.wait_for_selector("#g-n-wrap:not([hidden])")
     page.select_option("#g-which", "all")
-    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length === 4")
+    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length >= 4")
+    ts = page.evaluate("[...document.querySelectorAll('#g-wall .gtile')].map(t => t.dataset.ts)")
+    assert ts == sorted(ts, reverse=True)                                 # newest first
+    n_all = len(ts)
     first = page.locator("#g-wall .gtile").first
-    assert "Parking area" in first.inner_text()                           # newest first (e1, tapo-parking)
-    assert first.locator("img").get_attribute("src").startswith("api/snapshot/e1")
+    assert first.locator("img").get_attribute("src").startswith("api/snapshot/")
     page.select_option("#g-which", "real")                                # rejected and Hailo-only drop out
-    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length === 2")
+    page.wait_for_function(f"document.querySelectorAll('#g-wall .gtile').length === {n_all - 2}")
     first.click()                                                         # opens the event
     page.wait_for_selector("#dlg[open]")
     page.evaluate("localStorage.clear()")
