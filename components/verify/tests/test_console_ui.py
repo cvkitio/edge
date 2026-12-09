@@ -366,7 +366,7 @@ def test_reviewer_sees_events_of_its_site_only_and_can_mark(site_server, page):
     page.fill("#d-note", "the neighbour's car")
     page.click('[data-mark="false_alarm"]')
     page.wait_for_function("document.querySelector('#d-saved').textContent.includes('Saved')")
-    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "at": ""}
+    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "tags": [], "at": ""}
 
 
 def test_reviewer_ui_hides_every_change_control(site_server, page):
@@ -395,7 +395,9 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     writes = [("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": False}),
               ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
               ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
-              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"})]
+              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"}),
+              ("POST", "/api/events/d1/subject", {"name": "x", "bbox": [0.1, 0.1, 0.5, 0.5], "ignore": True}),
+              ("PUT", "/api/subjects/home/x", {"ignore": True}), ("DELETE", "/api/subjects/home/x", None)]
     for method, path, body in writes:
         req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})
@@ -448,7 +450,9 @@ def test_viewer_api_refuses_every_write_and_private_reads(demo_server):
              ("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": True}),
              ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
              ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
-             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None)]
+             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None),
+             ("POST", "/api/events/d1/subject", {"name": "x", "bbox": [0.1, 0.1, 0.5, 0.5], "ignore": True}),
+             ("PUT", "/api/subjects/home/x", {"ignore": True}), ("GET", "/api/subjects", None)]
     for method, path, body in calls:
         req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})
@@ -475,6 +479,9 @@ def test_owner_admin_tab_lists_sites_and_previews_files(server, page):
     page.wait_for_selector("section#admin:not([hidden]) #adm-sites tr:nth-child(2)")
     assert "home" in page.locator("#adm-sites").inner_text()
     assert not page.locator("#signout").is_visible()                     # no sign-in on this console
+    assert not page.locator("#adm-form").is_visible()                     # each section is its own tab
+    page.click('.subtabs [data-adm="add"]')
+    assert not page.locator("#adm-sites").is_visible()
     page.fill("input[name=name]", "site-b")
     page.fill("input[name=cidrs]", "10.0.20.0/24")
     page.click("#adm-preview")
@@ -496,6 +503,7 @@ def test_owner_edits_detection_labels_for_one_camera(server, page):
         return kv
     c.labels_kv = labels_kv
     page.goto(url + "/#admin")
+    page.click('.subtabs [data-adm="labels"]')
     page.wait_for_selector("#lab-table tr:nth-child(3)")
     assert "Whole site" in page.locator("#lab-table").inner_text() and "tapo-parking" in page.locator("#lab-table").inner_text()
     page.click('[data-lab="tapo-parking"]')
@@ -625,3 +633,209 @@ def test_analytics_shows_what_was_seen(server, page):
     page.goto(url + "/#analytics")
     page.wait_for_function("document.querySelector('#a-seen h3') && document.querySelector('#a-seen').textContent.includes('Person (')")
     assert "What was seen" in page.locator("#a-seen h3").inner_text()
+
+
+def test_owner_tags_an_event_and_names_a_known_subject(server, page, monkeypatch):
+    import io
+    from PIL import Image
+    c, url = server
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 180), (90, 60, 30)).save(buf, "JPEG")
+    jpeg = buf.getvalue()
+
+    async def snapshot(eid):
+        return jpeg
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev", has_text="Parking area").first.click()
+    page.wait_for_selector("#dlg[open]")
+    page.fill("#d-tag", "delivery")
+    page.press("#d-tag", "Enter")
+    page.wait_for_function("document.querySelector('#d-tags').textContent.includes('delivery')")
+    eid = next(k for k, v in c.reviews.items() if "delivery" in v.get("tags", []))
+    page.fill("#d-subj", "Red ute")
+    page.select_option("#d-subj-kind", "vehicle")
+    page.fill("#d-subj-desc", "red tray-back ute")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.startsWith('Saved as Red ute')")
+    s = c.subjects["home.red-ute"]
+    assert s["kind"] == "vehicle" and s["description"] == "red tray-back ute" and len(s["refs"]) == 1
+    assert c.reviews[eid]["tags"] == ["delivery", "Red ute"]
+    # it's listed under Admin > Known subjects, with its picture, and the tag filter finds its event
+    page.keyboard.press("Escape")
+    page.click('nav button[data-tab="admin"]')
+    page.click('.subtabs [data-adm="subjects"]')
+    page.wait_for_selector('#subj-list .subj[data-slug="red-ute"] img')
+    page.click('#subj-list .subj[data-slug="red-ute"] [data-find-subj]')
+    page.wait_for_selector("section#events:not([hidden])")
+    assert page.locator("#f-tag").input_value() == "Red ute"
+    page.wait_for_function("document.querySelectorAll('.ev').length === 1")
+
+
+def test_plain_english_rule_draft_fills_the_editor_unsaved(server, page, monkeypatch):
+    from cvkit_verify import ruletools
+    c, url = server
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+
+    def fake_draft(key, model, text, rules, ctx, **k):
+        new, out = ruletools.apply(rules, "add_rule", {"name": "possum at night", "labels": ["animal"],
+                                                        "hours": "19:00-06:30", "watch_for": "a possum"}, ctx)
+        return {"rules": new, "changes": [out], "reply": "Added a rule for possums at night.", "cost": 0.0001, "seconds": 1.0}
+    monkeypatch.setattr(ruletools, "draft", fake_draft)
+    before = dict(c.vkv.data)
+    page.goto(url + "/#rules")
+    page.wait_for_selector("section#rules:not([hidden]) #assist-text")
+    page.fill("#assist-text", "tell me when a possum is around at night")
+    page.click("#assist-go")
+    page.wait_for_function("document.querySelector('#assist-msg').textContent.includes('Not saved yet')")
+    assert page.locator('#rule-list [data-k="watch_for"]').last.input_value() == "a possum"
+    assert c.vkv.data == before                                          # nothing saved until Save rules
+
+
+# ---- watch phrases and known regulars (whitelist by drawing a box)
+
+def _snap(w=960, h=540):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), (90, 60, 30)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_owner_draws_a_box_round_a_regular_and_sets_dont_alert(server, page):
+    import base64
+    import io
+    from PIL import Image
+    c, url = server
+    jpeg = _snap()
+
+    async def snapshot(eid):
+        return jpeg
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev", has_text="Parking area").first.click()
+    page.wait_for_selector("#dlg[open]")
+    page.wait_for_function("document.querySelector('#d-img').complete && document.querySelector('#d-img').naturalWidth > 0")
+    page.click("#d-draw-go")
+    assert page.locator("#d-draw").is_visible() and not page.locator("#d-clip").is_visible()
+    b = page.locator("#d-img").bounding_box()
+    page.mouse.move(b["x"] + b["width"] * 0.25, b["y"] + b["height"] * 0.5)
+    page.mouse.down()
+    page.mouse.move(b["x"] + b["width"] * 0.5, b["y"] + b["height"] * 0.6, steps=4)
+    page.mouse.move(b["x"] + b["width"] * 0.75, b["y"] + b["height"] * 0.75, steps=4)
+    page.mouse.up()
+    assert page.locator("#d-draw-box").is_visible() and not page.locator("#d-draw").is_visible()
+    assert "Your box" in page.locator("#d-draw-note").inner_text()
+    page.fill("#d-subj", "Our car")
+    page.select_option("#d-subj-kind", "vehicle")
+    page.check("#d-subj-ignore")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.startsWith('Saved as Our car')")
+    assert "won't alert" in page.locator("#d-saved").inner_text()
+    s = c.subjects["home.our-car"]
+    assert s["ignore"] is True and s["kind"] == "vehicle" and len(s["refs"]) == 1
+    w, h = Image.open(io.BytesIO(base64.b64decode(s["refs"][0]["jpeg_b64"]))).size
+    assert w / h > 1.6          # the drawn box (wide: 480x135 px), not the detector's (288x270)
+    assert not page.locator("#d-draw-box").is_visible()
+    # another event, another picture of the same regular (by night, from the other camera): ignore stays on
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="e2"]').click()
+    page.wait_for_selector("#dlg[open]")
+    page.wait_for_function("document.querySelectorAll('#subj-names option').length > 0")
+    page.fill("#d-subj", "our car")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.includes('2 pictures')")
+    assert c.subjects["home.our-car"]["ignore"] is True and len(c.subjects["home.our-car"]["refs"]) == 2
+    # Admin > Known subjects shows it as "no alerts" and can turn that off
+    page.keyboard.press("Escape")
+    page.click('nav button[data-tab="admin"]')
+    page.click('.subtabs [data-adm="subjects"]')
+    card = page.locator('#subj-list .subj[data-slug="our-car"]')
+    card.wait_for()
+    assert "no alerts" in card.inner_text() and card.locator('[data-f="ignore"]').is_checked()
+    card.locator('[data-f="ignore"]').uncheck()
+    card.locator("[data-save-subj]").click()
+    page.wait_for_function("document.querySelector('#subj-msg').textContent.startsWith('Saved')")
+    assert c.subjects["home.our-car"]["ignore"] is False
+
+
+def test_drawn_box_is_checked_by_the_api(server):
+    import urllib.error
+    import urllib.request
+    c, url = server
+
+    async def snapshot(eid):
+        return _snap()
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    req = urllib.request.Request(url + "/api/events/e1/subject", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"name": "Tiny", "bbox": [0.5, 0.5, 0.502, 0.6]}).encode())
+    with pytest.raises(urllib.error.HTTPError) as ex:
+        urllib.request.urlopen(req, timeout=5)
+    assert ex.value.code == 400 and "too small" in ex.value.read().decode()
+    assert "home.tiny" not in c.subjects
+
+
+@pytest.fixture(scope="module")
+def regular_server():
+    c = make_console()
+    ts = dt.datetime.now(dt.timezone.utc).isoformat()
+    c.index.add("events.verified.home.tapo-parking", {
+        "event_id": "s1", "site": "home", "camera": "tapo-parking", "ts": ts, "real": True, "status": "verified",
+        "claim": {"label": "car", "confidence": 0.8, "bbox": [0.6, 0.5, 0.9, 0.7]},
+        "verdict": {"real": True, "label": "vehicle", "confidence": 0.9, "description": "A teal sedan is parked.",
+                    "subject": "Our car", "detail": "teal sedan", "matches": None},
+        "suppressed": {"by": "subject", "rule": "vehicle", "subject": "Our car"}, "model": "test/model", "mode": "cloud"})
+    c.index.add("events.verified.home.tapo-parking", {
+        "event_id": "s2", "site": "home", "camera": "tapo-parking", "ts": ts, "real": True, "status": "verified",
+        "claim": {"label": "truck", "confidence": 0.8, "bbox": [0.5, 0.3, 0.6, 0.5]},
+        "verdict": {"real": True, "label": "vehicle", "confidence": 0.9, "description": "A white van is parked.",
+                    "detail": "white van", "matches": ["a delivery van or courier"], "checks": {"Delivery": True}},
+        "suppressed": {"by": "seen", "rule": "Delivery", "since_s": 600}, "model": "test/model", "mode": "cloud"})
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_event_says_when_a_known_regular_was_not_alerted(regular_server, page):
+    _, url = regular_server
+    page.goto(url + "/#events")
+    page.wait_for_selector('.ev[data-id="s1"]')
+    assert "not alerted" in page.locator('.ev[data-id="s1"]').inner_text()
+    page.locator('.ev[data-id="s1"]').click()
+    page.wait_for_selector("#dlg[open]")
+    text = page.locator("#d-suppressed").inner_text()
+    assert text.startswith("Matched: Our car, not alerted") and "probably" in text and "not face" in text
+    assert "not alerted: Our car" in page.locator("#d-pills").inner_text()
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="s2"]').click()
+    page.wait_for_selector("#dlg[open]")
+    assert "already matched on this camera 10 min before" in page.locator("#d-suppressed").inner_text()
+    assert "saw a delivery van or courier" in page.locator("#d-kv").inner_text()
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="e1"]').click()                       # an ordinary event: no such line
+    page.wait_for_selector("#dlg[open]")
+    assert not page.locator("#d-suppressed").is_visible()
+
+
+def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
+    c, url = server
+    page.goto(url + "/#rules")
+    page.wait_for_selector("section#rules:not([hidden]) #rule-add")
+    page.click("#rule-add")
+    card = page.locator("#rule-list .rule").last
+    card.locator('[data-k="name"]').fill("Delivery")
+    card.locator('[data-label="vehicle"]').check()
+    card.locator('[data-k="watch_for"]').fill("a delivery van, courier, or someone dropping off a parcel")
+    assert card.locator('[data-k="rearm"]').input_value() == "30"
+    card.locator('[data-k="rearm"]').fill("45")
+    page.click("#rule-save")
+    page.wait_for_function("document.querySelector('#rule-msg').textContent.startsWith('Saved')")
+    saved = json.loads(c.vkv.data["rules"])
+    r = next(x for x in saved if x["name"] == "Delivery")
+    assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
+    assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()

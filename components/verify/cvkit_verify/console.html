@@ -244,6 +244,31 @@ body.kiosk main { max-width: none; padding: 6px; }
 #guard:fullscreen .gbar { color: #e8eaee; }
 
 .site-cams { display: flex; gap: 4px; flex-wrap: wrap; }
+.subtabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line, #ddd); margin: 0 0 14px; }
+.subtabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; font: inherit;
+  color: var(--ink-2); cursor: pointer; margin-bottom: -1px; }
+.subtabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent, #1168bd); font-weight: 600; }
+.adm-panel > h2:first-child { margin-top: 0; }
+.subj { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.subj .refs { display: flex; gap: 6px; flex-wrap: wrap; }
+.subj .refs figure { margin: 0; position: relative; }
+.subj .refs img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; display: block; background: var(--surface-2); }
+.subj .refs button { position: absolute; top: 2px; right: 2px; padding: 0 6px; font-size: 12px; line-height: 18px; }
+.tags { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; margin: 4px 0; }
+.tag { display: inline-flex; gap: 4px; align-items: center; font-size: 12.5px; padding: 1px 4px 1px 8px; border-radius: 999px; background: var(--surface-2); }
+.tag button { border: 0; background: none; cursor: pointer; color: var(--ink-2); font-size: 13px; padding: 0 3px; }
+.tag.subject { background: var(--accent-bg, #e3eefb); }
+.assist { display: grid; gap: 8px; margin-bottom: 14px; }
+.assist textarea { width: 100%; }
+.rule .model-note { font-size: 12.5px; color: var(--ink-2); }
+.pill.quiet { background: var(--surface-2); color: var(--ink-2); }
+/* drawing a box around a regular on the event's snapshot */
+.draw-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.draw-layer[hidden] { display: none; }
+.draw-box { position: absolute; border: 2px solid #3fb6ff; background: rgba(63,182,255,.15); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
+.draw-box[hidden] { display: none; }
+.draw-hint { position: absolute; left: 8px; top: 8px; background: rgba(10,12,16,.75); color: #fff; font-size: 12.5px; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+.suppressed { font-size: 13px; background: var(--surface-2); border-radius: 8px; padding: 6px 10px; }
 </style>
 </head>
 <body>
@@ -282,6 +307,7 @@ body.kiosk main { max-width: none; padding: 6px; }
         <option value="">Reviewed or not</option><option value="none">Not reviewed</option>
         <option value="false_alarm">Marked false alarm</option><option value="correct">Marked correct</option>
       </select>
+      <input id="f-tag" type="search" aria-label="Tag or name" placeholder="Tag, name or kind" style="width:150px">
       <input id="f-day" type="date" aria-label="Day">
       <span class="muted" id="ev-count"></span> <span class="muted" id="ev-live" style="font-size:13px"></span>
     </div>
@@ -367,6 +393,14 @@ body.kiosk main { max-width: none; padding: 6px; }
       matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.
       With cloud verification off (Analytics tab), rules match the Hailo's label and its score stands in for the confidence.
       <span id="rules-ro" hidden><br>This console is <span id="rules-ro-kind">review-only</span>: you can see the rules but not change them.</span></div>
+    <div class="card assist owner-only" id="rule-assist">
+      <label for="assist-text" style="font-weight:600">Describe a rule in your own words</label>
+      <textarea id="assist-text" rows="2" placeholder="e.g. Alert me when there's a possum or a forest raven on the back deck after dark, but not for our dogs Bella and Max"></textarea>
+      <div class="row"><button class="btn" id="assist-go">Draft the rules</button>
+        <span class="muted" id="assist-msg" style="font-size:13px"></span></div>
+      <div class="muted" style="font-size:12.5px">A language model turns this into rule edits below. Nothing is saved until you check them and press
+        Save rules. AI assistants can make the same changes over MCP at <code>/api/mcp</code>.</div>
+    </div>
     <div class="stack" id="rule-list"></div>
     <div class="row" style="margin-top:12px">
       <button class="btn owner-only" id="rule-add">Add rule</button>
@@ -404,16 +438,40 @@ body.kiosk main { max-width: none; padding: 6px; }
   </section>
 
   <section id="admin" hidden>
+    <div class="subtabs" role="tablist" aria-label="Admin sections">
+      <button role="tab" data-adm="sites" aria-selected="true">Sites</button>
+      <button role="tab" data-adm="labels" aria-selected="false">Detection labels</button>
+      <button role="tab" data-adm="subjects" aria-selected="false">Known subjects</button>
+      <button role="tab" data-adm="add" aria-selected="false">Add a site</button>
+    </div>
+    <div class="adm-panel" id="adm-p-sites">
     <h2>Sites</h2>
     <p class="muted" id="adm-note" style="font-size:13px;margin:-4px 0 10px"></p>
     <div class="card scroll"><table id="adm-sites"></table></div>
-    <h2 style="margin-top:22px">Detection labels</h2>
+    </div>
+    <div class="adm-panel" id="adm-p-labels" hidden>
+    <h2>Detection labels</h2>
     <p class="muted" style="font-size:13px;margin:-4px 0 10px">What counts as a detection, for a whole site or one camera. The edge box
       applies a change within seconds, without a restart. A camera uses its own list, else its site's, else the edge box's detect.toml.</p>
     <div class="row" style="margin-bottom:10px"><label class="row" style="gap:6px">Site <select id="lab-site" aria-label="Site for labels"></select></label>
       <span class="muted" id="lab-msg" style="font-size:13px"></span></div>
     <div class="card scroll"><table id="lab-table"></table></div>
-    <h2 style="margin-top:22px">Add a site</h2>
+    <p class="muted" style="font-size:13px">The edge detector knows broad classes (person, dog, cat, bird...). For anything finer, a
+      forest raven, a possum, one particular dog, keep the broad class here and say what you mean in a watch rule's
+      <em>Only when it is</em>, or tag examples under Known subjects.</p>
+    </div>
+    <div class="adm-panel" id="adm-p-subjects" hidden>
+    <h2>Known subjects</h2>
+    <p class="muted" style="font-size:13px;margin:-4px 0 10px">People, pets and vehicles that belong at a site. Open an event, then
+      <strong>This is...</strong> to name what's in the box: its picture is kept here, and the cloud check compares new detections
+      against these pictures, so events say who it was and rules can alert on a named subject or on anyone or anything unknown.
+      Up to 4 pictures each; pictures from different cameras and times of day work best.</p>
+    <div class="row" style="margin-bottom:10px"><label class="row" style="gap:6px">Site <select id="subj-site" aria-label="Site for known subjects"></select></label>
+      <span class="muted" id="subj-msg" style="font-size:13px"></span></div>
+    <div class="stack" id="subj-list"></div>
+    </div>
+    <div class="adm-panel" id="adm-p-add" hidden>
+    <h2>Add a site</h2>
     <form class="card adm-form" id="adm-form" autocomplete="off">
       <div class="banner">Fill this in to get the new site's files, ready to copy. <strong>Add to the hub</strong> then does the hub's
         side: it sources the site's events into the hub's <code id="adm-stream">DETECT</code> stream and adds the site to this list.
@@ -448,6 +506,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       </div>
     </form>
     <div class="gen" id="adm-gen" style="margin-top:12px"></div>
+    </div>
   </section>
 </main>
 
@@ -456,6 +515,8 @@ body.kiosk main { max-width: none; padding: 6px; }
   <div class="detail">
     <div class="media">
       <img id="d-img" alt="">
+      <div class="draw-layer" id="d-draw" hidden aria-label="Drag a box around the person or vehicle"><span class="draw-hint">Drag a box around them</span></div>
+      <div class="draw-box" id="d-draw-box" hidden></div>
       <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
       <div class="vwrap"><video id="d-video" playsinline hidden></video>
       <div class="psel" id="p-sel" hidden><div class="hint">Drag a box around what you want to look at. Esc to cancel.</div><div class="box" hidden></div></div>
@@ -480,6 +541,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <div class="row" id="d-pills"></div>
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
+      <div class="suppressed" id="d-suppressed" hidden></div>
       <dl class="kv" id="d-kv"></dl>
       <div class="row"><button class="btn reviewer-up" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
@@ -491,6 +553,23 @@ body.kiosk main { max-width: none; padding: 6px; }
           <button class="btn" data-mark="">Clear</button>
         </div>
         <textarea id="d-note" rows="2" placeholder="Note (optional)" style="width:100%;margin-top:8px"></textarea>
+        <div class="muted" style="font-size:13px;margin:8px 0 2px">Tags</div>
+        <div class="tags" id="d-tags"></div>
+        <div class="row"><input id="d-tag" placeholder="Add a tag: staff, delivery, forest raven..." maxlength="40" style="flex:1;min-width:160px" aria-label="Add a tag">
+          <button class="btn" id="d-tag-add">Add</button></div>
+        <div class="owner-only" style="margin-top:10px">
+          <div class="muted" style="font-size:13px;margin-bottom:4px">This is... <span style="font-size:12px">(keeps the box as a picture of a known subject;
+            an existing name adds another picture, e.g. at night)</span></div>
+          <div class="row"><input id="d-subj" list="subj-names" placeholder="Name: Sam, Bella, the red ute" maxlength="60" style="flex:1;min-width:140px" aria-label="Known subject name">
+            <select id="d-subj-kind" aria-label="Kind"><option value="">kind</option><option>person</option><option>animal</option><option>vehicle</option><option>bicycle</option></select></div>
+          <input id="d-subj-desc" placeholder="Describe them (optional): black labrador, red collar" maxlength="200" style="width:100%;margin-top:6px" aria-label="Description">
+          <div class="row" style="margin-top:6px"><button class="btn" id="d-draw-go" type="button">Draw a box on the picture</button>
+            <span class="muted" id="d-draw-note" style="font-size:12.5px">Uses the detector's box unless you draw one.</span></div>
+          <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:14px"><input type="checkbox" id="d-subj-ignore" style="margin-top:3px">
+            <span>Don't alert for this one (a regular: my car, a neighbour's car, staff)</span></label>
+          <div class="row" style="margin-top:6px"><button class="btn" id="d-subj-save">Save as known subject</button></div>
+          <datalist id="subj-names"></datalist>
+        </div>
         <div class="muted" id="d-saved" style="font-size:13px"></div>
         <div class="muted" style="font-size:12.5px;margin-top:6px">Marks are kept with the event: filter on them here, see the false-alarm
           rate per camera under Analytics, and use them to tune rules and the monthly model benchmark.</div>
@@ -589,6 +668,7 @@ function filters() {
   if (SITE()) p.set("site", SITE());
   for (const [k, id] of [["camera", "f-camera"], ["status", "f-status"], ["label", "f-label"], ["review", "f-review"]])
     if ($("#" + id).value) p.set(k, $("#" + id).value);
+  if ($("#f-tag").value.trim()) p.set("tag", $("#f-tag").value.trim());
   const day = $("#f-day").value;
   if (day) { p.set("since", new Date(day + "T00:00:00").toISOString()); p.set("until", new Date(day + "T23:59:59.999").toISOString()); }
   return p;
@@ -604,11 +684,32 @@ function card(e) {
       <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
         <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>
         ${e.review && e.review.mark ? `<span class="pill mark">${MARK[e.review.mark]}</span>` : ""}</div>
+      ${whoTags(e)}
       <div class="desc">${esc((e.verdict && e.verdict.description) || e.reason || "")}</div>
     </div>`;
   el.onclick = () => openEvent(e.event_id);
   el.onkeydown = ev => { if (ev.key === "Enter") openEvent(e.event_id); };
   return el;
+}
+// who or what the model recognised, plus the event's tags
+function whoTags(e) {
+  const v = e.verdict || {}, tags = (e.review && e.review.tags) || [];
+  const bits = [];
+  if (v.subject) bits.push(`<span class="tag subject" title="Recognised known subject">${esc(v.subject)}</span>`);
+  else if (v.detail) bits.push(`<span class="tag" title="What the model saw">${esc(v.detail)}</span>`);
+  if (e.suppressed && e.suppressed.by !== "cooldown") bits.push(`<span class="chip" title="${esc(suppressedText(e))}">not alerted</span>`);
+  tags.filter(x => x !== v.subject).forEach(x => bits.push(`<span class="chip">${esc(x)}</span>`));
+  return bits.length ? `<div class="tags">${bits.join("")}</div>` : "";
+}
+// why a real detection that matched a rule didn't alert (cvkit-verify's "suppressed")
+function suppressedText(e) {
+  const s = e.suppressed; if (!s) return "";
+  if (s.by === "subject") return `Matched: ${s.subject}, not alerted. ${s.subject} is a known subject set to "don't alert". ` +
+    `"Matched" means the vision model thinks it probably is ${s.subject}, from your pictures: it is not face or number-plate recognition.`;
+  if (s.by === "seen") return `Not alerted: "${s.rule}" already matched on this camera ${Math.round(s.since_s / 60)} min before ` +
+    `(still there, e.g. a parked van). It alerts again once the camera hasn't matched it for the rule's quiet time.`;
+  if (s.by === "cooldown") return `Not alerted: "${s.rule}" alerted for this camera group recently (cooldown).`;
+  return "";
 }
 async function loadEvents(reset) {
   if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
@@ -652,6 +753,8 @@ function startEventsLive() { clearInterval(evTimer); evTimer = setInterval(pollE
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollEvents(); });
 ["f-camera", "f-status", "f-label", "f-review", "f-day"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
 $("#ev-more").onclick = () => loadEvents(false);
+let tagTimer = null;
+$("#f-tag").oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => loadEvents(true), 350); };
 
 let current = null;
 function openEvent(id) {
@@ -659,14 +762,19 @@ function openEvent(id) {
   $("#d-img").src = "api/snapshot/" + encodeURIComponent(id);
   const v = e.verdict || {};
   $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
-    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
+    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "") +
+    (e.suppressed && e.suppressed.by === "subject" ? `<span class="pill quiet">not alerted: ${esc(e.suppressed.subject)}</span>` : "");
   $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera_name || e.camera}`;
   $("#d-desc").textContent = v.description || e.reason || "";
+  $("#d-suppressed").textContent = suppressedText(e); $("#d-suppressed").hidden = !e.suppressed;
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
       : e.status === "hailo" ? `${e.reason === "cloud credit used up" ? "cloud credit used up" : "cloud off"}: the Hailo decided` : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
     ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
       `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
+    ["Recognised as", v.subject || ""], ["What it is", v.detail || ""],
+    ["Watch list", v.matches && v.matches.length ? "saw " + v.matches.join("; ") : v.checks ? "none of the rules' phrases" : ""],
+    ["Rule checks", v.checks ? Object.entries(v.checks).map(([k, x]) => `${k}: ${x ? "yes" : "no"}`).join(", ") : ""],
     ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
@@ -675,6 +783,9 @@ function openEvent(id) {
   showSnapshot(); $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
+  drawTags(); $("#d-tag").value = ""; $("#d-subj").value = v.subject || ""; $("#d-subj-desc").value = ""; $("#d-subj-kind").value = "";
+  $("#d-subj-ignore").checked = false; stopDraw(true);
+  if (ME.role === "owner") loadSubjectNames(e.site);
   $("#dlg").showModal();
 }
 document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
@@ -688,6 +799,86 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
     if (old) old.replaceWith(card(current));
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 });
+// ---- tags and known subjects on an event
+function curTags() { return (current.review && current.review.tags) || []; }
+function drawTags() {
+  const ro = ME.role === "viewer";
+  $("#d-tags").innerHTML = curTags().map((x, i) => `<span class="tag">${esc(x)}${ro ? "" : `<button data-untag="${i}" aria-label="Remove tag ${esc(x)}">×</button>`}</span>`).join("")
+    || `<span class="muted" style="font-size:13px">none</span>`;
+  document.querySelectorAll("[data-untag]").forEach(b => b.onclick = () => saveTags(curTags().filter((_, i) => i !== +b.dataset.untag)));
+}
+async function saveTags(tags) {
+  const id = current.event_id, rv = current.review || {};
+  try {
+    const doc = await api(`api/events/${encodeURIComponent(id)}/review`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({mark: rv.mark || "", note: $("#d-note").value, tags})});
+    current.review = doc && doc.at ? doc : null; drawTags(); $("#d-saved").textContent = "Tags saved";
+    const old = document.querySelector(`.ev[data-id="${CSS.escape(id)}"]`); if (old) old.replaceWith(card(current));
+  } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
+}
+function addTag() {
+  const x = $("#d-tag").value.trim().replace(/\s+/g, " ");
+  if (!x) return;
+  $("#d-tag").value = "";
+  if (!curTags().some(t => t.toLowerCase() === x.toLowerCase())) saveTags([...curTags(), x]);
+}
+$("#d-tag-add").onclick = addTag;
+$("#d-tag").onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); addTag(); } };
+let SUBJ = [];
+async function loadSubjectNames(site) {
+  try { SUBJ = (await api("api/subjects?site=" + encodeURIComponent(site))).subjects; } catch (e) { SUBJ = []; }
+  $("#subj-names").innerHTML = SUBJ.map(s => `<option value="${esc(s.name)}">${esc(s.kind)}${s.description ? ": " + esc(s.description) : ""}${s.ignore ? " (no alerts)" : ""}</option>`).join("");
+}
+// draw a box on the snapshot (fractions of the picture, so the server crops the stored full-size snapshot)
+let DRAWN = null, dragFrom = null;
+function stopDraw(clear) {
+  $("#d-draw").hidden = true; $("#d-draw-go").textContent = DRAWN && !clear ? "Draw again" : "Draw a box on the picture";
+  if (clear) { DRAWN = null; $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Uses the detector's box unless you draw one."; }
+  if (!$("#d-img").hidden && !DRAWN) $("#d-clip").hidden = false;   // the play button would sit on the box
+}
+function placeBox(b) {
+  const img = $("#d-img"), el = $("#d-draw-box");
+  Object.assign(el.style, {left: img.offsetLeft + b[0] * img.clientWidth + "px", top: img.offsetTop + b[1] * img.clientHeight + "px",
+    width: (b[2] - b[0]) * img.clientWidth + "px", height: (b[3] - b[1]) * img.clientHeight + "px"});
+  el.hidden = false;
+}
+function ptr(ev) {
+  const r = $("#d-img").getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))];
+}
+const boxOf = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+$("#d-draw-go").onclick = () => {
+  showSnapshot(); $("#d-clip").hidden = true; $("#d-draw").hidden = false;
+  $("#d-img").scrollIntoView({block: "nearest"});   // the button sits below the picture on a phone, beside it on a desk
+  $("#d-draw-note").textContent = "Drag on the picture around the person or vehicle.";
+};
+$("#d-draw").onpointerdown = ev => { ev.preventDefault(); $("#d-draw").setPointerCapture(ev.pointerId); dragFrom = ptr(ev); placeBox(boxOf(dragFrom, dragFrom)); };
+$("#d-draw").onpointermove = ev => { if (dragFrom) placeBox(boxOf(dragFrom, ptr(ev))); };
+$("#d-draw").onpointerup = ev => {
+  if (!dragFrom) return;
+  const b = boxOf(dragFrom, ptr(ev)); dragFrom = null;
+  if (b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01) { $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Too small: drag around the whole of them."; return; }
+  DRAWN = b.map(x => Math.round(x * 10000) / 10000); placeBox(DRAWN); stopDraw(false);
+  $("#d-draw-note").textContent = "Your box is used for the picture.";
+};
+$("#d-subj-save").onclick = async () => {
+  const name = $("#d-subj").value.trim();
+  if (!name) { $("#d-saved").textContent = "Give the subject a name."; return; }
+  const body = {name};
+  if ($("#d-subj-kind").value) body.kind = $("#d-subj-kind").value;
+  if ($("#d-subj-desc").value.trim()) body.description = $("#d-subj-desc").value.trim();
+  if (DRAWN) body.bbox = DRAWN;
+  const known = SUBJ.find(s => s.name.toLowerCase() === name.toLowerCase());
+  if ($("#d-subj-ignore").checked || !known) body.ignore = $("#d-subj-ignore").checked;   // unticked leaves a known one as it was
+  try {
+    const d = await api(`api/events/${encodeURIComponent(current.event_id)}/subject`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    current.review = d.review; drawTags();
+    $("#d-saved").textContent = `Saved as ${d.subject.name} (${d.subject.refs.length} picture${d.subject.refs.length > 1 ? "s" : ""}). New detections are compared with it` +
+      (d.subject.ignore ? `; it won't alert when the model thinks it's ${d.subject.name}.` : ".");
+    stopDraw(true); loadSubjectNames(current.site);
+  } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
+};
 // the clip plays in the snapshot's place; showSnapshot puts the still back
 function showSnapshot() {
   const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
@@ -913,7 +1104,7 @@ $("#d-debug").onclick = () => {
 };
 $("#dlg-close").onclick = () => $("#dlg").close();
 backdropClose($("#dlg"), () => $("#dlg").close());
-$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
+$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); stopDraw(true); });
 
 // ---- what happened (edge debug timeline)
 let DBG = null;
@@ -1397,8 +1588,17 @@ function ruleCard(r, i) {
       <label>Minimum model confidence<input type="number" min="0" max="1" step="0.05" data-k="min_confidence" value="${r.min_confidence}"></label>
       <label>Cooldown (minutes)<input type="number" min="0" step="1" data-k="cooldown" value="${Math.round(r.cooldown_s / 60)}"></label>
     </div>
-    <div class="checks"><label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
-      Also alert when the model couldn't check (budget used, API down)</label></div>`;
+    <div class="fields">
+      <label>Watch for, described (optional, checked by the vision model)<input data-k="watch_for" maxlength="200" value="${esc(r.watch_for || "")}" placeholder="a delivery van or courier, a possum, someone in hi-vis"></label>
+      <label>Alert again once it's been gone for (minutes, with Watch for)<input type="number" min="0" step="1" data-k="rearm" value="${Math.round((r.rearm_s ?? 1800) / 60)}"></label>
+      <label>Only these known subjects (comma separated)<input data-k="subjects" list="subj-all" value="${esc((r.subjects || []).join(", "))}" placeholder="Bella, Max"></label>
+    </div>
+    <div class="checks"><label><input type="checkbox" data-k="unknown_only" ${r.unknown_only ? "checked" : ""}>
+      Only when it isn't a known subject (a stranger, someone else's dog)</label>
+      <label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
+      Also alert when the model couldn't check (budget used, API down)</label></div>
+    ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on Hailo-only or unchecked events.</div>` : ""}
+    ${r.watch_for ? `<div class="model-note">Alerts when it arrives: not again while the camera keeps seeing it (a parked van), only after it's been gone for the time above.</div>` : ""}`;
   el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
   return el;
 }
@@ -1410,7 +1610,9 @@ function collect() {
       labels: FAMILIES.filter(f => el.querySelector(`[data-label="${f}"]`).checked),
       cameras: g("cameras").value.split(",").map(s => s.trim()).filter(Boolean),
       hours: from && to ? `${from}-${to}` : "", min_confidence: parseFloat(g("min_confidence").value || "0"),
-      cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked};
+      cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked,
+      watch_for: g("watch_for").value.trim(), rearm_s: 60 * parseFloat(g("rearm").value || "0"), subjects: g("subjects").value.split(",").map(s => s.trim()).filter(Boolean),
+      unknown_only: g("unknown_only").checked};
   });
 }
 function drawRules() {
@@ -1419,17 +1621,36 @@ function drawRules() {
     const dl = document.createElement("datalist"); dl.id = "cam-list"; document.body.appendChild(dl);
   }
   $("#cam-list").innerHTML = ["*", ...cameras].map(c => `<option value="${esc(c)}">`).join("");
+  if (!document.getElementById("subj-all")) {
+    const dl = document.createElement("datalist"); dl.id = "subj-all"; document.body.appendChild(dl);
+  }
+  $("#subj-all").innerHTML = [...new Set(ruleSubjects.map(s => s.name))].map(n => `<option value="${esc(n)}">`).join("");
   rules.forEach((r, i) => list.appendChild(ruleCard(r, i)));
   if (RO()) list.querySelectorAll("input").forEach(i => { i.disabled = true; });
   if (!rules.length) list.innerHTML = `<div class="card empty">No rules: nothing will alert.</div>`;
 }
+let ruleSubjects = [];
 async function loadRules() {
-  const [d, f] = await Promise.all([api("api/rules"), api("api/facets")]);
-  rules = d.rules; revision = d.revision; cameras = f.cameras; drawRules();
+  const [d, f, s] = await Promise.all([api("api/rules"), api("api/facets"),
+    ME.role === "viewer" ? Promise.resolve({subjects: []}) : api("api/subjects").catch(() => ({subjects: []}))]);
+  rules = d.rules; revision = d.revision; cameras = f.cameras; ruleSubjects = s.subjects; drawRules();
   $("#rule-msg").textContent = "";
 }
+$("#assist-go").onclick = async () => {
+  const text = $("#assist-text").value.trim();
+  if (!text) { $("#assist-msg").textContent = "Say what you want to be alerted about."; return; }
+  collect();
+  $("#assist-go").disabled = true; $("#assist-msg").textContent = "Asking the model...";
+  try {
+    const d = await api("api/rules/draft", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text, rules})});
+    $("#assist-msg").textContent = (d.reply || "") + (d.changes.length ? ` (${d.changes.join("; ")}). Not saved yet: check the rules below, then Save rules.` : " Nothing changed.");
+    if (d.changes.length) { rules = d.rules; drawRules(); $("#rule-msg").textContent = "Unsaved changes from the description."; }
+  } catch (err) { $("#assist-msg").textContent = "Couldn't draft: " + err.message; }
+  finally { $("#assist-go").disabled = false; }
+};
 $("#rule-add").onclick = () => { collect(); rules.push({name: "new rule " + (rules.length + 1), labels: ["person"], cameras: ["*"],
-  hours: "", min_confidence: 0.6, cooldown_s: 300, unverified: true, enabled: true}); drawRules(); };
+  hours: "", min_confidence: 0.6, cooldown_s: 300, rearm_s: 1800, unverified: true, enabled: true}); drawRules(); };
 $("#rule-save").onclick = async () => {
   collect();
   try {
@@ -1554,7 +1775,18 @@ function drawAdmin() {
     } catch (err) { $("#adm-msg").textContent = "Not removed: " + err.message; }
   };
 }
+let admTab = "sites";
+try { admTab = localStorage.getItem("cvkit-adm") || admTab; } catch (e) {}
+function showAdm(name) {
+  admTab = name;
+  document.querySelectorAll(".subtabs [data-adm]").forEach(b => b.setAttribute("aria-selected", b.dataset.adm === name));
+  document.querySelectorAll("#admin .adm-panel").forEach(p => p.hidden = p.id !== "adm-p-" + name);
+  try { localStorage.setItem("cvkit-adm", name); } catch (e) {}
+  if (name === "subjects") loadSubjects();
+}
+document.querySelectorAll(".subtabs [data-adm]").forEach(b => b.onclick = () => showAdm(b.dataset.adm));
 async function loadAdmin() {
+  showAdm(admTab);
   ADM = await api("api/admin/sites");
   const f = $("#adm-form");
   if (!f.dataset.ready) {
@@ -1567,7 +1799,53 @@ async function loadAdmin() {
   $("#lab-site").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
   if (names.includes(cur)) $("#lab-site").value = cur; else if (SITE() && names.includes(SITE())) $("#lab-site").value = SITE();
   loadLabels();
+  const sc = $("#subj-site").value;
+  $("#subj-site").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+  if (names.includes(sc)) $("#subj-site").value = sc; else if (SITE() && names.includes(SITE())) $("#subj-site").value = SITE();
+  if (admTab === "subjects") loadSubjects();
 }
+// known subjects (KV cvkit_subjects)
+async function loadSubjects() {
+  const site = $("#subj-site").value;
+  if (!site) { $("#subj-list").innerHTML = `<div class="card empty">No sites yet.</div>`; return; }
+  const d = await api("api/subjects?site=" + encodeURIComponent(site));
+  const list = $("#subj-list");
+  if (!d.subjects.length) { list.innerHTML = `<div class="card empty">No known subjects at ${esc(site)} yet. Open an event and use <strong>This is...</strong></div>`; return; }
+  list.innerHTML = d.subjects.map(s => `<div class="card subj" data-slug="${esc(s.slug)}">
+    <div class="row" style="justify-content:space-between"><span><strong>${esc(s.name)}</strong>${s.ignore ? ` <span class="pill quiet">no alerts</span>` : ""}</span>
+      <span class="row" style="gap:6px"><select data-f="kind" aria-label="Kind">${d.kinds.map(k => `<option ${k === s.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
+      <button class="btn" data-del-subj>Delete</button></span></div>
+    <input data-f="description" value="${esc(s.description || "")}" placeholder="Description the model reads: black labrador, red collar" maxlength="200" aria-label="Description">
+    <label class="row" style="gap:6px;font-size:14px"><input type="checkbox" data-f="ignore" ${s.ignore ? "checked" : ""}> Don't alert for this one
+      <span class="muted" style="font-size:12.5px">(unless a rule names it; the model's "probably", not face recognition)</span></label>
+    <div class="refs">${s.refs.map((r, i) => `<figure><img loading="lazy" alt="${esc(s.name)} picture ${i + 1}" title="${esc(fmtTime(r.at))}"
+      src="api/subjects/${encodeURIComponent(site)}/${encodeURIComponent(s.slug)}/ref/${i}?t=${encodeURIComponent(r.at || "")}">
+      <button class="btn" data-del-ref="${i}" aria-label="Forget this picture">×</button></figure>`).join("")
+      || `<span class="muted" style="font-size:13px">no pictures: tag an event to add one</span>`}</div>
+    <div class="row"><button class="btn primary" data-save-subj>Save</button>
+      <button class="btn" data-find-subj>Show its events</button></div></div>`).join("");
+  const base = slug => `api/subjects/${encodeURIComponent(site)}/${encodeURIComponent(slug)}`;
+  list.querySelectorAll(".subj").forEach(el => {
+    const slug = el.dataset.slug, name = el.querySelector("strong").textContent;
+    el.querySelector("[data-save-subj]").onclick = async () => {
+      try { await api(base(slug), {method: "PUT", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({kind: el.querySelector('[data-f="kind"]').value, description: el.querySelector('[data-f="description"]').value,
+          ignore: el.querySelector('[data-f="ignore"]').checked})});
+        $("#subj-msg").textContent = `Saved ${name}.`; } catch (err) { $("#subj-msg").textContent = "Not saved: " + err.message; }
+    };
+    el.querySelector("[data-del-subj]").onclick = async () => {
+      if (el.dataset.confirm !== "1") { el.dataset.confirm = "1"; el.querySelector("[data-del-subj]").textContent = "Delete: sure?"; return; }
+      try { await api(base(slug), {method: "DELETE"}); $("#subj-msg").textContent = `Deleted ${name}.`; loadSubjects(); }
+      catch (err) { $("#subj-msg").textContent = "Not deleted: " + err.message; }
+    };
+    el.querySelectorAll("[data-del-ref]").forEach(b => b.onclick = async () => {
+      try { await api(base(slug) + "?ref=" + b.dataset.delRef, {method: "DELETE"}); loadSubjects(); }
+      catch (err) { $("#subj-msg").textContent = "Not removed: " + err.message; }
+    });
+    el.querySelector("[data-find-subj]").onclick = () => { $("#f-tag").value = name; show("events"); };
+  });
+}
+$("#subj-site").onchange = () => loadSubjects();
 // detection labels (KV cvkit_labels on the site's own NATS)
 let LAB = null, labEdit = null;
 const chips = l => l ? l.map(x => `<span class="chip">${esc(x)}</span>`).join("") : `<span class="muted">not reported</span>`;

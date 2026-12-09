@@ -59,6 +59,8 @@ spec:
           command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
           # sign-in ([auth] mode = "oidc"): CVKIT_SESSION_SECRET and the client secrets, see docs/deployment/adding-a-site.md
           envFrom: [{secretRef: {name: cvkit-console-auth, optional: true}}]
+          env:   # plain-English watch rules (Watch rules tab, owner only); without it that box says it needs a key
+            - {name: OPENROUTER_API_KEY, valueFrom: {secretKeyRef: {name: cvkit-verify, key: OPENROUTER_API_KEY, optional: true}}}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]
