@@ -164,6 +164,26 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 #d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
   background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
 #d-clip-note:empty { display: none; }
+.vwrap { position: relative; }
+.pbar { background: #111418; color: #e8eaee; padding: 6px 8px 8px; display: grid; gap: 6px; user-select: none; }
+.ptrack { position: relative; height: 22px; cursor: pointer; touch-action: none; }
+.ptrack .rail { position: absolute; left: 0; right: 0; top: 9px; height: 4px; border-radius: 2px; background: #3a4048; }
+.ptrack .fill { position: absolute; left: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--accent); }
+.ptrack .tick { position: absolute; top: 6px; width: 1px; height: 10px; background: #6b7380; }
+.ptrack .ev { position: absolute; top: 2px; width: 3px; height: 18px; margin-left: -1px; border-radius: 2px; background: #ff5a4f; }
+.ptrack .head { position: absolute; top: 3px; width: 12px; height: 16px; margin-left: -6px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.ptrack .hover { position: absolute; bottom: 24px; transform: translateX(-50%); background: #fff; color: #111; font: 500 12px "IBM Plex Mono", monospace; padding: 2px 6px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.prow { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.prow button, .prow select { background: #232830; color: #e8eaee; border: 1px solid #3a4048; border-radius: 6px; height: 30px; min-width: 32px; padding: 0 8px; font: 500 13px system-ui, sans-serif; cursor: pointer; }
+.prow button:hover { background: #2e353f; } .prow button:focus-visible, .prow select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.prow .ptime { font: 500 12.5px "IBM Plex Mono", monospace; color: #cfd4db; padding: 0 6px; white-space: nowrap; }
+.prow .sp { flex: 1; }
+.jog { position: relative; width: 150px; height: 30px; border-radius: 6px; cursor: ew-resize; touch-action: none; border: 1px solid #3a4048;
+  background: repeating-linear-gradient(90deg, #2a3038 0 5px, #1a1e24 5px 10px); background-position-x: var(--jog, 0px); }
+.jog::after { content: "jog"; position: absolute; inset: 0; display: grid; place-items: center; font: 600 10.5px system-ui; letter-spacing: .12em; text-transform: uppercase; color: #9aa1ad; pointer-events: none; }
+.psel { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.psel .box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); outline: 1px solid #000; }
+.psel .hint { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.7); color: #fff; font-size: 13px; padding: 4px 8px; border-radius: 6px; pointer-events: none; }
 .zoom-dlg { width: min(1100px, calc(100vw - 24px)); max-width: none; }
 .zoom { display: grid; gap: 10px; padding: 48px 16px 16px; }
 .zoom #d-zoom-note { font-size: 13px; max-width: 80ch; }
@@ -217,6 +237,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .gtile.hot { outline-color: #ff4d3d; }
 .gtile.hot .gev { background: #d4352a; }
 .gtile.big { grid-column: span 2; grid-row: span 2; }
+.gtile.gnew { animation: gnew 1.2s ease-out; } @keyframes gnew { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
 body.kiosk header { display: none; }
 body.kiosk main { max-width: none; padding: 6px; }
 #guard:fullscreen { background: #000; padding: 6px; overflow: auto; }
@@ -260,7 +281,6 @@ body.kiosk main { max-width: none; padding: 6px; }
       <button role="tab" data-tab="guard" title="Every camera on one screen, latest event first">Guard</button>
       <button role="tab" data-tab="analytics">Analytics</button>
       <button role="tab" data-tab="rules">Watch rules</button>
-      <button role="tab" data-tab="storage">Storage</button>
       <button role="tab" data-tab="health">Health</button>
       <button role="tab" data-tab="admin" class="owner-only" hidden>Admin</button>
     </nav>
@@ -304,6 +324,10 @@ body.kiosk main { max-width: none; padding: 6px; }
   <section id="guard" hidden>
     <div class="gbar">
       <button class="btn primary" id="g-full">Full screen</button>
+      <label class="muted" style="font-size:13px">Show
+        <select id="g-mode" aria-label="Show"><option value="cams">Every camera, live</option><option value="events">The latest events</option></select></label>
+      <label class="muted" style="font-size:13px" id="g-n-wrap" hidden>How many
+        <select id="g-n" aria-label="How many events"><option>12</option><option selected>24</option><option>48</option></select></label>
       <label class="muted" style="font-size:13px">Events that count
         <select id="g-which" aria-label="Events that count"><option value="notrejected">Real or detected (not rejected)</option>
           <option value="real">Real and alerted only</option><option value="alert">Alerts only</option><option value="all">Every detection</option></select></label>
@@ -341,6 +365,7 @@ body.kiosk main { max-width: none; padding: 6px; }
     <div class="stats" id="a-stats"></div>
     <div class="stack">
       <div class="chart" id="a-main"></div>
+      <div class="chart" id="a-seen"></div>
       <div class="chart" id="a-motion"></div>
       <h2 style="margin:6px 0 0">Cloud cost</h2>
       <div class="stats" id="a-cost-stats" style="margin:0"></div>
@@ -384,18 +409,10 @@ body.kiosk main { max-width: none; padding: 6px; }
     </div>
   </section>
 
-  <section id="storage" hidden>
-    <div class="row" style="justify-content:space-between;margin-bottom:10px">
-      <span class="muted" id="st-checked"></span>
-      <button class="btn reviewer-up" id="st-refresh">Check now</button>
-    </div>
-    <div class="card scroll"><table id="st-table"></table></div>
-    <p class="muted" style="font-size:13px">Streams drop their oldest data at their age or size limit, so they level off rather
-      than fill up: "levels off at" is the growth rate times the age limit. Clip folders and disks don't, so they show days left.
-      Anything over <span id="st-warn"></span>% sends one alert a day.</p>
-  </section>
-
   <section id="health" hidden>
+    <h2>Cameras</h2>
+    <p class="muted" id="h-seen-sum"></p>
+    <div class="card scroll"><table id="h-seen"></table></div>
     <div id="h-leafs-wrap"><h2>Edge links</h2>
     <div class="card scroll"><table id="h-leafs"></table></div></div>
     <h2>Detection queue</h2>
@@ -404,10 +421,20 @@ body.kiosk main { max-width: none; padding: 6px; }
     <div class="card scroll"><table id="h-queue"></table></div>
     <h2>emd agents</h2>
     <div class="card scroll"><table id="h-agents"></table></div>
-    <h2>Cameras (Hailo detector)</h2>
+    <h2>Events per camera</h2>
     <div class="card scroll"><table id="h-cams"></table></div>
     <details style="margin-top:10px"><summary class="muted" id="h-stale-sum"></summary>
       <div class="card scroll" style="margin-top:8px"><table id="h-stale"></table></div></details>
+    <h2>Storage</h2>
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <span class="muted" id="st-checked"></span>
+      <button class="btn reviewer-up" id="st-refresh">Check now</button>
+    </div>
+    <div class="card scroll"><table id="st-table"></table></div>
+    <p class="muted" style="font-size:13px">Streams drop their oldest data at their age or size limit, so they level off rather
+      than fill up: "levels off at" is the growth rate times the age limit. Clip folders and disks don't, so they show days left.
+      Anything over <span id="st-warn"></span>% sends one alert a day.</p>
+
   </section>
 
   <section id="admin" hidden>
@@ -491,8 +518,24 @@ body.kiosk main { max-width: none; padding: 6px; }
       <div class="draw-layer" id="d-draw" hidden aria-label="Drag a box around the person or vehicle"><span class="draw-hint">Drag a box around them</span></div>
       <div class="draw-box" id="d-draw-box" hidden></div>
       <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
-      <video id="d-video" controls playsinline hidden></video>
-      <div class="muted" id="d-clip-note"></div>
+      <div class="vwrap"><video id="d-video" playsinline hidden></video>
+      <div class="psel" id="p-sel" hidden><div class="hint">Drag a box around what you want to look at. Esc to cancel.</div><div class="box" hidden></div></div>
+      <div class="muted" id="d-clip-note"></div></div>
+      <div class="pbar" id="pbar" hidden>
+        <div class="ptrack" id="p-track" role="slider" tabindex="0" aria-label="Position in the clip"><div class="rail"></div><div class="fill"></div><div class="head"></div></div>
+        <div class="prow">
+          <button id="p-play" title="Play / pause (space)" aria-label="Play or pause">&#9654;</button>
+          <button id="p-kback" title="Previous keyframe ([)" aria-label="Previous keyframe">&#9198;</button>
+          <button id="p-fback" title="Back one frame (comma or left arrow)" aria-label="Back one frame">&#9664;|</button>
+          <button id="p-ffwd" title="Forward one frame (full stop or right arrow)" aria-label="Forward one frame">|&#9654;</button>
+          <button id="p-kfwd" title="Next keyframe (])" aria-label="Next keyframe">&#9197;</button>
+          <div class="jog" id="p-jog" title="Drag left or right to move frame by frame (or scroll over the video)" role="slider" aria-label="Jog"></div>
+          <select id="p-rate" title="Playback speed" aria-label="Playback speed"><option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+          <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
+          <span class="ptime" id="p-time"></span><span class="sp"></span>
+          <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
+        </div>
+      </div>
     </div>
     <div class="side">
       <div class="row" id="d-pills"></div>
@@ -594,7 +637,7 @@ function show(tab) {
   if (tab !== "cameras") stopCams();
   if (tab !== "guard") stopGuard();
   if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
-  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth, admin: loadAdmin})[tab](true);
+  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, health: loadHealth, admin: loadAdmin})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
@@ -839,12 +882,25 @@ $("#d-subj-save").onclick = async () => {
 // the clip plays in the snapshot's place; showSnapshot puts the still back
 function showSnapshot() {
   const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
-  $("#d-img").hidden = false; $("#d-clip").hidden = false;
+  $("#d-img").hidden = false; $("#d-clip").hidden = false; playerReset();
 }
 const zoomDlg = $("#d-zoomed");
 function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
 $("#zoom-close").onclick = closeZoom;
-zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
+// a dialog closes from its backdrop only when the press started there too: a drag that ends past the edge of
+// the picture, jog or timeline must not count as a click on the backdrop
+function backdropClose(dlg, close) {
+  let downOn = null;
+  dlg.addEventListener("pointerdown", ev => { downOn = ev.target; });
+  dlg.addEventListener("click", ev => { if (ev.target === dlg && downOn === dlg) close(); downOn = null; });
+}
+// after a drag, swallow the click the browser fires on whatever is under the pointer when it is let go
+function eatNextClick() {
+  const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
+  window.addEventListener("click", eat, {capture: true, once: true});
+  setTimeout(() => window.removeEventListener("click", eat, {capture: true}), 300);
+}
+backdropClose(zoomDlg, closeZoom);
 $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
@@ -884,14 +940,170 @@ $("#d-clip").onclick = () => {
   };
   $("#d-img").hidden = true; $("#d-clip").hidden = true;
   v.src = `api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
+  playerOpen(id);
 };
+// ---- clip player: frame-accurate seek, jog, zoom a region of a paused frame
+// Clip frames are stamped with their real arrival times (unevenly spaced), so stepping uses the clip's own frame
+// table from api/events/<id>/clip/frames rather than a fixed 1/fps; without it, steps fall back to 0.1 s.
+const P = {id: null, times: null, keys: [], start: null, ev: null, drag: false};
+const pv = () => $("#d-video");
+function playerReset() {
+  Object.assign(P, {id: null, times: null, keys: [], start: null, ev: null, drag: false});
+  $("#pbar").hidden = true; $("#p-sel").hidden = true;
+  $("#p-track").querySelectorAll(".tick,.ev,.hover").forEach(e => e.remove());
+}
+async function playerOpen(id) {
+  playerReset(); P.id = id; $("#pbar").hidden = false; $("#p-rate").value = "1"; pv().playbackRate = 1;
+  playerUpdate();
+  try {
+    const r = await fetch(`api/events/${encodeURIComponent(id)}/clip/frames`);
+    if (!r.ok || P.id !== id) return;
+    const f = await r.json();
+    if (P.id !== id) return;
+    P.times = f.times && f.times.length ? f.times : null; P.keys = f.keys || []; P.start = f.start;
+    const t = current && current.ts ? new Date(current.ts).getTime() / 1000 : null;
+    if (t && P.start) P.ev = t - P.start;
+    playerMarks(); playerUpdate();
+  } catch (e) { /* stepping falls back to 0.1 s */ }
+}
+const pdur = () => { const v = pv(); return isFinite(v.duration) && v.duration > 0 ? v.duration : (P.times ? P.times[P.times.length - 1] + 0.1 : 0); };
+function pidx(t) {          // the frame on screen at time t: the last one that starts at or before t
+  const a = P.times; if (!a) return -1;
+  let lo = 0, hi = a.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m] <= t + 0.004) lo = m; else hi = m - 1; }
+  return lo;
+}
+function pgo(i) {
+  const v = pv(), a = P.times; v.pause();
+  if (!a) { v.currentTime = Math.max(0, Math.min(pdur(), v.currentTime + i * 0.1)); return; }
+  i = Math.max(0, Math.min(a.length - 1, i));
+  const next = i + 1 < a.length ? a[i + 1] : a[i] + 0.1;
+  v.currentTime = Math.min(a[i] + 0.003, (a[i] + next) / 2);   // just inside the frame, so the browser shows that one
+  playerUpdate(i);
+}
+const pstep = n => { const a = P.times; if (!a) return pgo(n); pgo(pidx(pv().currentTime) + n); };
+function pkey(dir) {
+  const a = P.times; if (!a || !P.keys.length) return pv().currentTime += dir;
+  const i = pidx(pv().currentTime);
+  const k = dir > 0 ? P.keys.find(x => x > i) : [...P.keys].reverse().find(x => x < i);
+  if (k !== undefined) pgo(k);
+}
+function pseekT(t) { const v = pv(); t = Math.max(0, Math.min(pdur(), t)); if (P.times) pgo(pidx(t)); else v.currentTime = t; }
+const pclock = s => P.start ? new Date((P.start + s) * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) + "." + Math.floor(((P.start + s) % 1) * 10) : s.toFixed(2) + " s";
+function playerMarks() {
+  const tr = $("#p-track"), d = pdur(); if (!d) return;
+  tr.querySelectorAll(".tick,.ev").forEach(e => e.remove());
+  if (P.times) for (const k of P.keys) { const e = document.createElement("div"); e.className = "tick"; e.style.left = (P.times[k] / d * 100) + "%"; tr.insertBefore(e, tr.querySelector(".head")); }
+  if (P.ev !== null && P.ev >= 0 && P.ev <= d) { const e = document.createElement("div"); e.className = "ev"; e.title = "Detection"; e.style.left = (P.ev / d * 100) + "%"; tr.insertBefore(e, tr.querySelector(".head")); }
+}
+function playerUpdate(i) {
+  const v = pv(), d = pdur(), t = v.currentTime || 0, pct = d ? Math.min(100, t / d * 100) : 0;
+  $("#p-track .fill").style.width = pct + "%"; $("#p-track .head").style.left = pct + "%";
+  $("#p-track").setAttribute("aria-valuetext", pclock(t));
+  if (i === undefined) i = pidx(t);
+  const ft = P.times && i >= 0 ? P.times[i] : t;
+  $("#p-time").textContent = pclock(ft) + (P.times ? `  ·  frame ${i + 1}/${P.times.length}` + (P.keys.includes(i) ? " (key)" : "") : "") +
+    (P.ev !== null ? `  ·  ${ft - P.ev >= 0 ? "+" : "−"}${Math.abs(ft - P.ev).toFixed(1)} s from detection` : "");
+  $("#p-play").innerHTML = v.paused ? "&#9654;" : "&#10074;&#10074;";
+}
+(() => {
+  const v = pv();
+  ["timeupdate", "seeked", "play", "pause", "loadedmetadata", "durationchange"].forEach(n => v.addEventListener(n, () => { if (P.id) { playerUpdate(); if (n !== "timeupdate" && n !== "seeked") playerMarks(); } }));
+  if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
+    const tick = (now, m) => { if (P.id) playerUpdate(pidx(m.mediaTime)); v.requestVideoFrameCallback(tick); };
+    v.requestVideoFrameCallback(tick);
+  }
+  v.addEventListener("click", () => { if (!$("#p-sel").hidden) return; v.paused ? v.play().catch(() => {}) : v.pause(); });
+  v.addEventListener("wheel", ev => { if (!P.id) return; ev.preventDefault(); pstep(ev.deltaY > 0 || ev.deltaX > 0 ? 1 : -1); }, {passive: false});
+  $("#p-play").onclick = () => v.paused ? v.play().catch(() => {}) : v.pause();
+  $("#p-fback").onclick = () => pstep(-1); $("#p-ffwd").onclick = () => pstep(1);
+  $("#p-kback").onclick = () => pkey(-1); $("#p-kfwd").onclick = () => pkey(1);
+  $("#p-rate").onchange = e => { v.playbackRate = +e.target.value; };
+  $("#p-ev").onclick = () => { if (P.ev !== null) pseekT(P.ev); };
+  // the track: click or drag to any frame; hover shows the time there
+  const tr = $("#p-track"), at = ev => { const r = tr.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * pdur(); };
+  tr.addEventListener("pointerdown", ev => { P.drag = true; tr.setPointerCapture(ev.pointerId); v.pause(); pseekT(at(ev)); });
+  tr.addEventListener("pointermove", ev => {
+    let h = tr.querySelector(".hover"); if (!h) { h = document.createElement("div"); h.className = "hover"; tr.appendChild(h); }
+    const t = at(ev); h.textContent = pclock(t); h.style.left = (t / (pdur() || 1) * 100) + "%";
+    if (P.drag) pseekT(t);
+  });
+  tr.addEventListener("pointerleave", () => { const h = tr.querySelector(".hover"); if (h) h.remove(); });
+  tr.addEventListener("pointerup", () => { if (P.drag) eatNextClick(); P.drag = false; });
+  tr.addEventListener("keydown", ev => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); ev.stopPropagation(); pstep(ev.key === "ArrowRight" ? 1 : -1); } });
+  // the jog strip: every 8 px of drag is one frame, either way; the ridges move with it
+  const jog = $("#p-jog"); let jx = null, jacc = 0, joff = 0;
+  jog.addEventListener("pointerdown", ev => { jx = ev.clientX; jacc = 0; jog.setPointerCapture(ev.pointerId); v.pause(); });
+  jog.addEventListener("pointermove", ev => {
+    if (jx === null) return;
+    const dx = ev.clientX - jx; jx = ev.clientX; jacc += dx; joff += dx; jog.style.setProperty("--jog", joff + "px");
+    while (Math.abs(jacc) >= 8) { pstep(jacc > 0 ? 1 : -1); jacc -= Math.sign(jacc) * 8; }
+  });
+  jog.addEventListener("pointerup", () => { if (jx !== null) eatNextClick(); jx = null; });
+  jog.addEventListener("wheel", ev => { ev.preventDefault(); pstep(ev.deltaY > 0 ? 1 : -1); }, {passive: false});
+  // keys while the clip is showing
+  $("#dlg").addEventListener("keydown", ev => {
+    if (!P.id || $("#pbar").hidden || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const k = ev.key, act = {
+      " ": () => v.paused ? v.play().catch(() => {}) : v.pause(), "k": () => v.paused ? v.play().catch(() => {}) : v.pause(),
+      ",": () => pstep(-1), ".": () => pstep(1), "ArrowLeft": () => ev.shiftKey ? pseekT(v.currentTime - 1) : pstep(-1),
+      "ArrowRight": () => ev.shiftKey ? pseekT(v.currentTime + 1) : pstep(1), "[": () => pkey(-1), "]": () => pkey(1),
+      "Home": () => pgo(0), "End": () => pgo(1e9), "e": () => $("#p-ev").click(), "z": () => $("#p-zoom").click(),
+      "Escape": () => { if (!$("#p-sel").hidden) { $("#p-sel").hidden = true; return true; } return false; },
+    }[k];
+    if (!act) return;
+    if (k === "Escape") { if (act()) ev.preventDefault(); return; }
+    if (ev.target.tagName === "BUTTON" && k === " ") return;
+    ev.preventDefault(); act();
+  });
+  // zoom a region: pause, drag a box on the picture, cut those camera pixels out, then super-resolve them
+  const sel = $("#p-sel"), box = sel.querySelector(".box"); let s0 = null;
+  $("#p-zoom").onclick = () => { v.pause(); box.hidden = true; sel.hidden = false; };
+  const rel = ev => { const r = sel.getBoundingClientRect(); return [Math.max(0, Math.min(r.width, ev.clientX - r.left)), Math.max(0, Math.min(r.height, ev.clientY - r.top))]; };
+  sel.addEventListener("pointerdown", ev => { s0 = rel(ev); sel.setPointerCapture(ev.pointerId); Object.assign(box.style, {left: s0[0] + "px", top: s0[1] + "px", width: 0, height: 0}); box.hidden = false; });
+  sel.addEventListener("pointermove", ev => {
+    if (!s0) return; const [x, y] = rel(ev);
+    Object.assign(box.style, {left: Math.min(x, s0[0]) + "px", top: Math.min(y, s0[1]) + "px", width: Math.abs(x - s0[0]) + "px", height: Math.abs(y - s0[1]) + "px"});
+  });
+  sel.addEventListener("pointerup", ev => {
+    if (!s0) return; const [x, y] = rel(ev), a = s0; s0 = null; eatNextClick();
+    const r = sel.getBoundingClientRect(), sx = v.videoWidth / r.width, sy = v.videoHeight / r.height;
+    const L = Math.round(Math.min(x, a[0]) * sx), T = Math.round(Math.min(y, a[1]) * sy);
+    const W = Math.round(Math.abs(x - a[0]) * sx), H = Math.round(Math.abs(y - a[1]) * sy);
+    if (W < 8 || H < 8) { box.hidden = true; return; }     // a click, not a box
+    sel.hidden = true; zoomRegion(L, T, W, H);
+  });
+})();
+async function zoomRegion(L, T, W, H) {
+  const v = pv(), id = P.id, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  c.getContext("2d").drawImage(v, L, T, W, H, 0, 0, W, H);
+  const crop = await new Promise(res => c.toBlob(res, "image/jpeg", 0.95));
+  const set = (img, blob) => { if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(blob); };
+  set($("#d-zoom-box"), crop); set($("#d-zoom-img"), crop);
+  $("#d-zoom-pair").hidden = false;
+  $("#d-zoom-sr-cap").innerHTML = "<b>Super-resolution</b>: working…";
+  $("#d-zoom-note").textContent = `Frame at ${when}, region ${W}×${H} camera pixels.` + (Math.max(W, H) > 320 ? " The model takes at most 320 px, so this was shrunk first: drag a smaller box for more detail." : "");
+  if (!zoomDlg.open) zoomDlg.showModal();
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const r = await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
+    if (!r.ok) throw new Error(await r.text());
+    if (P.id !== id) return;
+    set($("#d-zoom-img"), await r.blob());
+    $("#d-zoom-sr-cap").innerHTML = `<b>Super-resolution</b> (${esc(r.headers.get("X-Zoom-Method") || "x4")}). Easier to look at, but it fills in plausible detail.`;
+  } catch (e) {
+    $("#d-zoom-sr-cap").innerHTML = "<b>Super-resolution</b> failed: " + esc(e.name === "AbortError" ? "took longer than 45 s" : e.message);
+  } finally { clearTimeout(timer); }
+}
+
 $("#d-debug").onclick = () => {
   const t = new Date(current.ts).getTime() / 1000;
   if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }
   openDebug(current.site, current.camera, current.camera_name, t - 120);
 };
 $("#dlg-close").onclick = () => $("#dlg").close();
-$("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+backdropClose($("#dlg"), () => $("#dlg").close());
 $("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); stopDraw(true); });
 
 // ---- what happened (edge debug timeline)
@@ -938,7 +1150,7 @@ function openDebug(site, camera, name, since) {
 }
 $("#dbg-range").onchange = loadDebug; $("#dbg-refresh").onclick = loadDebug;
 $("#dbg-close").onclick = () => $("#dbg-dlg").close();
-$("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").close(); };
+backdropClose($("#dbg-dlg"), () => $("#dbg-dlg").close());
 
 // ---- cameras
 let camTimer = null, liveTimer = null;
@@ -1026,18 +1238,60 @@ function openLive(c) {
 }
 $("#live-close").onclick = () => $("#live-dlg").close();
 $("#live-dlg").onclose = () => clearInterval(liveTimer);
-$("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg").close(); };
+backdropClose($("#live-dlg"), () => $("#live-dlg").close());
 
 // ---- guard view (issue #22): live wall of every camera, the one with the latest event first
-const G = {cams: [], tiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
+const G = {cams: [], tiles: new Map(), evTiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
 const G_COUNTS = {notrejected: s => s !== "rejected", real: s => s === "real" || s === "alert", alert: s => s === "alert", all: () => true};
-for (const id of ["g-which", "g-hot", "g-big"]) {
+for (const id of ["g-mode", "g-n", "g-which", "g-hot", "g-big"]) {
   const el = $("#" + id);
   try { const v = localStorage.getItem("cvkit-" + id); if (v != null) { if (el.type === "checkbox") el.checked = v === "1"; else el.value = v; } } catch (e) {}
   el.onchange = () => {
     try { localStorage.setItem("cvkit-" + id, el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value); } catch (e) {}
-    G.order = ""; G.lastEv.clear(); guardCams();
+    G.order = ""; G.lastEv.clear();
+    if (id === "g-mode" || id === "g-n") { $("#g-wall").replaceChildren(); G.tiles.clear(); G.evTiles.clear(); }
+    guardRefresh();
   };
+}
+const guardEvMode = () => $("#g-mode").value === "events";
+function guardRefresh() { $("#g-n-wrap").hidden = !guardEvMode(); return guardEvMode() ? guardEvents() : guardCams(); }
+// events mode: a wall of the latest events' snapshots (box drawn), newest first; click one to open it
+async function guardEvents() {
+  let d;
+  const p = new URLSearchParams({limit: 200}); if (SITE()) p.set("site", SITE());
+  try { d = await api("api/events?" + p); }
+  catch (err) { $("#g-note").textContent = "Reconnecting… " + err.message; return; }
+  $("#g-note").textContent = "";
+  const counts = G_COUNTS[$("#g-which").value] || G_COUNTS.notrejected, n = +$("#g-n").value;
+  const evs = d.events.filter(e => counts(e.state)).sort((a, b) => (b.ts || "").localeCompare(a.ts || "")).slice(0, n);
+  const ids = evs.map(e => e.event_id).join(",");
+  const wall = $("#g-wall"), first = !wall.children.length;
+  if (ids !== G.order) {
+    G.order = ids;
+    const tiles = evs.map(e => {
+      let t = G.evTiles.get(e.event_id);
+      if (!t) {
+        t = document.createElement("div"); t.className = "gtile" + (first ? "" : " gnew"); t.dataset.ts = e.ts;
+        const lab = (e.verdict && e.verdict.label && e.verdict.label !== "none") ? e.verdict.label : e.claim.label;
+        t.innerHTML = `<img alt="" src="api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 960 : 560}">
+          <div class="glabel"><span class="gname"></span><span class="gsite"></span></div>
+          <span class="gev"></span><span class="gtime">${esc(fmtTime(e.ts))}</span>`;
+        $(".gname", t).textContent = e.camera_name || camName(e.site, e.camera);
+        $(".gsite", t).textContent = FACETS.sites.length > 1 && !SITE() ? e.site : "";
+        t.dataset.label = lab + (e.state === "alert" ? " · alert" : e.state === "rejected" ? " · rejected" : "");
+        t.onclick = () => { rows[e.event_id] = e; openEvent(e.event_id); };
+        G.evTiles.set(e.event_id, t);
+      }
+      return t;
+    });
+    for (const k of [...G.evTiles.keys()]) if (!evs.some(e => e.event_id === k)) G.evTiles.delete(k);
+    wall.replaceChildren(...tiles);
+    wall.querySelectorAll(".big").forEach(t => t.classList.remove("big"));
+    if ($("#g-big").checked && tiles.length > 4 && evs[0] && Date.now() - new Date(evs[0].ts).getTime() < +$("#g-hot").value * 1000)
+      tiles[0].classList.add("big");
+    guardLayout();
+  }
+  guardMarks();
 }
 function stopGuard() {
   G.timers.forEach(clearInterval); G.timers = [];
@@ -1097,7 +1351,13 @@ function guardTile(c) {
 function guardMarks() {   // highlight and "x ago" on each tile, every second
   const hot = +$("#g-hot").value * 1000, now = Date.now();
   $("#g-clock").textContent = new Date().toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false});
+  for (const t of G.evTiles.values()) {
+    if (!t.isConnected) continue;
+    t.classList.toggle("hot", now - new Date(t.dataset.ts).getTime() < hot);
+    $(".gev", t).textContent = `${t.dataset.label} ${ago(t.dataset.ts)}`;
+  }
   for (const [key, t] of G.tiles) {
+    if (!t.isConnected) continue;
     const ev = G.lastEv.get(key), age = ev ? now - new Date(ev.ts).getTime() : Infinity;
     t.classList.toggle("hot", age < hot);
     const tag = $(".gev", t);
@@ -1138,7 +1398,7 @@ async function guardCams() {
   guardMarks();
 }
 function guardTick(fast) {   // stills: highlighted tiles every 1.5 s, the rest every 4 s
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || guardEvMode()) return;
   for (const c of G.cams) {
     const t = G.tiles.get(c.site + "/" + c.camera);
     if (!t || !t.isConnected || t.dataset.busy || (fast && !t.classList.contains("hot"))) continue;
@@ -1148,9 +1408,10 @@ function guardTick(fast) {   // stills: highlighted tiles every 1.5 s, the rest 
 }
 async function loadGuard() {
   stopGuard();
-  await guardCams();
+  G.order = "";
+  await guardRefresh();
   guardTick(false); guardWake();
-  G.timers.push(setInterval(guardCams, 5000), setInterval(() => guardTick(false), 4000),
+  G.timers.push(setInterval(guardRefresh, 5000), setInterval(() => guardTick(false), 4000),
                 setInterval(() => guardTick(true), 1500), setInterval(guardMarks, 1000));
 }
 
@@ -1222,6 +1483,16 @@ async function loadAnalytics() {
   $("#a-stats").innerHTML = stats.map(([l, n]) => `<div class="stat"><div class="n">${n.toLocaleString()}</div><div class="l">${esc(l)}</div></div>`).join("");
   const where = $("#a-camera").value || (SITE() ? "site " + SITE() : "all sites");
   bars($("#a-main"), `Detections over time, ${where}, split by what the cloud model decided`, d.buckets, bucket, d.total, SERIES);
+  const SEEN_C = {person: "--c-kept", vehicle: "--c-hailo", bicycle: "--c-motion", animal: "--c-unverified"};
+  const seenKeys = Object.keys(d.seen || {});
+  if (seenKeys.length) {
+    const tot = k => d.seen[k].reduce((a, b) => a + b, 0);
+    const known = ["person", "vehicle", "bicycle", "animal"].filter(k => seenKeys.includes(k)), rest = seenKeys.filter(k => !known.includes(k));
+    const data = {...d.seen}; if (rest.length) data.other = d.buckets.map((_, i) => rest.reduce((a, k) => a + d.seen[k][i], 0));
+    const series = [...known.map(k => [k, `${k[0].toUpperCase() + k.slice(1)} (${tot(k).toLocaleString()})`, SEEN_C[k]]),
+      ...(rest.length ? [["other", `Other (${rest.reduce((a, k) => a + tot(k), 0).toLocaleString()})`, "--c-rejected"]] : [])];
+    bars($("#a-seen"), `What was seen, ${where}: detections the model kept (or the Hailo's call with the cloud off), by what was there`, d.buckets, bucket, data, series);
+  } else $("#a-seen").innerHTML = "";
   bars($("#a-motion"), `Motion gate openings (Tier 0), ${where}`, d.buckets, bucket, d.total, [["motion", "Gate openings", "--c-motion"]], {h: 160, legend: false});
   const cams = Object.entries(d.cameras);
   const cmax = niceMax(Math.max(1, ...cams.flatMap(([, s]) => d.buckets.map((_, i) => SERIES.reduce((a, [k]) => a + s[k][i], 0)))));
@@ -1414,7 +1685,22 @@ $("#st-refresh").onclick = () => loadStorage(true, true);
 
 // ---- health
 async function loadHealth() {
+  loadStorage().catch(err => { $("#st-table").innerHTML = `<tr><td class="muted">Storage: ${esc(err.message)}</td></tr>`; });
   const d = await api("api/health");
+  const seen = d.seen || [], order = {"no heartbeat": 0, "no frames": 1, "stopped": 1, "reconnecting": 2, "unknown": 3, "streaming": 9};
+  seen.sort((a, b) => ((order[a.status] ?? 4) - (order[b.status] ?? 4)) || a.site.localeCompare(b.site) ||
+    (a.name || a.camera).localeCompare(b.name || b.camera, undefined, {numeric: true}));
+  const bad = seen.filter(c => c.status !== "streaming");
+  $("#h-seen-sum").textContent = seen.length ? `${seen.length - bad.length} of ${seen.length} streaming now` +
+    (bad.length ? `; ${bad.length} not: ${bad.slice(0, 6).map(c => c.name || c.camera).join(", ")}${bad.length > 6 ? "…" : ""}` : "") +
+    ". \"Last seen\" is the last time the edge box was receiving its video." : "No edge box has reported its cameras yet.";
+  const at = s => s ? new Date(s * 1000).toISOString() : null;
+  $("#h-seen").innerHTML = `<tr><th>Site</th><th>Camera</th><th>Status</th><th>Last seen</th><th>Last event</th><th>Edge box</th><th class="num">fps</th></tr>` +
+    seen.map(c => `<tr><td>${esc(c.site)}</td><td>${esc(c.name || c.camera)}${c.name && c.name !== c.camera ? ` <span class="muted" style="font-size:12px">${esc(c.camera)}</span>` : ""}</td>
+      <td><span class="pill ${c.status === "streaming" ? "real" : c.status === "reconnecting" ? "unverified" : "alert"}">${esc(c.status)}</span>${c.error && c.status !== "streaming" ? ` <span class="muted" style="font-size:12px">${esc(c.error).slice(0, 80)}</span>` : ""}</td>
+      <td title="${c.last_ok ? esc(fmtTime(at(c.last_ok))) : ""}">${c.last_ok ? (c.status === "streaming" ? "now" : esc(ago(at(c.last_ok)))) : `<span class="muted">never</span>`}</td>
+      <td title="${c.last_event ? esc(fmtTime(c.last_event)) : ""}">${c.last_event ? esc(ago(c.last_event)) : `<span class="muted">–</span>`}</td>
+      <td>${esc(c.edge)}</td><td class="num">${c.status === "streaming" && c.fps != null ? c.fps : ""}</td></tr>`).join("");
   $("#h-leafs-wrap").hidden = d.leafs == null;
   $("#h-leafs").innerHTML = `<tr><th>Edge box</th><th>Address</th><th class="num">Round trip</th><th class="num">Messages in</th><th class="num">Data in</th></tr>` +
     (!d.leafs ? "" : d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
@@ -1678,7 +1964,7 @@ api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   fillCameraSelects();
 }).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h;
+  const h = location.hash.slice(1); if (["events", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h === "storage" ? "health" : h;
   if (h === "kiosk") { document.body.classList.add("kiosk"); t = "guard"; }   // unattended wall screen: #kiosk
   if (t === "admin" && !ME.admin) t = "events";
   show(t);

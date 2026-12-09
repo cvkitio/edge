@@ -64,6 +64,24 @@ class FakeMsg:
         self.data, self.headers = data, headers or {}
 
 
+CLIP = {"mp4": b"", "start": 0.0}   # a real 3 s clip for event e2 when ffmpeg is installed (see make_clip)
+
+
+def make_clip(start: float) -> bytes:
+    """30 frames, keyframe every 10, H.264 in MP4 with the index first: what the edge writes, but made locally."""
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("ffmpeg"):
+        return b""
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "c.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=10", "-t", "3",
+                        "-c:v", "libx264", "-g", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
+                       check=True)
+        return open(out, "rb").read()
+
+
 class FakeNC:
     is_connected = True
 
@@ -79,7 +97,13 @@ class FakeNC:
                 {"t": now - 25, "kind": "event", "action": "start", "event_id": "e1", "label": "person", "confidence": 0.81},
                 {"t": now - 10, "kind": "clip", "file": "home/cam/x.mp4", "seconds": 16.2, "events": ["e1"]}]}).encode())
         if subject.startswith("edge.clips."):
+            if CLIP["mp4"] and ".hik-2386" in subject:
+                return FakeMsg(json.dumps([{"file": "home/hik-2386/x.mp4", "events": ["e2"], "start": CLIP["start"],
+                                            "end": CLIP["start"] + 3, "source": "sub"}]).encode())
             return FakeMsg(b"[]")
+        if subject.startswith("edge.clip.") and CLIP["mp4"]:
+            off = json.loads(payload)["offset"]
+            return FakeMsg(CLIP["mp4"][off:off + 64_000], {"Cvkit-Total": str(len(CLIP["mp4"]))})
         if subject.startswith("edge.thumb."):
             return FakeMsg(b"", {"Cvkit-Error": "no recent picture"})
         raise asyncio.TimeoutError()
@@ -101,6 +125,12 @@ def make_console(**cfg):
         {"kind": "stream", "where": "hub", "name": "DETECT", "bytes": 2e9, "limit": 8e9, "pct": 25.0,
          "max_age_s": 30 * 86400, "growth_bps": 1000.0, "levels_off": 4e9}]}
     now = time.time()
+    c.note_seen({"site": "home", "edge": "pi", "_received": now - 5,      # a camera streaming now
+                 "cameras": {"tapo-parking": {"state": "playing", "fps": 9.8}}})
+    c.note_seen({"site": "home", "edge": "pi", "_received": now - 3600,   # one last heard from an hour ago
+                 "cameras": {"hik-2386": {"state": "playing", "fps": 10.0}}})
+    if not CLIP["mp4"]:
+        CLIP.update(mp4=make_clip(now - 121.5), start=now - 121.5)       # event e2 is 1.5 s into it
     for i, (cam, label, real, status) in enumerate([("tapo-parking", "car", True, "verified"),
                                                     ("hik-2386", "person", True, "verified"),
                                                     ("tapo-parking", "truck", False, "verified"),
@@ -277,11 +307,20 @@ def test_rules_storage_health_tabs_render(server, page):
     _, url = server
     page.goto(url + "/")
     page.wait_for_selector(".ev")
-    for tab, sel in (("rules", "#rule-list"), ("storage", "#st-table"), ("health", "#h-cams")):
+    for tab, sel in (("rules", "#rule-list"), ("health", "#h-cams")):
         page.click(f'nav button[data-tab="{tab}"]')
         page.wait_for_selector(f"section#{tab}:not([hidden])")
         page.wait_for_timeout(300)
         assert page.locator(sel).count() == 1
+    assert page.locator('nav button[data-tab="storage"]').count() == 0    # storage lives in Health now
+    page.wait_for_function("document.querySelector('#st-table').textContent.includes('DETECT')")
+    page.wait_for_function("document.querySelector('#h-seen').textContent.includes('Parking area')")
+    seen = page.locator("#h-seen").inner_text()
+    assert "streaming" in seen and "no heartbeat" in seen                 # a live camera and one gone quiet
+    assert seen.index("no heartbeat") < seen.index("streaming")          # problems first
+    assert "1 of 2 streaming" in page.locator("#h-seen-sum").inner_text()
+    page.goto(url + "/#storage")                                          # old links land on Health
+    page.wait_for_selector("section#health:not([hidden])")
 
 
 def test_phone_width_has_no_horizontal_scroll(server, page):
@@ -396,7 +435,8 @@ def test_viewer_sees_events_but_no_review_zoom_or_change_controls(demo_server, p
     page.click('nav button[data-tab="rules"]')
     page.wait_for_selector("section#rules:not([hidden])")
     assert not page.locator("#rule-save").is_visible() and "read-only" in page.locator("#rules-ro").inner_text()
-    page.click('nav button[data-tab="storage"]')
+    page.click('nav button[data-tab="health"]')
+    page.wait_for_selector("section#health:not([hidden])")
     assert not page.locator("#st-refresh").is_visible()
     assert not c.kv.puts and not c.names_kv.puts
 
@@ -493,6 +533,106 @@ def test_api_urls_are_relative_so_the_console_works_under_a_path():
     from pathlib import Path
     html = (Path(__file__).parents[1] / "cvkit_verify" / "console.html").read_text()
     assert not re.findall(r"[\"'`]/api/", html)
+
+
+def test_clip_player_steps_frames_jogs_and_zooms_a_region(server, page):
+    if not CLIP["mp4"]:
+        pytest.skip("needs ffmpeg to make a test clip")
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator('.ev[data-id="e2"]').click()                           # e2 has a clip
+    page.wait_for_selector("#dlg[open]")
+    page.click("#d-clip")
+    page.wait_for_selector("#pbar:not([hidden])")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('/30')")   # frame table loaded
+    if page.evaluate("document.querySelector('#d-video').error !== null"):
+        pytest.skip("this Chromium build can't decode H.264")
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2")
+    assert page.locator("#p-track .tick").count() == 3                     # keyframes at 0, 1, 2 s
+    assert page.locator("#p-track .ev").count() == 1                       # where the detection was
+    page.click("#p-ev")                                                    # jump to the detection: frame 16 (1.5 s)
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 16/30')")
+    page.click("#p-ffwd")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 17/30')")
+    page.keyboard.press(",")
+    page.keyboard.press(",")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 15/30')")
+    page.keyboard.press("]")                                               # next keyframe
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 21/30 (key)')")
+    jog = page.locator("#p-jog").bounding_box()                            # 24 px of jog to the left = 3 frames back
+    page.mouse.move(jog["x"] + 100, jog["y"] + 15)
+    page.mouse.down()
+    for dx in range(4, 28, 4):
+        page.mouse.move(jog["x"] + 100 - dx, jog["y"] + 15)
+    page.mouse.up()
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 18/30')")
+    assert page.evaluate("document.querySelector('#d-video').paused")
+    page.click("#p-zoom")                                                  # drag a box on the paused frame
+    page.wait_for_selector("#p-sel:not([hidden])")
+    v = page.locator("#d-video").bounding_box()
+    page.mouse.move(v["x"] + v["width"] * 0.2, v["y"] + v["height"] * 0.2)
+    page.mouse.down()
+    page.mouse.move(v["x"] + v["width"] * 0.4, v["y"] + v["height"] * 0.5, steps=4)
+    page.mouse.up()
+    page.wait_for_selector("#d-zoomed[open]")
+    page.wait_for_function("document.querySelector('#d-zoom-sr-cap').textContent.includes('x4')")   # Lanczos here
+    assert "camera pixels" in page.locator("#d-zoom-note").inner_text()
+    w = page.evaluate("document.querySelector('#d-zoom-img').naturalWidth")
+    box_w = page.evaluate("document.querySelector('#d-zoom-box').naturalWidth")
+    assert 100 < box_w < 160 and w == box_w * 4                            # ~128 camera px, enlarged 4x
+    r = page.evaluate("""async () => { const r = await fetch('api/events/e2/clip', {headers: {Range: 'bytes=100-199'}});
+      return [r.status, r.headers.get('Content-Range'), (await r.arrayBuffer()).byteLength]; }""")
+    assert r[0] == 206 and r[1].startswith("bytes 100-199/") and r[2] == 100   # seekable: the browser can fetch any part
+
+
+def test_a_drag_that_ends_on_the_backdrop_does_not_close_the_dialog(server, page):
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev").first.click()
+    page.wait_for_selector("#dlg[open]")
+    # press inside the dialog, let go over its backdrop: some browsers then send the click to the dialog itself
+    page.evaluate("""() => { const d = document.querySelector('#dlg');
+      document.querySelector('#d-img').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+      d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
+    assert page.locator("#dlg[open]").count() == 1
+    page.evaluate("""() => { const d = document.querySelector('#dlg');      // a real backdrop click still closes it
+      d.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
+    page.wait_for_selector("#dlg:not([open])", state="attached")
+
+
+def test_guard_view_cameras_and_latest_events(server, page):
+    _, url = server
+    page.goto(url + "/#guard")
+    page.wait_for_selector("section#guard:not([hidden])")
+    page.select_option("#g-mode", "cams")
+    page.wait_for_timeout(500)
+    assert page.locator("#g-n-wrap").is_hidden()
+    page.select_option("#g-mode", "events")                               # the latest events instead of live cameras
+    page.wait_for_selector("#g-n-wrap:not([hidden])")
+    page.select_option("#g-which", "all")
+    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length >= 4")
+    ts = page.evaluate("[...document.querySelectorAll('#g-wall .gtile')].map(t => t.dataset.ts)")
+    assert ts == sorted(ts, reverse=True)                                 # newest first
+    n_all = len(ts)
+    first = page.locator("#g-wall .gtile").first
+    assert first.locator("img").get_attribute("src").startswith("api/snapshot/")
+    page.select_option("#g-which", "real")                                # rejected and Hailo-only drop out
+    page.wait_for_function(f"document.querySelectorAll('#g-wall .gtile').length === {n_all - 2}")
+    first.click()                                                         # opens the event
+    page.wait_for_selector("#dlg[open]")
+    page.evaluate("localStorage.clear()")
+
+
+def test_analytics_shows_what_was_seen(server, page):
+    c, url = server
+    a = c.analytics(days=1)
+    assert sum(a["seen"]["person"]) >= 1 and sum(a["seen"]["vehicle"]) >= 1    # model's labels: person, vehicle
+    assert "truck" not in a["seen"]                                         # the rejected truck isn't counted
+    page.goto(url + "/#analytics")
+    page.wait_for_function("document.querySelector('#a-seen h3') && document.querySelector('#a-seen').textContent.includes('Person (')")
+    assert "What was seen" in page.locator("#a-seen h3").inner_text()
 
 
 def test_owner_tags_an_event_and_names_a_known_subject(server, page, monkeypatch):

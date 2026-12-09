@@ -54,6 +54,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import time
 import tomllib
 import urllib.parse
@@ -67,7 +68,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, labelsets, names, ruletools, sites as sitelib, subjects as subjectlib, superres
+from . import auth as auth_, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -136,7 +137,8 @@ def load(path: str) -> ConsoleConfig:
 
 ROLES = ("owner", "reviewer", "viewer")
 # The only write a reviewer may make: a review mark on an event.
-REVIEWER_WRITES = re.compile(r"^/api/events/[A-Za-z0-9_-]{1,64}/review$")
+SEEN_BUCKET = "cvkit_camera_seen"
+REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
 # Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
 # costs CPU per click) and the push devices registered on this console.
 VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?|subjects(/.*)?)$")
@@ -342,7 +344,10 @@ class Console:
         self.counts = Counts(cfg.sites)
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str, bytes]] = OrderedDict()   # (super-res, method, box)
-        self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
+        self.seen: dict[tuple[str, str], dict] = {}     # (site, camera) -> first, last_hb, last_ok, state, edge
+        self.seen_dirty: set[tuple[str, str]] = set()
+        self.seen_kv = None
+        self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
@@ -395,6 +400,12 @@ class Console:
             self.push_kv = await self.js.create_key_value(bucket=fcm.BUCKET, history=1,
                                                           description="viewer app devices for push")
         await self.load_reviews()
+        try:
+            self.seen_kv = await self.js.key_value(SEEN_BUCKET)
+        except Exception:  # noqa: BLE001
+            self.seen_kv = await self.js.create_key_value(bucket=SEEN_BUCKET, history=1,
+                                                          description="when each camera was last seen streaming")
+        await self.load_seen()
         self.names_kv = await names.bucket(self.js)
         self.names = await names.load(self.names_kv)
         self.subjects_kv = await subjectlib.bucket(self.js)
@@ -504,6 +515,60 @@ class Console:
             return
         d["_received"] = time.time()
         self.edge_status[(str(d.get("site", "")), str(d.get("edge", "")))] = d
+        self.note_seen(d)
+
+    def note_seen(self, d: dict) -> None:
+        """Remember every camera an edge reports, and when it was last streaming (kept in KV across restarts)."""
+        site, edge, now = str(d.get("site", "")), str(d.get("edge", "")), d.get("_received", time.time())
+        for cam, c in (d.get("cameras") or {}).items():
+            s = self.seen.setdefault((site, cam), {"first": now})
+            s.update(edge=edge, last_hb=now, state=c.get("state"), fps=c.get("fps"), error=c.get("last_error") or "")
+            if c.get("state") == "playing" and (c.get("fps") or 0) > 0:
+                s["last_ok"] = now
+            self.seen_dirty.add((site, cam))
+
+    async def load_seen(self) -> None:
+        try:
+            keys = await self.seen_kv.keys()
+        except Exception:  # noqa: BLE001  empty bucket
+            keys = []
+        for k in keys:
+            try:
+                site, cam = k.split(".", 1)
+                self.seen[(site, cam)] = json.loads((await self.seen_kv.get(k)).value)
+            except Exception:  # noqa: BLE001
+                continue
+
+    async def seen_loop(self) -> None:
+        """Write changed last-seen records once a minute (a heartbeat per edge every few seconds is too often)."""
+        while True:
+            await asyncio.sleep(60)
+            dirty, self.seen_dirty = self.seen_dirty, set()
+            for k in dirty:
+                if self.seen_kv is None or k not in self.seen:
+                    continue
+                try:
+                    await self.seen_kv.put(f"{k[0]}.{k[1]}", json.dumps(self.seen[k]).encode())
+                except Exception:  # noqa: BLE001  NATS restarting: try again next minute
+                    self.seen_dirty.add(k)
+
+    def seen_list(self) -> list[dict]:
+        """Every camera ever reported, with its state now: streaming, reconnecting/stopped, or no heartbeat."""
+        now, last_ev = time.time(), {}
+        for eid in reversed(self.index.order):
+            d = self.index.events[eid]
+            last_ev.setdefault((d.get("site", ""), d.get("camera", "")), d.get("ts"))
+        out = []
+        for (site, cam), s in sorted(self.seen.items()):
+            if not self.site_ok(site):
+                continue
+            hb_age = now - s.get("last_hb", 0)
+            status = ("no heartbeat" if hb_age > 180 else "streaming" if s.get("state") == "playing" and (s.get("fps") or 0) > 0
+                      else "no frames" if s.get("state") == "playing" else s.get("state") or "unknown")
+            out.append({"site": site, "camera": cam, "name": names.label(self.names, site, cam), "edge": s.get("edge", ""),
+                        "status": status, "last_ok": s.get("last_ok"), "last_hb": s.get("last_hb"), "first": s.get("first"),
+                        "fps": s.get("fps"), "error": s.get("error", ""), "last_event": last_ev.get((site, cam))})
+        return out
 
     async def _on_verify_status(self, m) -> None:
         try:
@@ -640,6 +705,7 @@ class Console:
                                                        "cost": 0.0, "calls": 0})
         eff = {"cloud": defaultdict(int), "hailo": defaultdict(int)}   # see the "effectiveness" doc below
         by_label: dict[tuple[str, str], dict] = defaultdict(lambda: defaultdict(int))   # (mode, family) -> counts
+        seen: dict[str, list[int]] = defaultdict(lambda: [0] * len(keys))   # what was there, per bucket
         sites: set[str] = set()
 
         def bump(s_: str, cam: str, stage: str, t_: float, n: float = 1) -> None:
@@ -675,6 +741,14 @@ class Console:
                 continue
             if cost:
                 funnel[cam]["calls"] += 1
+            if st != "rejected" and not d.get("dedupe_of"):
+                v = d.get("verdict") or {}
+                what = v.get("label") if v.get("label") not in (None, "", "none") else \
+                    FAMILY.get((d.get("claim") or {}).get("label", ""), (d.get("claim") or {}).get("label") or "other")
+                what = FAMILY.get(what, what)
+                i = pos.get(key(t_))
+                if i is not None:
+                    seen[what][i] += 1
             mark = (self.reviews.get(eid) or {}).get("mark")
             if mark:
                 funnel[cam][mark] += 1
@@ -743,6 +817,7 @@ class Console:
                 "cost": cost, "effectiveness": effectiveness, "cloud": vs.get("cloud"),
                 "cameras": dict(sorted(per_cam.items())), "funnel": dict(sorted(funnel.items())),
                 "labels": dict(sorted(labels.items(), key=lambda kv: -kv[1])), "sites": sorted(sites),
+                "seen": dict(sorted(seen.items(), key=lambda kv: -sum(kv[1]))),
                 "note": "motion and hailo cover the hub's DETECT retention (30 days); labels cover all of it"}
 
     # -- storage and health ----------------------------------------------------
@@ -880,7 +955,7 @@ class Console:
                            "dropped": t1.get("dropped"), "queued_total": t1.get("denied", 0),
                            "behind": [{"camera": n, "s": s} for n, s in behind[:5]],
                            "age_s": round(time.time() - doc.get("_received", time.time()))})
-        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues}
+        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "seen": self.seen_list()}
 
     async def admin_sites(self) -> dict:
         """The Admin tab's sites table: every configured site (and any other that has sent something), with its edge
@@ -1102,38 +1177,80 @@ class Console:
             d["name"] = names.label(self.names, site, cam)
             return web.json_response(d)
 
-        @r.get("/api/events/{eid}/clip")
-        async def event_clip(req):
-            """The MP4 clip that covers an event, fetched from its edge box in chunks (cached for a few)."""
-            eid = req.match_info["eid"]
+        async def clip_for(eid: str) -> tuple[bytes, dict]:
+            """The MP4 clip that covers an event and its metadata, fetched from its edge box in chunks (a few cached)."""
             if eid in self.clip_cache:
                 self.clip_cache.move_to_end(eid)
-                data = self.clip_cache[eid]
-            else:
-                d = self.index.events.get(eid)
-                if not d:
-                    raise web.HTTPNotFound(text="unknown event")
-                site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
-                try:
-                    m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
-                    clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
-                    if clip is None:
-                        raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
-                    chunks, off = [], 0
-                    while True:
-                        m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
-                        chunks.append(m.data)
-                        off += len(m.data)
-                        if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
-                            break
-                    data = b"".join(chunks)
-                except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
-                    raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
-                self.clip_cache[eid] = data
-                while len(self.clip_cache) > 8:
-                    self.clip_cache.popitem(last=False)
-            return web.Response(body=data, content_type="video/mp4",
-                                headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "none"})
+                return self.clip_cache[eid]
+            d = self.index.events.get(eid)
+            if not d:
+                raise web.HTTPNotFound(text="unknown event")
+            site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
+            try:
+                m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
+                clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
+                if clip is None:
+                    raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
+                chunks, off = [], 0
+                while True:
+                    m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
+                    chunks.append(m.data)
+                    off += len(m.data)
+                    if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
+                        break
+            except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+            self.clip_cache[eid] = (b"".join(chunks), clip)
+            while len(self.clip_cache) > 8:
+                self.clip_cache.popitem(last=False)
+            return self.clip_cache[eid]
+
+        @r.get("/api/events/{eid}/clip")
+        async def event_clip(req):
+            """The clip, with HTTP range requests so the browser can seek anywhere in it (Safari needs them to play)."""
+            data, meta = await clip_for(req.match_info["eid"])
+            n = len(data)
+            hdr = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                   "X-Clip-Start": str(meta.get("start", "")), "X-Clip-Source": str(meta.get("source", ""))}
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", "").strip())
+            if not m or (not m.group(1) and not m.group(2)):
+                return web.Response(body=data, content_type="video/mp4", headers=hdr)
+            if m.group(1):
+                a, b = int(m.group(1)), int(m.group(2)) if m.group(2) else n - 1
+            else:                                   # bytes=-N: the last N bytes
+                a, b = max(0, n - int(m.group(2))), n - 1
+            b = min(b, n - 1)
+            if a > b or a >= n:
+                return web.Response(status=416, headers={**hdr, "Content-Range": f"bytes */{n}"})
+            return web.Response(status=206, body=data[a:b + 1], content_type="video/mp4",
+                                headers={**hdr, "Content-Range": f"bytes {a}-{b}/{n}"})
+
+        @r.get("/api/events/{eid}/clip/frames")
+        async def clip_frames(req):
+            """Every frame's time in the clip (and which are keyframes), for frame-accurate stepping."""
+            data, meta = await clip_for(req.match_info["eid"])
+            try:
+                f = mp4frames.frames(data)
+            except (ValueError, struct.error, IndexError, TypeError) as ex:
+                raise web.HTTPUnprocessableEntity(text=f"couldn't read the clip's frame table: {ex}") from None
+            return web.json_response({"start": meta.get("start"), "end": meta.get("end"), "source": meta.get("source"),
+                                      "times": f["times"], "keys": f["keys"]})
+
+        @r.post("/api/superres")
+        async def superres_any(req):
+            """4x super-resolution of a picture the browser cut out (a region of a paused video frame)."""
+            body = await req.read()
+            if not body or len(body) > 900_000:
+                raise web.HTTPBadRequest(text="send one JPEG or PNG under 900 kB")
+            loop = asyncio.get_running_loop()
+            try:
+                sr, how = await loop.run_in_executor(None, superres.zoom, body, [0.0, 0.0, 1.0, 1.0], superres.MAX_IN_FRAME)
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            except Exception as ex:  # noqa: BLE001  not a picture Pillow can read
+                raise web.HTTPBadRequest(text=f"not a picture: {type(ex).__name__}") from None
+            return web.Response(body=sr, content_type="image/jpeg",
+                                headers={"X-Zoom-Method": how, "Cache-Control": "no-store"})
 
         @r.put("/api/cameras/{site}/{camera}/name")
         async def set_name(req):
@@ -1822,6 +1939,7 @@ class Console:
         self.http = aiohttp.ClientSession()
         await self.connect()
         asyncio.create_task(self.storage_loop())
+        asyncio.create_task(self.seen_loop())
         asyncio.create_task(self.sites_loop())
         host, port = self.cfg.listen.rsplit(":", 1)
         runner = web.AppRunner(self.app(), access_log=None)

@@ -2,6 +2,9 @@ import asyncio
 import datetime as dt
 import io
 import json
+import os
+
+import pytest
 
 from PIL import Image
 
@@ -564,3 +567,30 @@ def test_out_of_credit_goes_hailo_only_then_retries(monkeypatch):
         model, True, real=True, label="person", confidence=0.9))
     asyncio.run(v.process(js, [start("axis-81-12", "person", 0.8, "e3")]))
     assert [d for s, d in js.published if s.startswith("events.verified.")][-1]["status"] == "verified"
+
+
+def test_mp4_frame_table_and_clip_ranges():
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg to make a test clip")
+    from cvkit_verify import mp4frames
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "c.mp4")
+        # uneven frame times like the edge's (arrival-stamped): variable frame rate from a setpts expression
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10", "-t", "2",
+                        "-vf", "setpts='N/10/TB+if(eq(mod(N,3),1),0.02/TB,0)'", "-fps_mode", "vfr",
+                        "-c:v", "libx264", "-g", "5", "-bf", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
+                       check=True)
+        data = open(out, "rb").read()
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time,key_frame",
+                                "-of", "csv=p=0", out], capture_output=True, text=True, check=True).stdout.split()
+    want = sorted(float(x.split(",")[1]) for x in probe)
+    keys = [i for i, x in enumerate(sorted(probe, key=lambda r: float(r.split(",")[1]))) if x.split(",")[0] == "1"]
+    f = mp4frames.frames(data)
+    assert len(f["times"]) == len(want) == 20
+    assert all(abs(a - b) < 1e-3 for a, b in zip(f["times"], want))    # B-frames reordered, edit list applied
+    assert f["keys"] == keys
+    with pytest.raises(ValueError):
+        mp4frames.frames(b"\x00\x00\x00\x08free")
