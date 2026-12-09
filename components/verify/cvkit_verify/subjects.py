@@ -5,13 +5,19 @@ cvkit-verify sends a site's references for the detected family (person, animal, 
 asks the vision model which known subject, if any, it is looking at. Rules can then say ``subjects = ["Bella"]``
 (only her) or ``unknown_only = true`` (anyone or anything that isn't known: a stranger, someone else's dog).
 
+A subject can also be a regular that should never alert: your own car, a neighbour's car parked there every day,
+a staff member. Set ``ignore`` and alert rules skip it (unless a rule names it in ``subjects``), which also stops a
+parked car the detector keeps firing on. The owner can draw the box by hand on the event's snapshot instead of
+using the detector's box (``ref_crop`` with ``margin`` 0.04 then), and add more pictures from other events: the
+same person by day and by night, the car from another camera.
+
 This is identification by comparison, done by the same vision model call that verifies the detection: no face
 templates or embeddings are stored, only a few small crops the owner chose. It is as good as the model's eye on
 small, often fisheye pictures, so treat a named subject as "probably" and keep person rules on for unknowns.
 
 Stored in NATS KV ``cvkit_subjects``, one key per subject (``<site>.<slug>``):
 
-  {"site": "home", "name": "Bella", "kind": "animal", "description": "black labrador, red collar",
+  {"site": "home", "name": "Bella", "kind": "animal", "description": "black labrador, red collar", "ignore": false,
    "refs": [{"event_id": "...", "at": "...", "jpeg_b64": "..."}, ...]}       # newest last, at most MAX_REFS
 
 Each reference is a ~256 px JPEG of the box, so a subject is a few tens of kB.
@@ -55,16 +61,33 @@ def clean(doc: dict) -> dict:
         raise ValueError("bad site")
     refs = [r for r in (doc.get("refs") or []) if isinstance(r, dict) and r.get("jpeg_b64")][-MAX_REFS:]
     return {"site": site, "name": name, "kind": kind,
-            "description": " ".join(str(doc.get("description", "")).split())[:200], "refs": refs}
+            "description": " ".join(str(doc.get("description", "")).split())[:200],
+            "ignore": doc.get("ignore") is True, "refs": refs}
 
 
-def ref_crop(jpeg: bytes, bbox: list[float], px: int = REF_PX) -> bytes:
-    """The box plus a small margin, longest side ``px``: what the subject looks like on this camera."""
+def clean_bbox(b) -> list[float]:
+    """A box drawn in the console (fractions of the frame, x0 y0 x1 y1); raises ValueError when it isn't one."""
+    if not isinstance(b, (list, tuple)) or len(b) != 4:
+        raise ValueError("bbox must be [x0, y0, x1, y1]")
+    try:
+        x0, y0, x1, y1 = (min(1.0, max(0.0, float(v))) for v in b)
+    except (TypeError, ValueError):
+        raise ValueError("bbox must be numbers") from None
+    x0, x1 = sorted((x0, x1))
+    y0, y1 = sorted((y0, y1))
+    if x1 - x0 < 0.01 or y1 - y0 < 0.01:
+        raise ValueError("the box is too small: drag around the whole person or vehicle")
+    return [x0, y0, x1, y1]
+
+
+def ref_crop(jpeg: bytes, bbox: list[float], px: int = REF_PX, margin: float = 0.15) -> bytes:
+    """The box plus a small margin, longest side ``px``: what the subject looks like on this camera. Cropped from the
+    snapshot as stored (the camera's full snapshot resolution), never from a thumbnail."""
     from PIL import Image
     im = Image.open(io.BytesIO(jpeg)).convert("RGB")
     w, h = im.size
     x0, y0, x1, y1 = bbox
-    mx, my = (x1 - x0) * 0.15, (y1 - y0) * 0.15
+    mx, my = (x1 - x0) * margin, (y1 - y0) * margin
     box = (max(0, int((x0 - mx) * w)), max(0, int((y0 - my) * h)), min(w, int((x1 + mx) * w)), min(h, int((y1 + my) * h)))
     c = im.crop(box)
     c.thumbnail((px, px), Image.LANCZOS)
@@ -88,10 +111,17 @@ def public(doc: dict) -> dict:
 
 
 def for_check(subjects: list[dict], site: str, family: str) -> list[dict]:
-    """The subjects worth sending with a check of ``family`` at ``site``: same site and kind, with a picture."""
+    """The subjects worth sending with a check of ``family`` at ``site``: same site and kind, with a picture. Don't-alert
+    subjects first (a whitelist that drops out of the call would start alerting), then the most recently tagged."""
     out = [s for s in subjects if s.get("site") == site and s.get("kind") == family and s.get("refs")]
     out.sort(key=lambda s: s["refs"][-1].get("at", ""), reverse=True)
+    out.sort(key=lambda s: not s.get("ignore"))
     return out[:MAX_PER_CHECK]
+
+
+def ignored(subjects: list[dict], site: str) -> set[str]:
+    """Lower-case names of the site's don't-alert subjects."""
+    return {s["name"].lower() for s in subjects if s.get("site") == site and s.get("ignore")}
 
 
 async def bucket(js):

@@ -15,7 +15,9 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
   Health    leaf links to the hub, and when each camera last produced an event.
   Tags      free-text tags on an event (``tags`` in its review mark), and "This is ..." to name a known subject:
             the box's crop becomes a reference picture in KV ``cvkit_subjects`` (subjects.py), and cvkit-verify
-            asks the vision model to recognise that subject from then on.
+            asks the vision model to recognise that subject from then on. The owner can draw the box on the snapshot
+            (a regular the detector boxed badly, or one of several in the frame) and mark a subject "don't alert"
+            (my car, a neighbour's car, staff); events then show "Matched: <name>, not alerted".
   Plain-English rules  ``POST /api/rules/draft`` turns a sentence into rule edits (ruletools.py, OpenRouter, needs
             OPENROUTER_API_KEY and the config's ``model``); ``POST /api/mcp`` offers the same tools to an AI assistant
             over MCP (JSON-RPC), saving straight away. Both owner only.
@@ -1393,7 +1395,7 @@ class Console:
             k, s = subj(req)
             body = await req.json()
             try:
-                new = subjectlib.clean({**s, **{x: body[x] for x in ("kind", "description") if x in body}})
+                new = subjectlib.clean({**s, **{x: body[x] for x in ("kind", "description", "ignore") if x in body}})
             except ValueError as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
             await self.subjects_kv.put(k, json.dumps(new).encode())
@@ -1421,26 +1423,35 @@ class Console:
 
         @r.post("/api/events/{eid}/subject")
         async def tag_subject(req):
-            """'This is Bella': keep the box's crop as a reference picture of a (new or known) subject."""
+            """'This is Bella': keep the box's crop as a reference picture of a (new or known) subject. ``bbox`` (fractions
+            of the frame) is a box the owner drew on the snapshot; without it, the detector's box. ``ignore``: never
+            alert for this subject (left as it was when not given)."""
             eid = req.match_info["eid"]
             e = self.index.events.get(eid)
             if e is None:
                 raise web.HTTPNotFound(text="unknown event")
             body = await req.json()
-            bbox = (e.get("claim") or {}).get("bbox")
+            bbox, drawn = (e.get("claim") or {}).get("bbox"), body.get("bbox") is not None
+            if drawn:
+                try:
+                    bbox = subjectlib.clean_bbox(body["bbox"])
+                except ValueError as ex:
+                    raise web.HTTPBadRequest(text=str(ex)) from None
             fam = FAMILY.get((e.get("claim") or {}).get("label", ""), (e.get("verdict") or {}).get("label") or "person")
             k = subjectlib.key(e["site"], str(body.get("name", "")))
             old = self.subjects.get(k, {})
             try:
                 doc = subjectlib.clean({**old, "site": e["site"], "name": body.get("name", ""),
                                         "kind": body.get("kind") or old.get("kind") or fam,
-                                        "description": body.get("description", old.get("description", ""))})
+                                        "description": body.get("description", old.get("description", "")),
+                                        "ignore": body["ignore"] if "ignore" in body else old.get("ignore", False)})
             except ValueError as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
             jpeg = await self.snapshot(eid)
             if jpeg is None or not bbox:
                 raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
-            crop = await asyncio.get_running_loop().run_in_executor(None, subjectlib.ref_crop, jpeg, bbox)
+            crop = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: subjectlib.ref_crop(jpeg, bbox, margin=0.04 if drawn else 0.15))
             doc = subjectlib.add_ref(doc, eid, crop)
             await self.subjects_kv.put(k, json.dumps(doc).encode())
             self.subjects[k] = doc
