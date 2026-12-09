@@ -140,45 +140,54 @@ def _digest(user: str, pw: str, method: str, uri: str, chal: str) -> str:
 
 
 def rtsp_describe(ip: str, path: str, user: str, pw: str, port: int = 554, timeout: float = 4.0) -> tuple[int, str]:
-    """(status, SDP) of an RTSP DESCRIBE, with Basic or Digest auth when challenged."""
+    """(status, SDP) of an RTSP DESCRIBE, with Basic or Digest auth when challenged. Both requests go over
+    one TCP connection: Hikvision and Dahua cameras tie the Digest nonce to the connection that got the
+    challenge, so an answer sent on a new connection is refused (401) even with the right password."""
     uri = f"rtsp://{ip}:{port}{path}"
-    auth = None
-    for cseq in (1, 2):
-        req = f"DESCRIBE {uri} RTSP/1.0\r\nCSeq: {cseq}\r\nAccept: application/sdp\r\nUser-Agent: cvkit-discover\r\n"
-        if auth:
-            req += f"Authorization: {auth}\r\n"
-        try:
-            with socket.create_connection((ip, port), timeout) as s:
-                s.settimeout(timeout)
+    try:
+        with socket.create_connection((ip, port), timeout) as s:
+            s.settimeout(timeout)
+            auth = None
+            for cseq in (1, 2):
+                req = f"DESCRIBE {uri} RTSP/1.0\r\nCSeq: {cseq}\r\nAccept: application/sdp\r\nUser-Agent: cvkit-discover\r\n"
+                if auth:
+                    req += f"Authorization: {auth}\r\n"
                 s.sendall((req + "\r\n").encode())
-                data = b""
-                while b"\r\n\r\n" not in data:
-                    chunk = s.recv(4096)
-                    if not chunk:
-                        break
-                    data += chunk
-                head, _, body = data.partition(b"\r\n\r\n")
-                text = head.decode(errors="replace")
-                m = re.match(r"RTSP/1\.\d (\d+)", text)
-                status = int(m.group(1)) if m else 0
-                clen = re.search(r"(?im)^content-length:\s*(\d+)", text)
-                need = int(clen.group(1)) if clen else 0
-                while len(body) < need:
-                    chunk = s.recv(4096)
-                    if not chunk:
-                        break
-                    body += chunk
-        except OSError:
-            return 0, ""
-        if status != 401 or auth is not None:
-            return status, body.decode(errors="replace")
-        chals = re.findall(r"(?im)^www-authenticate:\s*(.+)$", text)
-        dig = next((c for c in chals if c.lower().startswith("digest")), None)
-        if dig:
-            auth = _digest(user, pw, "DESCRIBE", uri, dig)
-        else:
-            auth = "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()
+                status, text, body = _rtsp_response(s)
+                if status != 401 or auth is not None:
+                    return status, body.decode(errors="replace")
+                chals = re.findall(r"(?im)^www-authenticate:\s*(.+?)\s*$", text)
+                dig = next((c for c in chals if c.lower().startswith("digest")), None)
+                if dig:
+                    auth = _digest(user, pw, "DESCRIBE", uri, dig)
+                elif chals:
+                    auth = "Basic " + base64.b64encode(f"{user}:{pw}".encode()).decode()
+                else:
+                    return 401, ""
+    except OSError:
+        return 0, ""
     return 401, ""
+
+
+def _rtsp_response(s: socket.socket) -> tuple[int, str, bytes]:
+    """Read one RTSP response (head, then Content-Length bytes of body) from a connected socket."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    text = head.decode(errors="replace")
+    m = re.match(r"RTSP/1\.\d (\d+)", text)
+    clen = re.search(r"(?im)^content-length:\s*(\d+)", text)
+    need = int(clen.group(1)) if clen else 0
+    while len(body) < need:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        body += chunk
+    return (int(m.group(1)) if m else 0), text, body[:need] if need else body
 
 
 def sdp_codec(sdp: str) -> str | None:
@@ -312,7 +321,7 @@ def to_toml(found: list[Found], fps: int = 10, main: bool = True) -> str:
     return "\n".join(out)
 
 
-def main() -> None:
+def main(user: str | None = None, pw: str | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m cvkit_detect.discover", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cidr", action="append", default=[], help="range to scan, e.g. 192.168.1.0/24 (repeatable)")
@@ -321,7 +330,7 @@ def main() -> None:
     ap.add_argument("--no-main", action="store_true", help="don't add main_url (full-resolution clips)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
-    found = discover(DiscoverConfig(cidrs=a.cidr, onvif=not a.no_onvif, fps=a.fps))
+    found = discover(DiscoverConfig(cidrs=a.cidr, onvif=not a.no_onvif, fps=a.fps), user=user, pw=pw)
     print(to_toml(found, a.fps, main=not a.no_main))
     print(f"# {len(found)} cameras", file=sys.stderr)
 
