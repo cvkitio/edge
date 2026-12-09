@@ -327,7 +327,7 @@ def test_reviewer_sees_events_of_its_site_only_and_can_mark(site_server, page):
     page.fill("#d-note", "the neighbour's car")
     page.click('[data-mark="false_alarm"]')
     page.wait_for_function("document.querySelector('#d-saved').textContent.includes('Saved')")
-    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "at": ""}
+    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "tags": [], "at": ""}
 
 
 def test_reviewer_ui_hides_every_change_control(site_server, page):
@@ -435,6 +435,9 @@ def test_owner_admin_tab_lists_sites_and_previews_files(server, page):
     page.wait_for_selector("section#admin:not([hidden]) #adm-sites tr:nth-child(2)")
     assert "home" in page.locator("#adm-sites").inner_text()
     assert not page.locator("#signout").is_visible()                     # no sign-in on this console
+    assert not page.locator("#adm-form").is_visible()                     # each section is its own tab
+    page.click('.subtabs [data-adm="add"]')
+    assert not page.locator("#adm-sites").is_visible()
     page.fill("input[name=name]", "site-b")
     page.fill("input[name=cidrs]", "10.0.20.0/24")
     page.click("#adm-preview")
@@ -456,6 +459,7 @@ def test_owner_edits_detection_labels_for_one_camera(server, page):
         return kv
     c.labels_kv = labels_kv
     page.goto(url + "/#admin")
+    page.click('.subtabs [data-adm="labels"]')
     page.wait_for_selector("#lab-table tr:nth-child(3)")
     assert "Whole site" in page.locator("#lab-table").inner_text() and "tapo-parking" in page.locator("#lab-table").inner_text()
     page.click('[data-lab="tapo-parking"]')
@@ -485,3 +489,62 @@ def test_api_urls_are_relative_so_the_console_works_under_a_path():
     from pathlib import Path
     html = (Path(__file__).parents[1] / "cvkit_verify" / "console.html").read_text()
     assert not re.findall(r"[\"'`]/api/", html)
+
+
+def test_owner_tags_an_event_and_names_a_known_subject(server, page, monkeypatch):
+    import io
+    from PIL import Image
+    c, url = server
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 180), (90, 60, 30)).save(buf, "JPEG")
+    jpeg = buf.getvalue()
+
+    async def snapshot(eid):
+        return jpeg
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev", has_text="Parking area").first.click()
+    page.wait_for_selector("#dlg[open]")
+    page.fill("#d-tag", "delivery")
+    page.press("#d-tag", "Enter")
+    page.wait_for_function("document.querySelector('#d-tags').textContent.includes('delivery')")
+    eid = next(k for k, v in c.reviews.items() if "delivery" in v.get("tags", []))
+    page.fill("#d-subj", "Red ute")
+    page.select_option("#d-subj-kind", "vehicle")
+    page.fill("#d-subj-desc", "red tray-back ute")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.startsWith('Saved as Red ute')")
+    s = c.subjects["home.red-ute"]
+    assert s["kind"] == "vehicle" and s["description"] == "red tray-back ute" and len(s["refs"]) == 1
+    assert c.reviews[eid]["tags"] == ["delivery", "Red ute"]
+    # it's listed under Admin > Known subjects, with its picture, and the tag filter finds its event
+    page.keyboard.press("Escape")
+    page.click('nav button[data-tab="admin"]')
+    page.click('.subtabs [data-adm="subjects"]')
+    page.wait_for_selector('#subj-list .subj[data-slug="red-ute"] img')
+    page.click('#subj-list .subj[data-slug="red-ute"] [data-find-subj]')
+    page.wait_for_selector("section#events:not([hidden])")
+    assert page.locator("#f-tag").input_value() == "Red ute"
+    page.wait_for_function("document.querySelectorAll('.ev').length === 1")
+
+
+def test_plain_english_rule_draft_fills_the_editor_unsaved(server, page, monkeypatch):
+    from cvkit_verify import ruletools
+    c, url = server
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+
+    def fake_draft(key, model, text, rules, ctx, **k):
+        new, out = ruletools.apply(rules, "add_rule", {"name": "possum at night", "labels": ["animal"],
+                                                        "hours": "19:00-06:30", "watch_for": "a possum"}, ctx)
+        return {"rules": new, "changes": [out], "reply": "Added a rule for possums at night.", "cost": 0.0001, "seconds": 1.0}
+    monkeypatch.setattr(ruletools, "draft", fake_draft)
+    before = dict(c.vkv.data)
+    page.goto(url + "/#rules")
+    page.wait_for_selector("section#rules:not([hidden]) #assist-text")
+    page.fill("#assist-text", "tell me when a possum is around at night")
+    page.click("#assist-go")
+    page.wait_for_function("document.querySelector('#assist-msg').textContent.includes('Not saved yet')")
+    assert page.locator('#rule-list [data-k="watch_for"]').last.input_value() == "a possum"
+    assert c.vkv.data == before                                          # nothing saved until Save rules

@@ -45,7 +45,9 @@ import requests
 from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageType, StreamConfig
 from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
-from . import fcm, names, vision
+import base64
+
+from . import fcm, names, subjects as subjectlib, vision
 from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
@@ -74,6 +76,9 @@ class Config:
     tz: str = "Australia/Hobart"
     status_interval_s: float = 60.0
     groups: dict[str, list[str]] = field(default_factory=dict)   # name -> cameras that overlap
+    # Known subjects (KV cvkit_subjects): "always" sends a site's references with every cloud check of that family, so
+    # events say who it was; "rules" only when a rule names subjects or wants unknown ones; "off" never.
+    identify: str = "always"
     rules: list[Rule] = field(default_factory=list)
 
 
@@ -151,6 +156,11 @@ class Verifier:
             self.push_kv = await js.create_key_value(bucket=fcm.BUCKET, history=1,
                                                      description="viewer app devices for push (cvkit-console)")
         self.names_kv = await names.bucket(js)
+        try:
+            self.subjects_kv = await subjectlib.bucket(js)
+        except Exception as ex:  # noqa: BLE001  known subjects are optional
+            log.warning("known subjects unavailable: %s", ex)
+            self.subjects_kv = None
         await self.refresh_model()
 
     async def refresh_devices(self) -> None:
@@ -205,6 +215,11 @@ class Verifier:
             self.names = await names.load(self.names_kv)
         except Exception:  # noqa: BLE001  keep the last names
             pass
+        if getattr(self, "subjects_kv", None) is not None:
+            try:
+                self.subjects = await subjectlib.load_all(self.subjects_kv)
+            except Exception:  # noqa: BLE001  keep the last ones
+                pass
         try:
             e = await self.kv.get("rules")
         except Exception:  # noqa: BLE001  no key: keep the config rules
@@ -232,9 +247,29 @@ class Verifier:
             return None
 
     # -- the work ----------------------------------------------------------
+    def extras(self, doc: dict) -> tuple[dict[str, str], list[dict]]:
+        """What the rules want the model to look for on this camera, and the site's known subjects of this family."""
+        fam = vision.FAMILY.get(doc["label"], doc["label"])
+        rules = [r for r in self.alerter.rules if r.applies(doc["camera"], fam)]
+        questions = {r.name: r.watch_for for r in rules if r.watch_for}
+        subs = []
+        mode = self.cfg.identify
+        if mode == "always" or (mode == "rules" and any(r.subjects or r.unknown_only for r in rules)):
+            for s in subjectlib.for_check(getattr(self, "subjects", []), doc["site"], fam):
+                refs = []
+                for r in s["refs"][-subjectlib.REFS_PER_CHECK:]:
+                    try:
+                        refs.append(base64.b64decode(r["jpeg_b64"]))
+                    except (ValueError, KeyError, TypeError):
+                        pass
+                if refs:
+                    subs.append({"name": s["name"], "description": s.get("description", ""), "refs": refs})
+        return questions, subs
+
     def _check(self, jpeg: bytes, doc: dict) -> vision.Verdict:
+        questions, subs = self.extras(doc)
         claim = vision.Claim(doc["label"], float(doc.get("max_confidence") or doc.get("confidence") or 0),
-                             doc["bbox"], doc["camera"])
+                             doc["bbox"], doc["camera"], questions=questions, subjects=subs)
         v = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
         if not v.ok and v.error.startswith(STALE_CONN):
             # Usually a pooled keep-alive connection OpenRouter closed while idle: the request never reached the
@@ -350,7 +385,8 @@ class Verifier:
         verdict = None
         if ok:
             verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                       "description": v.description}
+                       "description": v.description, "detail": v.detail or None, "subject": v.subject,
+                       "checks": v.answers or None}
         return {"schema": "cvkit.verified.v1", "event_id": d["event_id"], "site": d["site"],
                 "camera": d["camera"], "edge": d.get("edge"), "ts": d["ts"],
                 "verified_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
@@ -371,7 +407,8 @@ class Verifier:
         verdict = None
         if v and v.ok:
             verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                       "description": v.description}
+                       "description": v.description, "detail": v.detail or None, "subject": v.subject,
+                       "checks": v.answers or None}
         for d in docs:
             out = self.verified_doc(group, d, rep, v, status, reason)
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),
@@ -384,12 +421,15 @@ class Verifier:
         conf = (v.confidence if (v and v.ok)
                 else float(rep.get("max_confidence") or rep.get("confidence") or 0) if hailo else 0.0)
         # Hailo-only counts as a decision (rules match on the Tier 1 score), not as "couldn't verify".
-        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified" or hailo)
+        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified" or hailo,
+                                answers=v.answers if (v and v.ok) else None, subject=v.subject if (v and v.ok) else None,
+                                checked=status == "verified")
         if not rule:
             return
         cams = sorted({d["camera"] for d in docs})
         shown = [names.label(getattr(self, "names", {}), rep["site"], c) for c in cams]
-        title = f"cvkit {rep['site']}: {label} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
+        what = (v.subject or v.detail) if (v and v.ok and (v.subject or v.detail)) else label
+        title = f"cvkit {rep['site']}: {what} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
         text = (v.description if (v and v.ok) else
                 f"Hailo saw {rep['label']} ({conf:.0%})" if hailo else f"Tier 1 saw {rep['label']} ({reason})")
         local = dt.datetime.fromisoformat(rep["ts"]).astimezone(self.alerter.tz).strftime("%H:%M:%S")

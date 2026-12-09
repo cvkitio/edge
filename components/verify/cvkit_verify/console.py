@@ -13,6 +13,12 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
             link), emd clip storage from each emd-agent's metrics, and free space on nas01's data disk.
             Over ``warn_pct`` of a limit, it alerts the configured sinks (once a day per item).
   Health    leaf links to the hub, and when each camera last produced an event.
+  Tags      free-text tags on an event (``tags`` in its review mark), and "This is ..." to name a known subject:
+            the box's crop becomes a reference picture in KV ``cvkit_subjects`` (subjects.py), and cvkit-verify
+            asks the vision model to recognise that subject from then on.
+  Plain-English rules  ``POST /api/rules/draft`` turns a sentence into rule edits (ruletools.py, OpenRouter, needs
+            OPENROUTER_API_KEY and the config's ``model``); ``POST /api/mcp`` offers the same tools to an AI assistant
+            over MCP (JSON-RPC), saving straight away. Both owner only.
 
 It also runs straight against one edge box's own NATS (deploy/k8s-site.yaml), with no hub and no cvkit-verify:
 set ``detect_stream`` to the edge's stream (``EDGE_DETECT``) and leave ``verified_stream`` empty, or name one that
@@ -59,7 +65,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, labelsets, names, sites as sitelib, superres
+from . import auth as auth_, fcm, labelsets, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -105,6 +111,7 @@ class ConsoleConfig:
     hub_leaf: str = "hub.example:7422"                # Add site defaults: the hub's leaf listener as edge boxes see it,
     hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
     detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
+    assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
 
 
 def load(path: str) -> ConsoleConfig:
@@ -117,6 +124,7 @@ def load(path: str) -> ConsoleConfig:
     cfg.edges = edges
     cfg.config_rules = list(d.get("alert", []))
     cfg.fallback_model = str(d.get("fallback", ""))
+    cfg.assist_model = cfg.assist_model or str(d.get("model", "")) or "anthropic/claude-haiku-5.5"
     if cfg.role not in ROLES:
         raise ValueError(f"[console] role must be one of {', '.join(ROLES)}, not {cfg.role!r}")
     cfg.sites = [str(x) for x in cfg.sites]
@@ -129,7 +137,8 @@ ROLES = ("owner", "reviewer", "viewer")
 REVIEWER_WRITES = re.compile(r"^/api/events/[A-Za-z0-9_-]{1,64}/review$")
 # Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
 # costs CPU per click) and the push devices registered on this console.
-VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?)$")
+VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?|subjects(/.*)?)$")
+TAG = re.compile(r"[^\x00-\x1f]{1,40}")
 
 
 def detect_event(doc: dict) -> dict | None:
@@ -192,7 +201,8 @@ class Index:
 
     def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
               since: str = "", until: str = "", before: str = "", limit: int = 100,
-              reviews: dict[str, dict] | None = None, sites: set[str] | None = None) -> tuple[list[dict], bool]:
+              reviews: dict[str, dict] | None = None, sites: set[str] | None = None,
+              tag: str = "") -> tuple[list[dict], bool]:
         reviews = reviews or {}
         out, more = [], False
         seen_before = not before
@@ -214,6 +224,13 @@ class Index:
             rv = reviews.get(eid, {}).get("mark", "")
             if review and (review != rv and not (review == "none" and not rv)):
                 continue
+            if tag:
+                t_ = tag.lower()
+                tags = [x.lower() for x in reviews.get(eid, {}).get("tags", [])]
+                subj = ((d.get("verdict") or {}).get("subject") or "").lower()
+                det = ((d.get("verdict") or {}).get("detail") or "").lower()
+                if not any(t_ in x for x in tags) and t_ not in subj and t_ not in det:
+                    continue
             ts = d.get("ts", "")
             if since and ts < since:
                 break
@@ -327,6 +344,8 @@ class Console:
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
+        self.subjects: dict[str, dict] = {}   # KV cvkit_subjects key -> known subject (subjects.py)
+        self.subjects_kv = None
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
         self.site_store: sitelib.SiteStore | None = None
         self.kv_sites: dict[str, dict] = {}   # sites added in the Admin tab (KV cvkit_sites)
@@ -376,6 +395,8 @@ class Console:
         await self.load_reviews()
         self.names_kv = await names.bucket(self.js)
         self.names = await names.load(self.names_kv)
+        self.subjects_kv = await subjectlib.bucket(self.js)
+        self.subjects = {subjectlib.key(s["site"], s["name"]): s for s in await subjectlib.load_all(self.subjects_kv)}
         self.site_store = await sitelib.SiteStore.open(self.js, self.cfg.sites_kv)
         self.kv_sites = await self.site_store.load()
         self.refresh_sites()
@@ -1011,7 +1032,7 @@ class Console:
                                           status=q.get("status", ""), review=q.get("review", ""),
                                           since=q.get("since", ""), until=q.get("until", ""),
                                           before=q.get("before", ""), limit=min(500, int(q.get("limit", 100))),
-                                          reviews=self.reviews, sites=self.user_sites(req))
+                                          reviews=self.reviews, sites=self.user_sites(req), tag=q.get("tag", "").strip())
             for row in rows:
                 row["camera_name"] = names.label(self.names, row.get("site", ""), row.get("camera", ""))
             return web.json_response({"events": rows, "more": more, "total": len(self.index.order)})
@@ -1203,14 +1224,18 @@ class Console:
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", eid):
                 raise web.HTTPBadRequest(text="bad event id")
             key = eid
-            if not mark and not body.get("note"):
+            tags = body.get("tags", (self.reviews.get(eid) or {}).get("tags", []))
+            if not isinstance(tags, list):
+                raise web.HTTPBadRequest(text="tags must be a list")
+            tags = list(dict.fromkeys(" ".join(str(x).split()) for x in tags if TAG.fullmatch(" ".join(str(x).split()))))[:12]
+            if not mark and not body.get("note") and not tags:
                 self.reviews.pop(eid, None)
                 try:
                     await self.kv.delete(key)
                 except Exception:  # noqa: BLE001
                     pass
                 return web.json_response({})
-            doc = {"mark": mark, "note": str(body.get("note", ""))[:500],
+            doc = {"mark": mark, "note": str(body.get("note", ""))[:500], "tags": tags,
                    "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             await self.kv.put(key, json.dumps(doc).encode())
             self.reviews[eid] = doc
@@ -1251,6 +1276,169 @@ class Console:
                 self.vkv = await self.js.create_key_value(bucket=self.cfg.verify_kv, history=10,
                                                           description="cvkit-verify settings (model, rules)")
             return self.vkv
+
+        # -- plain-English rules and MCP ----------------------------------------------------------------
+        def tool_ctx(req) -> dict:
+            us = self.user_sites(req)
+            cams = [{"site": c["site"], "camera": c["camera"], "name": names.label(self.names, c["site"], c["camera"])}
+                    for c in self.cameras() if us is None or c["site"] in us]
+            subs = [{"site": s["site"], "name": s["name"], "kind": s["kind"], "description": s.get("description", "")}
+                    for s in self.subjects.values() if us is None or s["site"] in us]
+            return {"cameras": cams, "subjects": subs}
+
+        async def rules_now() -> tuple[list[dict], int]:
+            try:
+                if self.vkv is None:
+                    raise LookupError
+                e = await self.vkv.get("rules")
+                return json.loads(e.value), e.revision
+            except Exception:  # noqa: BLE001
+                try:
+                    return json.loads(dump_rules(parse_rules(json.dumps(self.cfg.config_rules)))), 0
+                except (ValueError, TypeError):
+                    return [], 0
+
+        async def rules_save(rules: list[dict], rev: int) -> int:
+            await verify_kv()
+            try:
+                return await self.vkv.update("rules", dump_rules(parse_rules(json.dumps(rules))), last=rev)
+            except Exception:  # noqa: BLE001  changed meanwhile, or not created yet
+                if rev == 0:
+                    try:
+                        return await self.vkv.create("rules", dump_rules(parse_rules(json.dumps(rules))))
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise LookupError("rules changed") from None
+
+        @r.post("/api/rules/draft")
+        async def draft_rules(req):
+            key = os.environ.get("OPENROUTER_API_KEY", "")
+            if not key:
+                raise web.HTTPServiceUnavailable(text="plain-English rules need an OpenRouter key on this console "
+                                                      "(OPENROUTER_API_KEY)")
+            body = await req.json()
+            text = " ".join(str(body.get("text", "")).split())
+            if not text:
+                raise web.HTTPBadRequest(text="say what you want to be alerted about")
+            current = body.get("rules")
+            if not isinstance(current, list):
+                current = (await rules_now())[0]
+            try:
+                current = json.loads(dump_rules(parse_rules(json.dumps(current))))
+                res = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: ruletools.draft(key, self.cfg.assist_model, text, current, tool_ctx(req)))
+            except (ValueError, TypeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            except Exception as ex:  # noqa: BLE001  network
+                raise web.HTTPBadGateway(text=f"the model couldn't be asked: {type(ex).__name__}") from None
+            log.info("rules draft (%s, $%.4f): %r -> %s", self.cfg.assist_model, res["cost"], text[:120],
+                     "; ".join(res["changes"]) or "no change")
+            return web.json_response(res)
+
+        @r.post("/api/mcp")
+        async def mcp(req):
+            try:
+                body = await req.json()
+            except ValueError:
+                return web.json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            batch = body if isinstance(body, list) else [body]
+            out = [x for x in [await ruletools.mcp(b, rules_now, rules_save, tool_ctx(req)) for b in batch
+                               if isinstance(b, dict)] if x is not None]
+            if not out:
+                return web.Response(status=202)
+            return web.json_response(out if isinstance(body, list) else out[0])
+
+        # -- known subjects --------------------------------------------------------------------------------
+        def subj(req) -> tuple[str, dict]:
+            k = f"{req.match_info['site']}.{req.match_info['slug']}"
+            if k not in self.subjects or not self.site_ok(req.match_info["site"]):
+                raise web.HTTPNotFound(text="no such subject")
+            return k, self.subjects[k]
+
+        @r.get("/api/subjects")
+        async def list_subjects(req):
+            us, site = self.user_sites(req), req.query.get("site", "")
+            return web.json_response({"subjects": [
+                {**subjectlib.public(s), "slug": subjectlib.slug(s["name"])} for s in sorted(
+                    self.subjects.values(), key=lambda s: (s["site"], s["name"].lower()))
+                if (us is None or s["site"] in us) and self.site_ok(s["site"]) and (not site or s["site"] == site)],
+                "kinds": list(subjectlib.KINDS)})
+
+        @r.get("/api/subjects/{site}/{slug}/ref/{n}")
+        async def subject_ref(req):
+            _, s = subj(req)
+            try:
+                ref = s["refs"][int(req.match_info["n"])]
+            except (ValueError, IndexError):
+                raise web.HTTPNotFound(text="no such picture") from None
+            import base64
+            return web.Response(body=base64.b64decode(ref["jpeg_b64"]), content_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=3600"})
+
+        @r.put("/api/subjects/{site}/{slug}")
+        async def put_subject(req):
+            k, s = subj(req)
+            body = await req.json()
+            try:
+                new = subjectlib.clean({**s, **{x: body[x] for x in ("kind", "description") if x in body}})
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            await self.subjects_kv.put(k, json.dumps(new).encode())
+            self.subjects[k] = new
+            return web.json_response(subjectlib.public(new))
+
+        @r.delete("/api/subjects/{site}/{slug}")
+        async def del_subject(req):
+            k, s = subj(req)
+            n = req.query.get("ref")
+            if n is not None:      # forget one picture
+                try:
+                    s["refs"].pop(int(n))
+                except (ValueError, IndexError):
+                    raise web.HTTPNotFound(text="no such picture") from None
+                await self.subjects_kv.put(k, json.dumps(s).encode())
+                return web.json_response(subjectlib.public(s))
+            try:
+                await self.subjects_kv.delete(k)
+            except Exception:  # noqa: BLE001
+                pass
+            self.subjects.pop(k, None)
+            log.info("subject %s deleted", k)
+            return web.json_response({})
+
+        @r.post("/api/events/{eid}/subject")
+        async def tag_subject(req):
+            """'This is Bella': keep the box's crop as a reference picture of a (new or known) subject."""
+            eid = req.match_info["eid"]
+            e = self.index.events.get(eid)
+            if e is None:
+                raise web.HTTPNotFound(text="unknown event")
+            body = await req.json()
+            bbox = (e.get("claim") or {}).get("bbox")
+            fam = FAMILY.get((e.get("claim") or {}).get("label", ""), (e.get("verdict") or {}).get("label") or "person")
+            k = subjectlib.key(e["site"], str(body.get("name", "")))
+            old = self.subjects.get(k, {})
+            try:
+                doc = subjectlib.clean({**old, "site": e["site"], "name": body.get("name", ""),
+                                        "kind": body.get("kind") or old.get("kind") or fam,
+                                        "description": body.get("description", old.get("description", ""))})
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            jpeg = await self.snapshot(eid)
+            if jpeg is None or not bbox:
+                raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
+            crop = await asyncio.get_running_loop().run_in_executor(None, subjectlib.ref_crop, jpeg, bbox)
+            doc = subjectlib.add_ref(doc, eid, crop)
+            await self.subjects_kv.put(k, json.dumps(doc).encode())
+            self.subjects[k] = doc
+            rv = dict(self.reviews.get(eid) or {"mark": "", "note": ""})
+            rv["tags"] = list(dict.fromkeys([*rv.get("tags", []), doc["name"]]))[:12]
+            rv["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            await self.kv.put(eid, json.dumps(rv).encode())
+            self.reviews[eid] = rv
+            log.info("event %s tagged as subject %s (%d picture(s))", eid, k, len(doc["refs"]))
+            return web.json_response({"subject": {**subjectlib.public(doc), "slug": subjectlib.slug(doc["name"])},
+                                      "review": rv})
 
         @r.get("/api/cloud")
         async def get_cloud(_):
@@ -1598,7 +1786,7 @@ class Console:
                     site = (self.index.events.get(eid) or {}).get("site", site or "?")
                 if site and site not in us:
                     raise web.HTTPNotFound(text="no such site here")
-                if req.path.startswith(("/api/storage", "/api/rules", "/api/cloud", "/api/devices")) and req.method != "GET":
+                if req.path.startswith(("/api/storage", "/api/rules", "/api/cloud", "/api/devices", "/api/mcp")) and req.method != "GET":
                     raise web.HTTPForbidden(text="settings for every site are for owners of every site")
             return await handler(req)
 
