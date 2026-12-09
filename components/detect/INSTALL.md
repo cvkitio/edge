@@ -516,6 +516,13 @@ Limits we know of:
   source port Neolink advertises) and not from the node itself with hostNetwork. Broadcast discovery doesn't
   cross a router either. Put Neolink on a host, or a node interface, in the camera's VLAN; or use
   `discovery = "relay"`, which goes through Reolink's servers.
+- **`discovery = "relay"` works from a pod network** with only the camera's `uid` and outbound UDP: in the
+  same test it found the camera through Reolink's relay in about 3 s (Neolink tries local, remote and map
+  first; with `address` set, local takes no extra time). The stream then passes through Reolink's relay
+  server, so expect more latency and count the bandwidth. `"cellular"` is the same without the local tries.
+- **A refused login is final in Neolink** ("Login credentials were not accepted"): it stops trying that
+  camera rather than retrying, so a wrong password costs one attempt, not a lockout. Restarting the
+  container tries again.
 - **The camera login is the device's own** (usually `admin` and the password set in the app), not the
   Reolink cloud account's email and password.
 - **Unverified:** the energy figures above.
