@@ -243,8 +243,18 @@ def _name(vendor: str, ip: str) -> str:
     return f"{vendor}-{o[-2]}-{o[-1]}" if len(o) == 4 else f"{vendor}-{ip.replace(':', '-')}"
 
 
-def identify(ip: str, user: str, pw: str, fps: int = 10, timeout: float = 3.0) -> Found | None:
-    """Work out the maker and a confirmed sub-stream for one address, or None."""
+def axis_sources(ip: str, user: str, pw: str, timeout: float = 3.0) -> int:
+    """How many image sensors an Axis camera has (multi-sensor P37xx/P47xx models have 2-4).
+
+    ``ImageSource.I<n>`` lists one entry per sensor. ``Image.I<n>`` is no use for this: it also holds
+    view areas and the group (quad) view. Anything unexpected counts as one sensor."""
+    st, body = http_get(ip, "/axis-cgi/param.cgi?action=list&group=ImageSource", user, pw, timeout)
+    n = len(set(re.findall(r"ImageSource\.I(\d+)\.", body))) if st == 200 else 0
+    return max(1, min(n, 8))
+
+
+def identify(ip: str, user: str, pw: str, fps: int = 10, timeout: float = 3.0) -> list[Found]:
+    """Work out the maker and confirmed sub-streams for one address: one per sensor, or none."""
     # Axis: VAPIX lists the resolutions; pick a modest one and ask for a 1 s keyframe interval.
     st, body = http_get(ip, "/axis-cgi/param.cgi?action=list&group=Properties.Image.Resolution,Brand.ProdNbr",
                         user, pw, timeout)
@@ -255,23 +265,32 @@ def identify(ip: str, user: str, pw: str, fps: int = 10, timeout: float = 3.0) -
             path = AXIS_SUB.format(res=r.strip(), fps=fps)
             s, sdp = rtsp_describe(ip, path, user, pw, timeout=timeout)
             if s == 200 and sdp_codec(sdp):
-                return Found(ip, "axis", _name("axis", ip), path, sdp_codec(sdp), model,
-                             main_path="/axis-media/media.amp?videocodec=h264")
+                main = "/axis-media/media.amp?videocodec=h264"
+                found = [Found(ip, "axis", _name("axis", ip), path, sdp_codec(sdp), model, main_path=main)]
+                # Sensor 1 is the camera's default view and keeps the plain name (and its history);
+                # the other sensors of a multi-sensor camera are "<name>-2", "-3", ...
+                for cam in range(2, axis_sources(ip, user, pw, timeout) + 1):
+                    p = f"{path}&camera={cam}"
+                    s, sdp = rtsp_describe(ip, p, user, pw, timeout=timeout)
+                    if s == 200 and sdp_codec(sdp):
+                        found.append(Found(ip, "axis", f"{_name('axis', ip)}-{cam}", p, sdp_codec(sdp), model,
+                                           main_path=f"{main}&camera={cam}"))
+                return found
     # Hikvision: ISAPI device info; channel 102 is the sub-stream, 101 the main stream.
     st, body = http_get(ip, "/ISAPI/System/deviceInfo", user, pw, timeout)
     if st == 200 and "<DeviceInfo" in body:
         model = (re.search(r"<model>(.*?)</model>", body) or [None, ""])[1]
         s, sdp = rtsp_describe(ip, "/Streaming/Channels/102", user, pw, timeout=timeout)
         if s == 200 and sdp_codec(sdp):
-            return Found(ip, "hik", _name("hik", ip), "/Streaming/Channels/102", sdp_codec(sdp), model,
-                         main_path="/Streaming/Channels/101")
+            return [Found(ip, "hik", _name("hik", ip), "/Streaming/Channels/102", sdp_codec(sdp), model,
+                          main_path="/Streaming/Channels/101")]
     # Tapo and other ONVIF cameras: try the usual sub-stream paths.
     for vendor, sub, main in (("tapo", "/stream2", "/stream1"), ("cam", "/live/ch1", "/live/ch0"),
                               ("cam", "/h264Preview_01_sub", "/h264Preview_01_main")):
         s, sdp = rtsp_describe(ip, sub, user, pw, timeout=timeout)
         if s == 200 and sdp_codec(sdp):
-            return Found(ip, vendor, _name(vendor, ip), sub, sdp_codec(sdp), main_path=main)
-    return None
+            return [Found(ip, vendor, _name(vendor, ip), sub, sdp_codec(sdp), main_path=main)]
+    return []
 
 
 def discover(cfg: DiscoverConfig, user: str | None = None, pw: str | None = None) -> list[Found]:
@@ -287,7 +306,8 @@ def discover(cfg: DiscoverConfig, user: str | None = None, pw: str | None = None
     cands -= set(cfg.exclude)
     log.info("discover: %d addresses answer; identifying", len(cands))
     with cf.ThreadPoolExecutor(16) as ex:
-        found = [f for f in ex.map(lambda ip: identify(ip, user, pw, cfg.fps), sorted(cands, key=ipaddress.ip_address)) if f]
+        found = [f for fs in ex.map(lambda ip: identify(ip, user, pw, cfg.fps), sorted(cands, key=ipaddress.ip_address))
+                 for f in fs]
     for f in found:
         log.info("discover: %s %s %s %s", f.name, f.vendor, f.model or "-", f.codec)
     missed = sorted(cands - {f.ip for f in found}, key=ipaddress.ip_address)
