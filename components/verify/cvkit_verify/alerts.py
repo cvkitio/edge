@@ -18,6 +18,12 @@ Rules decide which verified detections become alerts (config [[alert]] tables):
   hours = "18:00-06:30"               # local time window, optional (wraps midnight)
   min_confidence = 0.6                # verifier confidence
   cooldown_s = 300                    # per rule and camera group
+  watch_for = "a possum"              # optional: what the vision model must also see, in plain words
+  subjects = ["Bella", "Max"]         # optional: only when it's one of these known subjects (subjects.py)
+  unknown_only = true                 # optional: only when it's NOT a known subject (a stranger, someone else's dog)
+
+``watch_for``, ``subjects`` and ``unknown_only`` need the cloud check: the vision model answers them in the same
+call that verifies the detection, so a rule with them never fires on a Hailo-only or unverified event.
 
 The config rules seed NATS KV ``cvkit_verify.rules`` (JSON list) the first time the service starts; after
 that the KV copy is the one in force, and cvkit-console edits it. The service reloads it every minute.
@@ -66,6 +72,14 @@ class Rule:
     cooldown_s: float = 300.0
     unverified: bool = True       # also alert when verification was impossible (budget, API down)
     enabled: bool = True
+    watch_for: str = ""           # plain-words condition the vision model checks ("a forest raven")
+    subjects: list[str] = field(default_factory=list)   # only these known subjects
+    unknown_only: bool = False    # only when it isn't any known subject
+
+    @property
+    def needs_model(self) -> bool:
+        """The rule asks something only the cloud check can answer."""
+        return bool(self.watch_for or self.subjects or self.unknown_only)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Rule":
@@ -88,6 +102,11 @@ class Rule:
         r.min_confidence = min(1.0, max(0.0, float(r.min_confidence)))
         r.cooldown_s = max(0.0, float(r.cooldown_s))
         r.unverified, r.enabled = bool(r.unverified), bool(r.enabled)
+        r.watch_for = " ".join(str(r.watch_for or "").split())[:200]
+        r.subjects = [" ".join(str(x).split())[:60] for x in (r.subjects or []) if str(x).strip()]
+        r.unknown_only = bool(r.unknown_only)
+        if r.subjects and r.unknown_only:
+            raise ValueError("a rule can name subjects or be for unknown ones only, not both")
         return r
 
     def to_dict(self) -> dict:
@@ -100,11 +119,28 @@ class Rule:
         t = now.time()
         return a <= t < b if a <= b else (t >= a or t < b)
 
-    def matches(self, camera: str, label: str, confidence: float, verified: bool, now: dt.datetime) -> bool:
+    def applies(self, camera: str, label: str) -> bool:
+        """Could this rule fire for this camera and family (before asking the model anything)?"""
+        return self.enabled and label in self.labels and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
+
+    def matches(self, camera: str, label: str, confidence: float, verified: bool, now: dt.datetime,
+                answers: dict | None = None, subject: str | None = None, checked: bool | None = None) -> bool:
+        """``answers``: rule name -> did the model see ``watch_for``; ``subject``: the known subject it named (or
+        None); ``checked``: the model answered (defaults to ``verified``)."""
         if not self.enabled or (not verified and not self.unverified):
             return False
-        return (label in self.labels and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
-                and (not verified or confidence >= self.min_confidence) and self.in_hours(now))
+        if self.needs_model:
+            if not (verified if checked is None else checked):
+                return False
+            if self.watch_for and not (answers or {}).get(self.name):
+                return False
+            low = (subject or "").lower()
+            if self.subjects and low not in {s.lower() for s in self.subjects}:
+                return False
+            if self.unknown_only and low:
+                return False
+        return (self.applies(camera, label) and (not verified or confidence >= self.min_confidence)
+                and self.in_hours(now))
 
 
 class Alerter:
@@ -121,10 +157,11 @@ class Alerter:
         self.devices: dict[str, dict] = {}    # KV cvkit_push key -> {"token", "platform", "name", ...}
         self.gone: set[str] = set()           # device keys FCM called unregistered; the service deletes them
 
-    def due(self, camera: str, group: str, label: str, confidence: float, verified: bool) -> Rule | None:
+    def due(self, camera: str, group: str, label: str, confidence: float, verified: bool,
+            answers: dict | None = None, subject: str | None = None, checked: bool | None = None) -> Rule | None:
         now = dt.datetime.now(self.tz)
         for r in self.rules:
-            if r.matches(camera, label, confidence, verified, now):
+            if r.matches(camera, label, confidence, verified, now, answers, subject, checked):
                 k = (r.name, group)
                 if time.time() - self.last.get(k, 0) < r.cooldown_s:
                     return None
