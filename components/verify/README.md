@@ -194,10 +194,23 @@ tailnet: the Service is ClusterIP and nas01 proxies it with
   comparison by the vision model, not face recognition: no templates or embeddings are stored, and it is only as good
   as the model's eye on small fisheye crops. Each picture adds input tokens to the call (2 per subject are sent,
   at most 6 subjects).
-- **Finer rules.** A rule can add `watch_for` ("a possum", "a forest raven"), `subjects` (only Bella or Max) or
-  `unknown_only` (a stranger, someone else's dog). The model answers these in the same call that verifies the
-  detection, so they cost nothing extra, but such rules never fire on Hailo-only or unchecked events. The edge
-  detector still needs a broad class for the thing (dog, cat, bird) under Admin > Detection labels.
+- **Don't-alert regulars.** Your own car, a neighbour's car parked there every day, a staff member: in the event,
+  *Draw a box on the picture* (drag round them; the server crops the stored snapshot, not the thumbnail), name them,
+  tick *Don't alert for this one* and save. Rules then skip that subject unless a rule names it in `subjects`, which
+  also silences a parked car the gate keeps firing on. Add more pictures by saving other events under the same name
+  (by day and by night, from another camera). The event shows *Matched: Our car, not alerted* (`suppressed` on the
+  verified event): "matched" is the vision model's "probably", from your pictures. Don't-alert subjects are always
+  among the ones sent with a check. On Hailo-only or unchecked events nothing is recognised, so they alert as before.
+- **Watch for what's described.** A rule can add `watch_for`, a short description ("a delivery van, courier, or
+  someone dropping off a parcel", "a possum"), `subjects` (only Bella or Max) or `unknown_only` (a stranger, someone
+  else's dog). The model answers these in the same call that verifies the detection. The watch phrases of the rules
+  that could fire on that camera at that hour go in the prompt as a numbered list, and the model answers with ids
+  (`"matches": ["w1"]`). With the 8 Dec model that is about 50 input tokens a phrase plus a few output tokens, about
+  $0.00002 a call for two phrases (+10-15%). A `watch_for` rule alerts when the thing *arrives*: not again while
+  the same camera keeps matching it (a parked van), only after the camera hasn't matched it for `rearm_s` (default
+  1800 s). The alert reads "Delivery: white van with green markings, Parking". Such rules never fire on Hailo-only
+  or unchecked events. The edge detector still needs a broad class for the thing (car, truck, person) under Admin >
+  Detection labels.
 - **Plain-English rules.** The Watch rules tab has a box for describing a rule in your own words; a language model
   (the config's `model`, through OpenRouter: the console needs `OPENROUTER_API_KEY`) turns it into rule edits shown
   unsaved in the editor. The same tools are offered over MCP at `POST /api/mcp` (JSON-RPC: `initialize`,

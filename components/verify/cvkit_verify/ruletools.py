@@ -38,8 +38,13 @@ _RULE_PROPS = {
     "min_confidence": {"type": "number", "minimum": 0, "maximum": 1,
                        "description": "Minimum vision-model confidence, usually 0.5-0.7"},
     "cooldown_s": {"type": "number", "minimum": 0, "description": "Seconds before the rule alerts again for the same camera group"},
-    "watch_for": {"type": "string", "description": "Optional plain-words condition the vision model must see, for "
-                  "anything finer than the family: 'a forest raven', 'a possum', 'someone carrying a ladder'"},
+    "watch_for": {"type": "string", "description": "Optional plain-words description the vision model must see, for "
+                  "anything finer than the family: 'a forest raven', 'a possum', 'a delivery van, courier, or someone "
+                  "dropping off a parcel'. One short phrase; 'or' for alternatives. It is added to every check on the "
+                  "rule's cameras, so keep it short."},
+    "rearm_s": {"type": "number", "minimum": 0, "description": "With watch_for: the rule alerts when the thing arrives, "
+                "and again only after the camera hasn't seen it for this many seconds (default 1800, so a parked van "
+                "alerts once)"},
     "subjects": {"type": "array", "items": {"type": "string"},
                  "description": "Optional: alert only when it is one of these known subjects (see list_subjects)"},
     "unknown_only": {"type": "boolean", "description": "Optional: alert only when it is NOT a known subject "
@@ -126,10 +131,15 @@ when they name a person or pet.
 
 - Families: person, vehicle, bicycle, animal. Anything finer (a forest raven, a possum, a delivery van, someone in
   hi-vis) goes in watch_for, in plain words, with the family in labels.
+- "Tell me when a delivery arrives": labels ["vehicle", "person"], watch_for "a delivery van, courier, or someone
+  dropping off a parcel", on the cameras that see the drive or door (all if unsure). Arrival rules keep rearm_s 1800
+  unless the user says how long.
 - Named people or pets: subjects (exact names from list_subjects). "Strangers", "anyone who isn't staff", "dogs that
   aren't ours": unknown_only = true.
 - Times are local; "at night" means about 19:00-06:30 unless the user says otherwise.
 - Keep existing rules unless the user asks to change them. Rule order matters: the first rule that matches alerts.
+- Regulars that should never alert (my car, the neighbour's car, staff) are known subjects with "don't alert" set,
+  done from an event in the console, not a rule: say so if asked.
 - If the request is unclear or impossible, change nothing and say what you need to know."""
 
 

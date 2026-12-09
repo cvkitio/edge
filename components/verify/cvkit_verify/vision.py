@@ -49,7 +49,7 @@ class Claim:
     confidence: float
     bbox: list[float]  # normalised x0, y0, x1, y1
     camera: str = ""
-    # Extra questions from the alert rules (rule name -> what to look for, in plain words) and the site's known
+    # Watch phrases from the alert rules (rule name -> what to look for, in plain words) and the site's known
     # subjects of this family ({"name", "description", "refs": [jpeg bytes]}), answered in the same call.
     questions: dict[str, str] = field(default_factory=dict)
     subjects: list[dict] = field(default_factory=list)
@@ -70,6 +70,7 @@ class Verdict:
     tokens_out: int = 0
     error: str = ""
     answers: dict[str, bool] = field(default_factory=dict)   # rule name -> did the model see its watch_for
+    matches: list[str] = field(default_factory=list)         # the watch phrases it saw
     subject: str | None = None                                 # the known subject it recognised, if any
     detail: str = ""                                           # the specific kind it saw ("forest raven", "possum")
     raw: str = field(default="", repr=False)
@@ -100,17 +101,26 @@ def _data_url(jpeg: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
 
 
-def _qid(i: int) -> str:
-    return f"q{i + 1}"
+def _wid(i: int) -> str:
+    return f"w{i + 1}"
+
+
+def phrases(claim: Claim) -> list[str]:
+    """The distinct watch phrases of the claim's rules, in rule order (two rules with one phrase ask it once)."""
+    return list(dict.fromkeys(" ".join(q.split()) for q in claim.questions.values() if q and q.strip()))
 
 
 def extras(claim: Claim) -> tuple[str, list[dict]]:
-    """The prompt text and reference images for the rule questions and known subjects, if any."""
+    """The prompt text and reference images for the rules' watch phrases and the known subjects, if any.
+
+    Kept short on purpose: it rides on every check of a camera the rules cover, so each phrase is one line and the
+    model answers with ids ("w1"), not the phrases."""
     text, images = [], []
-    if claim.questions:
-        text.append("Also answer these yes/no questions about the main object in the box, in \"checks\" "
-                    "(true only when you can actually see it):")
-        text += [f'- {_qid(i)}: is it {q}?' for i, q in enumerate(claim.questions.values())]
+    ws = phrases(claim)
+    if ws:
+        text.append('Watch list: which of these does the picture show, in or right around the box? Put their ids in '
+                    '"matches" (only what you can actually see; [] if none), not in the description.')
+        text += [f"- {_wid(i)}: {w}" for i, w in enumerate(ws)]
     if claim.subjects:
         text.append("These are known subjects at this site. The pictures after image 2 show them, in this order. "
                     "If the main object in the box is one of them, put that exact name in \"subject\"; if it is not, "
@@ -123,9 +133,8 @@ def extras(claim: Claim) -> tuple[str, list[dict]]:
             images += [{"type": "image_url", "image_url": {"url": _data_url(r)}} for r in refs]
             n += len(refs)
     if text:
-        text.append('Add to the JSON: "detail": "<the specific kind you see, e.g. forest raven, possum, labrador>"'
-                    + (', "checks": {' + ", ".join(f'"{_qid(i)}": true|false' for i in range(len(claim.questions))) + "}"
-                       if claim.questions else "")
+        text.append('Add to the JSON: "detail": "<the specific kind you see, e.g. forest raven, possum, white van>"'
+                    + (', "matches": ["w1", ...]' if ws else "")
                     + (', "subject": "<name>"|null' if claim.subjects else "") + ".")
     return "\n".join(text), images
 
@@ -166,10 +175,18 @@ def parse(model: str, text: str, claim: Claim | None = None) -> Verdict:
                     confidence=float(d.get("confidence") or 0), description=str(d.get("description", ""))[:300],
                     detail=str(d.get("detail") or "")[:80], raw=text)
         if claim is not None:
-            checks = d.get("checks") if isinstance(d.get("checks"), dict) else {}
-            for i, name in enumerate(claim.questions):
-                a = checks.get(_qid(i))
-                v.answers[name] = a is True or (isinstance(a, str) and a.strip().lower() in ("true", "yes"))
+            ws = phrases(claim)
+            got = d.get("matches")
+            got = [got] if isinstance(got, str) else got if isinstance(got, list) else []
+            seen = set()
+            for g in got:   # ids as asked; the phrase itself (or "W1") from a model that ignored that
+                g = " ".join(str(g).split()).lower()
+                for i, w in enumerate(ws):
+                    if g in (_wid(i), w.lower()):
+                        seen.add(w)
+            v.matches = [w for w in ws if w in seen]
+            for name, q in claim.questions.items():
+                v.answers[name] = " ".join(str(q).split()) in seen
             subj = d.get("subject")
             known = {s["name"].lower(): s["name"] for s in claim.subjects}
             v.subject = known.get(str(subj).strip().lower()) if isinstance(subj, str) else None

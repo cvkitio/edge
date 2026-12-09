@@ -250,12 +250,17 @@ class Verifier:
     def extras(self, doc: dict) -> tuple[dict[str, str], list[dict]]:
         """What the rules want the model to look for on this camera, and the site's known subjects of this family."""
         fam = vision.FAMILY.get(doc["label"], doc["label"])
+        now = dt.datetime.now(self.alerter.tz)
         rules = [r for r in self.alerter.rules if r.applies(doc["camera"], fam)]
-        questions = {r.name: r.watch_for for r in rules if r.watch_for}
+        # Watch phrases ride on every check, so only those of rules that could fire here and now (camera, family,
+        # hours): a "delivery" rule on the parking camera costs nothing on the back-deck camera.
+        questions = {r.name: r.watch_for for r in rules if r.watch_for and r.in_hours(now)}
         subs = []
         mode = self.cfg.identify
-        if mode == "always" or (mode == "rules" and any(r.subjects or r.unknown_only for r in rules)):
-            for s in subjectlib.for_check(getattr(self, "subjects", []), doc["site"], fam):
+        known = getattr(self, "subjects", [])
+        if mode == "always" or (mode == "rules" and (any(r.subjects or r.unknown_only for r in rules)
+                                                    or subjectlib.ignored(known, doc["site"]))):
+            for s in subjectlib.for_check(known, doc["site"], fam):
                 refs = []
                 for r in s["refs"][-subjectlib.REFS_PER_CHECK:]:
                     try:
@@ -380,13 +385,18 @@ class Verifier:
         except Exception:  # noqa: BLE001  a measurement; never let it take the service down
             log.exception("shadow check of %s failed", rep.get("event_id"))
 
-    def verified_doc(self, group: str, d: dict, rep: dict, v: vision.Verdict | None, status: str, reason: str) -> dict:
+    @staticmethod
+    def verdict_doc(v: vision.Verdict | None) -> dict | None:
+        if not (v and v.ok):
+            return None
+        return {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
+                "description": v.description, "detail": v.detail or None, "subject": v.subject,
+                "checks": v.answers or None, "matches": v.matches or None}
+
+    def verified_doc(self, group: str, d: dict, rep: dict, v: vision.Verdict | None, status: str, reason: str,
+                     suppressed: dict | None = None) -> dict:
         ok = bool(v and v.ok)
-        verdict = None
-        if ok:
-            verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                       "description": v.description, "detail": v.detail or None, "subject": v.subject,
-                       "checks": v.answers or None}
+        verdict = self.verdict_doc(v)
         return {"schema": "cvkit.verified.v1", "event_id": d["event_id"], "site": d["site"],
                 "camera": d["camera"], "edge": d.get("edge"), "ts": d["ts"],
                 "verified_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
@@ -398,45 +408,57 @@ class Verifier:
                 # the call's cost sits on the event that was sent; events deduped onto it cost nothing extra
                 "cost": round(v.cost, 6) if (v and d is rep) else 0,
                 "latency_s": round(v.seconds, 2) if v else None, "group": group,
-                "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot")}
+                "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot"),
+                # why a real detection that matched a rule didn't alert (a don't-alert subject, a watch phrase
+                # still there from earlier, the rule's cooldown); None when it alerted or no rule matched
+                "suppressed": suppressed}
 
     async def publish(self, js, group: str, docs: list[dict], rep: dict, v: vision.Verdict | None,
                       status: str, reason: str, jpeg: bytes | None) -> None:
         real = v.real if (v and v.ok) else None
         label = v.label if (v and v.ok) else vision.FAMILY.get(rep["label"], rep["label"])
-        verdict = None
-        if v and v.ok:
-            verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                       "description": v.description, "detail": v.detail or None, "subject": v.subject,
-                       "checks": v.answers or None}
+        verdict = self.verdict_doc(v)
+        hailo = status == "hailo"
+        conf = (v.confidence if (v and v.ok)
+                else float(rep.get("max_confidence") or rep.get("confidence") or 0) if hailo else 0.0)
+        rule, why = None, None
+        if real is not False:
+            # Decide before publishing the verified events, so they can say why they didn't alert.
+            # Hailo-only counts as a decision (rules match on the Tier 1 score), not as "couldn't verify".
+            rule, why = self.alerter.decide(
+                rep["camera"], group, label, conf, status == "verified" or hailo,
+                answers=v.answers if (v and v.ok) else None, subject=v.subject if (v and v.ok) else None,
+                checked=status == "verified", site=rep["site"],
+                ignored=subjectlib.ignored(getattr(self, "subjects", []), rep["site"]))
         for d in docs:
-            out = self.verified_doc(group, d, rep, v, status, reason)
+            out = self.verified_doc(group, d, rep, v, status, reason, why)
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),
                              headers={"Nats-Msg-Id": f"{d['event_id']}:verified"})
         self.stats["dropped" if real is False else "kept"] += len(docs)
         if real is False:
             log.info("%s %s rejected: %s", rep["camera"], rep["label"], v.description if v else "")
             return
-        hailo = status == "hailo"
-        conf = (v.confidence if (v and v.ok)
-                else float(rep.get("max_confidence") or rep.get("confidence") or 0) if hailo else 0.0)
-        # Hailo-only counts as a decision (rules match on the Tier 1 score), not as "couldn't verify".
-        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified" or hailo,
-                                answers=v.answers if (v and v.ok) else None, subject=v.subject if (v and v.ok) else None,
-                                checked=status == "verified")
         if not rule:
+            if why and why["by"] != "cooldown":
+                self.stats["suppressed"] += 1
+                log.info("%s %s not alerted: %s", rep["camera"], label, json.dumps(why))
             return
         cams = sorted({d["camera"] for d in docs})
         shown = [names.label(getattr(self, "names", {}), rep["site"], c) for c in cams]
         what = (v.subject or v.detail) if (v and v.ok and (v.subject or v.detail)) else label
-        title = f"cvkit {rep['site']}: {what} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
+        matched = [w for w in (v.matches if (v and v.ok) else []) if w == " ".join(rule.watch_for.split())]
+        if matched:
+            # "Delivery: white van with green markings, Parking": the rule says what it means, the model what it saw
+            title = f"{rule.name}: {(v.detail or v.description or matched[0]).rstrip('.')}, {', '.join(shown)}"
+        else:
+            title = f"cvkit {rep['site']}: {what} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
         text = (v.description if (v and v.ok) else
                 f"Hailo saw {rep['label']} ({conf:.0%})" if hailo else f"Tier 1 saw {rep['label']} ({reason})")
         local = dt.datetime.fromisoformat(rep["ts"]).astimezone(self.alerter.tz).strftime("%H:%M:%S")
         text = f"{local} {text}"
         alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": rep["site"], "cameras": cams, "camera_names": shown,
-                 "label": label, "status": status, "text": text, "event_id": rep["event_id"], "ts": rep["ts"],
-                 "snapshot": rep.get("snapshot"), "verdict": verdict}
+                 "label": label, "status": status, "title": title, "text": text, "event_id": rep["event_id"], "ts": rep["ts"],
+                 "snapshot": rep.get("snapshot"), "verdict": verdict, "matched": matched[0] if matched else None}
         sinks = await asyncio.to_thread(self.alerter.push, title, text, jpeg, alert)
         alert["sinks"] = sinks
         await js.publish(f"alerts.{rep['site']}.{rep['camera']}", json.dumps(alert).encode(),

@@ -216,6 +216,14 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .assist { display: grid; gap: 8px; margin-bottom: 14px; }
 .assist textarea { width: 100%; }
 .rule .model-note { font-size: 12.5px; color: var(--ink-2); }
+.pill.quiet { background: var(--surface-2); color: var(--ink-2); }
+/* drawing a box around a regular on the event's snapshot */
+.draw-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.draw-layer[hidden] { display: none; }
+.draw-box { position: absolute; border: 2px solid #3fb6ff; background: rgba(63,182,255,.15); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
+.draw-box[hidden] { display: none; }
+.draw-hint { position: absolute; left: 8px; top: 8px; background: rgba(10,12,16,.75); color: #fff; font-size: 12.5px; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+.suppressed { font-size: 13px; background: var(--surface-2); border-radius: 8px; padding: 6px 10px; }
 </style>
 </head>
 <body>
@@ -436,6 +444,8 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <div class="detail">
     <div class="media">
       <img id="d-img" alt="">
+      <div class="draw-layer" id="d-draw" hidden aria-label="Drag a box around the person or vehicle"><span class="draw-hint">Drag a box around them</span></div>
+      <div class="draw-box" id="d-draw-box" hidden></div>
       <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
       <video id="d-video" controls playsinline hidden></video>
       <div class="muted" id="d-clip-note"></div>
@@ -444,6 +454,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       <div class="row" id="d-pills"></div>
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
+      <div class="suppressed" id="d-suppressed" hidden></div>
       <dl class="kv" id="d-kv"></dl>
       <div class="row"><button class="btn reviewer-up" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
@@ -460,10 +471,15 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
         <div class="row"><input id="d-tag" placeholder="Add a tag: staff, delivery, forest raven..." maxlength="40" style="flex:1;min-width:160px" aria-label="Add a tag">
           <button class="btn" id="d-tag-add">Add</button></div>
         <div class="owner-only" style="margin-top:10px">
-          <div class="muted" style="font-size:13px;margin-bottom:4px">This is... <span style="font-size:12px">(keeps the box as a picture of a known subject)</span></div>
+          <div class="muted" style="font-size:13px;margin-bottom:4px">This is... <span style="font-size:12px">(keeps the box as a picture of a known subject;
+            an existing name adds another picture, e.g. at night)</span></div>
           <div class="row"><input id="d-subj" list="subj-names" placeholder="Name: Sam, Bella, the red ute" maxlength="60" style="flex:1;min-width:140px" aria-label="Known subject name">
             <select id="d-subj-kind" aria-label="Kind"><option value="">kind</option><option>person</option><option>animal</option><option>vehicle</option><option>bicycle</option></select></div>
           <input id="d-subj-desc" placeholder="Describe them (optional): black labrador, red collar" maxlength="200" style="width:100%;margin-top:6px" aria-label="Description">
+          <div class="row" style="margin-top:6px"><button class="btn" id="d-draw-go" type="button">Draw a box on the picture</button>
+            <span class="muted" id="d-draw-note" style="font-size:12.5px">Uses the detector's box unless you draw one.</span></div>
+          <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:14px"><input type="checkbox" id="d-subj-ignore" style="margin-top:3px">
+            <span>Don't alert for this one (a regular: my car, a neighbour's car, staff)</span></label>
           <div class="row" style="margin-top:6px"><button class="btn" id="d-subj-save">Save as known subject</button></div>
           <datalist id="subj-names"></datalist>
         </div>
@@ -593,8 +609,19 @@ function whoTags(e) {
   const bits = [];
   if (v.subject) bits.push(`<span class="tag subject" title="Recognised known subject">${esc(v.subject)}</span>`);
   else if (v.detail) bits.push(`<span class="tag" title="What the model saw">${esc(v.detail)}</span>`);
+  if (e.suppressed && e.suppressed.by !== "cooldown") bits.push(`<span class="chip" title="${esc(suppressedText(e))}">not alerted</span>`);
   tags.filter(x => x !== v.subject).forEach(x => bits.push(`<span class="chip">${esc(x)}</span>`));
   return bits.length ? `<div class="tags">${bits.join("")}</div>` : "";
+}
+// why a real detection that matched a rule didn't alert (cvkit-verify's "suppressed")
+function suppressedText(e) {
+  const s = e.suppressed; if (!s) return "";
+  if (s.by === "subject") return `Matched: ${s.subject}, not alerted. ${s.subject} is a known subject set to "don't alert". ` +
+    `"Matched" means the vision model thinks it probably is ${s.subject}, from your pictures: it is not face or number-plate recognition.`;
+  if (s.by === "seen") return `Not alerted: "${s.rule}" already matched on this camera ${Math.round(s.since_s / 60)} min before ` +
+    `(still there, e.g. a parked van). It alerts again once the camera hasn't matched it for the rule's quiet time.`;
+  if (s.by === "cooldown") return `Not alerted: "${s.rule}" alerted for this camera group recently (cooldown).`;
+  return "";
 }
 async function loadEvents(reset) {
   if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
@@ -647,15 +674,18 @@ function openEvent(id) {
   $("#d-img").src = "api/snapshot/" + encodeURIComponent(id);
   const v = e.verdict || {};
   $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
-    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
+    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "") +
+    (e.suppressed && e.suppressed.by === "subject" ? `<span class="pill quiet">not alerted: ${esc(e.suppressed.subject)}</span>` : "");
   $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera_name || e.camera}`;
   $("#d-desc").textContent = v.description || e.reason || "";
+  $("#d-suppressed").textContent = suppressedText(e); $("#d-suppressed").hidden = !e.suppressed;
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
       : e.status === "hailo" ? `${e.reason === "cloud credit used up" ? "cloud credit used up" : "cloud off"}: the Hailo decided` : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
     ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
       `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
     ["Recognised as", v.subject || ""], ["What it is", v.detail || ""],
+    ["Watch list", v.matches && v.matches.length ? "saw " + v.matches.join("; ") : v.checks ? "none of the rules' phrases" : ""],
     ["Rule checks", v.checks ? Object.entries(v.checks).map(([k, x]) => `${k}: ${x ? "yes" : "no"}`).join(", ") : ""],
     ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
@@ -666,6 +696,7 @@ function openEvent(id) {
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
   drawTags(); $("#d-tag").value = ""; $("#d-subj").value = v.subject || ""; $("#d-subj-desc").value = ""; $("#d-subj-kind").value = "";
+  $("#d-subj-ignore").checked = false; stopDraw(true);
   if (ME.role === "owner") loadSubjectNames(e.site);
   $("#dlg").showModal();
 }
@@ -708,20 +739,56 @@ $("#d-tag").onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); a
 let SUBJ = [];
 async function loadSubjectNames(site) {
   try { SUBJ = (await api("api/subjects?site=" + encodeURIComponent(site))).subjects; } catch (e) { SUBJ = []; }
-  $("#subj-names").innerHTML = SUBJ.map(s => `<option value="${esc(s.name)}">${esc(s.kind)}${s.description ? ": " + esc(s.description) : ""}</option>`).join("");
+  $("#subj-names").innerHTML = SUBJ.map(s => `<option value="${esc(s.name)}">${esc(s.kind)}${s.description ? ": " + esc(s.description) : ""}${s.ignore ? " (no alerts)" : ""}</option>`).join("");
 }
+// draw a box on the snapshot (fractions of the picture, so the server crops the stored full-size snapshot)
+let DRAWN = null, dragFrom = null;
+function stopDraw(clear) {
+  $("#d-draw").hidden = true; $("#d-draw-go").textContent = DRAWN && !clear ? "Draw again" : "Draw a box on the picture";
+  if (clear) { DRAWN = null; $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Uses the detector's box unless you draw one."; }
+  if (!$("#d-img").hidden && !DRAWN) $("#d-clip").hidden = false;   // the play button would sit on the box
+}
+function placeBox(b) {
+  const img = $("#d-img"), el = $("#d-draw-box");
+  Object.assign(el.style, {left: img.offsetLeft + b[0] * img.clientWidth + "px", top: img.offsetTop + b[1] * img.clientHeight + "px",
+    width: (b[2] - b[0]) * img.clientWidth + "px", height: (b[3] - b[1]) * img.clientHeight + "px"});
+  el.hidden = false;
+}
+function ptr(ev) {
+  const r = $("#d-img").getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))];
+}
+const boxOf = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+$("#d-draw-go").onclick = () => {
+  showSnapshot(); $("#d-clip").hidden = true; $("#d-draw").hidden = false;
+  $("#d-img").scrollIntoView({block: "nearest"});   // the button sits below the picture on a phone, beside it on a desk
+  $("#d-draw-note").textContent = "Drag on the picture around the person or vehicle.";
+};
+$("#d-draw").onpointerdown = ev => { ev.preventDefault(); $("#d-draw").setPointerCapture(ev.pointerId); dragFrom = ptr(ev); placeBox(boxOf(dragFrom, dragFrom)); };
+$("#d-draw").onpointermove = ev => { if (dragFrom) placeBox(boxOf(dragFrom, ptr(ev))); };
+$("#d-draw").onpointerup = ev => {
+  if (!dragFrom) return;
+  const b = boxOf(dragFrom, ptr(ev)); dragFrom = null;
+  if (b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01) { $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Too small: drag around the whole of them."; return; }
+  DRAWN = b.map(x => Math.round(x * 10000) / 10000); placeBox(DRAWN); stopDraw(false);
+  $("#d-draw-note").textContent = "Your box is used for the picture.";
+};
 $("#d-subj-save").onclick = async () => {
   const name = $("#d-subj").value.trim();
   if (!name) { $("#d-saved").textContent = "Give the subject a name."; return; }
   const body = {name};
   if ($("#d-subj-kind").value) body.kind = $("#d-subj-kind").value;
   if ($("#d-subj-desc").value.trim()) body.description = $("#d-subj-desc").value.trim();
+  if (DRAWN) body.bbox = DRAWN;
+  const known = SUBJ.find(s => s.name.toLowerCase() === name.toLowerCase());
+  if ($("#d-subj-ignore").checked || !known) body.ignore = $("#d-subj-ignore").checked;   // unticked leaves a known one as it was
   try {
     const d = await api(`api/events/${encodeURIComponent(current.event_id)}/subject`, {method: "POST",
       headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     current.review = d.review; drawTags();
-    $("#d-saved").textContent = `Saved as ${d.subject.name} (${d.subject.refs.length} picture${d.subject.refs.length > 1 ? "s" : ""}). New detections are compared with it.`;
-    loadSubjectNames(current.site);
+    $("#d-saved").textContent = `Saved as ${d.subject.name} (${d.subject.refs.length} picture${d.subject.refs.length > 1 ? "s" : ""}). New detections are compared with it` +
+      (d.subject.ignore ? `; it won't alert when the model thinks it's ${d.subject.name}.` : ".");
+    stopDraw(true); loadSubjectNames(current.site);
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 };
 // the clip plays in the snapshot's place; showSnapshot puts the still back
@@ -780,7 +847,7 @@ $("#d-debug").onclick = () => {
 };
 $("#dlg-close").onclick = () => $("#dlg").close();
 $("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
-$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
+$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); stopDraw(true); });
 
 // ---- what happened (edge debug timeline)
 let DBG = null;
@@ -1080,14 +1147,16 @@ function ruleCard(r, i) {
       <label>Cooldown (minutes)<input type="number" min="0" step="1" data-k="cooldown" value="${Math.round(r.cooldown_s / 60)}"></label>
     </div>
     <div class="fields">
-      <label>Only when it is (optional, checked by the vision model)<input data-k="watch_for" maxlength="200" value="${esc(r.watch_for || "")}" placeholder="a possum, a forest raven, someone in hi-vis"></label>
+      <label>Watch for, described (optional, checked by the vision model)<input data-k="watch_for" maxlength="200" value="${esc(r.watch_for || "")}" placeholder="a delivery van or courier, a possum, someone in hi-vis"></label>
+      <label>Alert again once it's been gone for (minutes, with Watch for)<input type="number" min="0" step="1" data-k="rearm" value="${Math.round((r.rearm_s ?? 1800) / 60)}"></label>
       <label>Only these known subjects (comma separated)<input data-k="subjects" list="subj-all" value="${esc((r.subjects || []).join(", "))}" placeholder="Bella, Max"></label>
     </div>
     <div class="checks"><label><input type="checkbox" data-k="unknown_only" ${r.unknown_only ? "checked" : ""}>
       Only when it isn't a known subject (a stranger, someone else's dog)</label>
       <label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
       Also alert when the model couldn't check (budget used, API down)</label></div>
-    ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on Hailo-only or unchecked events.</div>` : ""}`;
+    ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on Hailo-only or unchecked events.</div>` : ""}
+    ${r.watch_for ? `<div class="model-note">Alerts when it arrives: not again while the camera keeps seeing it (a parked van), only after it's been gone for the time above.</div>` : ""}`;
   el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
   return el;
 }
@@ -1100,7 +1169,7 @@ function collect() {
       cameras: g("cameras").value.split(",").map(s => s.trim()).filter(Boolean),
       hours: from && to ? `${from}-${to}` : "", min_confidence: parseFloat(g("min_confidence").value || "0"),
       cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked,
-      watch_for: g("watch_for").value.trim(), subjects: g("subjects").value.split(",").map(s => s.trim()).filter(Boolean),
+      watch_for: g("watch_for").value.trim(), rearm_s: 60 * parseFloat(g("rearm").value || "0"), subjects: g("subjects").value.split(",").map(s => s.trim()).filter(Boolean),
       unknown_only: g("unknown_only").checked};
   });
 }
@@ -1139,7 +1208,7 @@ $("#assist-go").onclick = async () => {
   finally { $("#assist-go").disabled = false; }
 };
 $("#rule-add").onclick = () => { collect(); rules.push({name: "new rule " + (rules.length + 1), labels: ["person"], cameras: ["*"],
-  hours: "", min_confidence: 0.6, cooldown_s: 300, unverified: true, enabled: true}); drawRules(); };
+  hours: "", min_confidence: 0.6, cooldown_s: 300, rearm_s: 1800, unverified: true, enabled: true}); drawRules(); };
 $("#rule-save").onclick = async () => {
   collect();
   try {
@@ -1274,10 +1343,12 @@ async function loadSubjects() {
   const list = $("#subj-list");
   if (!d.subjects.length) { list.innerHTML = `<div class="card empty">No known subjects at ${esc(site)} yet. Open an event and use <strong>This is...</strong></div>`; return; }
   list.innerHTML = d.subjects.map(s => `<div class="card subj" data-slug="${esc(s.slug)}">
-    <div class="row" style="justify-content:space-between"><strong>${esc(s.name)}</strong>
+    <div class="row" style="justify-content:space-between"><span><strong>${esc(s.name)}</strong>${s.ignore ? ` <span class="pill quiet">no alerts</span>` : ""}</span>
       <span class="row" style="gap:6px"><select data-f="kind" aria-label="Kind">${d.kinds.map(k => `<option ${k === s.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
       <button class="btn" data-del-subj>Delete</button></span></div>
     <input data-f="description" value="${esc(s.description || "")}" placeholder="Description the model reads: black labrador, red collar" maxlength="200" aria-label="Description">
+    <label class="row" style="gap:6px;font-size:14px"><input type="checkbox" data-f="ignore" ${s.ignore ? "checked" : ""}> Don't alert for this one
+      <span class="muted" style="font-size:12.5px">(unless a rule names it; the model's "probably", not face recognition)</span></label>
     <div class="refs">${s.refs.map((r, i) => `<figure><img loading="lazy" alt="${esc(s.name)} picture ${i + 1}" title="${esc(fmtTime(r.at))}"
       src="api/subjects/${encodeURIComponent(site)}/${encodeURIComponent(s.slug)}/ref/${i}?t=${encodeURIComponent(r.at || "")}">
       <button class="btn" data-del-ref="${i}" aria-label="Forget this picture">×</button></figure>`).join("")
@@ -1289,7 +1360,8 @@ async function loadSubjects() {
     const slug = el.dataset.slug, name = el.querySelector("strong").textContent;
     el.querySelector("[data-save-subj]").onclick = async () => {
       try { await api(base(slug), {method: "PUT", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({kind: el.querySelector('[data-f="kind"]').value, description: el.querySelector('[data-f="description"]').value})});
+        body: JSON.stringify({kind: el.querySelector('[data-f="kind"]').value, description: el.querySelector('[data-f="description"]').value,
+          ignore: el.querySelector('[data-f="ignore"]').checked})});
         $("#subj-msg").textContent = `Saved ${name}.`; } catch (err) { $("#subj-msg").textContent = "Not saved: " + err.message; }
     };
     el.querySelector("[data-del-subj]").onclick = async () => {
