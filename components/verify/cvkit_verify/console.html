@@ -318,6 +318,10 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <section id="health" hidden>
     <div id="h-leafs-wrap"><h2>Edge links</h2>
     <div class="card scroll"><table id="h-leafs"></table></div></div>
+    <h2>Detection queue</h2>
+    <p class="muted">Cameras waiting for a detector keep their frames and are checked in turn, a little late. Frames are
+      skipped only when a camera's backlog fills (20 s by default): that is the "skipped" column.</p>
+    <div class="card scroll"><table id="h-queue"></table></div>
     <h2>emd agents</h2>
     <div class="card scroll"><table id="h-agents"></table></div>
     <h2>Cameras (Hailo detector)</h2>
@@ -1023,6 +1027,18 @@ async function loadHealth() {
   $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
   $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
   $("#h-stale-sum").parentElement.hidden = !stale.length;
+  const qs = d.queues || [];
+  $("#h-queue").innerHTML = `<tr><th>Site</th><th>Edge box</th><th class="num">Detectors busy</th><th class="num">Cameras queued</th>
+      <th class="num">Longest wait</th><th class="num">Frames queued</th><th class="num">Skipped</th><th>Behind</th></tr>` +
+    (qs.map(q => `<tr><td>${esc(q.site)}</td><td>${esc(q.edge)}${q.age_s > 120 ? ` <span class="pill unverified">no heartbeat ${Math.round(q.age_s / 60)} min</span>` : ""}</td>
+       <td class="num">${q.busy ?? "?"}/${q.slots ?? "?"}</td>
+       <td class="num"><span class="pill ${q.waiting ? "unverified" : "real"}">${q.waiting}</span></td>
+       <td class="num">${q.waiting ? `${q.oldest_wait_s} s` : "–"}</td>
+       <td class="num">${(q.backlog_frames || 0).toLocaleString()}</td>
+       <td class="num">${q.dropped == null ? `<span class="muted" title="this edge box predates the queue">n/a</span>`
+         : `<span class="pill ${q.dropped ? "alert" : "real"}">${q.dropped.toLocaleString()}</span>`}</td>
+       <td>${q.behind.map(b => `${esc(camName(q.site, b.camera))} <span class="muted">${b.s} s</span>`).join(", ") || `<span class="muted">none</span>`}</td></tr>`).join("")
+      || `<tr><td colspan="8" class="muted">No detector heartbeat yet.</td></tr>`);
   $("#h-agents").innerHTML = `<tr><th>Edge box</th><th>Cameras</th><th class="num">Motion events</th></tr>` +
     (d.agents.map(a => a.error ? `<tr><td>${esc(a.edge)}</td><td colspan="2"><span class="pill unverified">unreachable</span> <span class="muted">${esc(a.error)}</span></td></tr>` :
       `<tr><td>${esc(a.edge)}</td><td><span class="pill ${a.connected === a.total ? "real" : a.connected ? "unverified" : "alert"}">${a.connected}/${a.total} connected</span></td>
