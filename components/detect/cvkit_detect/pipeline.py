@@ -16,8 +16,10 @@ gate opens it borrows a slot, the encoded frames since its last keyframe are
 replayed so the decoder can start straight away (ask the camera for a short
 keyframe interval, e.g. Axis videokeyframeinterval=10 at 10 fps), and live
 frames follow until the gate closes and the slot goes back to the pool. If
-every slot is busy the camera queues; a camera that has held a slot for
-slot_max_s yields it to a waiting one. A closed gate costs no decode and no
+every slot is busy the camera queues (first come, first served) and keeps its
+encoded frames in a bounded backlog, replayed faster than real time once it
+gets a slot, so nothing is skipped unless the backlog overflows (tier1queue.py);
+a camera that has held a slot for slot_max_s yields it to a waiting one. A closed gate costs no decode and no
 Hailo time, and a camera costs only its Tier 0 ingest.
 
 Gate modes: "on" gates Tier 1; "shadow" computes and reports the gate but feeds
@@ -64,6 +66,7 @@ from .detectors import Detector, make_detector  # noqa: E402
 from .events import Detection, Event, EventTracker  # noqa: E402
 from .geometry import NET_H, NET_W, letterbox_geometry, unletterbox  # noqa: E402
 from .motion import MotionGate  # noqa: E402
+from .tier1queue import Backlog, CaptureClock  # noqa: E402
 from .tracker import IoUTracker  # noqa: E402
 
 hailo = None   # TAPPAS bindings, imported only for backend "hailo" so other machines don't need them
@@ -153,7 +156,7 @@ def tier1_description(cfg: Config, codec: str, fps: int, net: tuple[int, int] = 
         "max-bytes=8000000 block=false ! "
         f"{codec}parse ! decodebin ! videoconvert name=conv ! "
         # A file plays at its own rate; drop down to the configured fps.
-        f"videorate drop-only=true max-rate={fps} ! "
+        f"videorate drop-only=true max-rate={max(1, round(fps * cfg.tier1_catchup))} ! "
         f"videoscale ! video/x-raw,format=RGB,width={net[0]},height={net[1]},pixel-aspect-ratio=1/1 ! "
         "queue leaky=downstream max-size-buffers=3 ! "
     )
@@ -242,14 +245,22 @@ class Tier1Pool:
         always = sum(1 for c in cameras if c.gate_config(cfg.gate).mode != "on")
         n = max(cfg.tier1_slots, always)
         self.slots = {codec: [Tier1Slot(cfg, i, codec, fps) for i in range(n)] for codec in codecs}
-        self.waiting: list[CameraPipeline] = []
-        self.denied = 0  # times a camera had to wait for a slot
+        self.waiting: list[CameraPipeline] = []   # first come, first served
+        self.cameras: list[CameraPipeline] = []   # every camera using the pool (for queue stats)
+        self.denied = 0  # times a camera had to queue for a slot (kept as "denied" in the heartbeat)
 
     def all_slots(self) -> list[Tier1Slot]:
         return [s for v in self.slots.values() for s in v]
 
     def acquire(self, cam: "CameraPipeline") -> Tier1Slot | None:
         with self.lock:
+            # A free slot goes to the camera that has waited longest for this codec, not whoever asks first.
+            ahead = next((c for c in self.waiting if c.cam.codec == cam.cam.codec), None)
+            if ahead is not None and ahead is not cam:
+                if cam not in self.waiting:
+                    self.waiting.append(cam)
+                    self.denied += 1
+                return None
             for slot in self.slots[cam.cam.codec]:
                 if slot.owner is None and slot.pipeline is not None:
                     self._give(slot, cam)
@@ -279,6 +290,16 @@ class Tier1Pool:
             return False
         with self.lock:
             return any(c.cam.codec == slot.codec for c in self.waiting)
+
+    def queue_stats(self, now: float) -> dict:
+        with self.lock:
+            waiting = list(self.waiting)
+        cams = [c for c in self.cameras if c.backlog]
+        return {"waiting": len(waiting),
+                "oldest_wait_s": round(max((c.backlog.age(now) for c in waiting), default=0.0), 1),
+                "backlog_frames": sum(len(c.backlog) for c in cams),
+                "backlog_s": round(max((c.backlog.age(now) for c in cams), default=0.0), 1),
+                "dropped": sum(c.backlog.dropped for c in self.cameras)}
 
     @staticmethod
     def _give(slot: Tier1Slot, cam: "CameraPipeline") -> None:
@@ -365,6 +386,10 @@ class CameraPipeline:
         self._need_key = True   # next frame into the slot must start at a keyframe
         self._stopping = False
         self.waits = 0          # frames the gate was open but no slot was free
+        # Frames waiting for (or catching up in) Tier 1; replayed, not skipped (tier1queue.py)
+        self.backlog = Backlog(cfg.tier1_backlog_s, int(cfg.tier1_backlog_mb * (1 << 20)))
+        self.capture = CaptureClock()
+        pool.cameras.append(self)
         self._trace = None
         if self.gcfg.trace_dir:
             os.makedirs(self.gcfg.trace_dir, exist_ok=True)
@@ -398,6 +423,7 @@ class CameraPipeline:
         main, self.main = self.main, None
         await _stop_pipeline(main, self.cam.name + " (main)")
         self._drop_slot()
+        self.backlog.clear()
         if self.clips:
             self.clips.flush()
         if self.gate.is_open:
@@ -535,28 +561,42 @@ class CameraPipeline:
         if want and self.gcfg.mv_confirm_blob > 0 and self.gcfg.mode == "on":
             want = self._mv_confirm(now)
         if want and self.slot is not None and self.pool.should_yield(self.slot, now):
-            self._drop_slot()  # had a long turn and others are queued: go to the back
-        if want and self.slot is None:
+            self._drop_slot()  # had a long turn and others are queued: go to the back, frames kept
+            self.backlog.seed(self._gop[:-1], now)
+        if self.slot is None and want and not self.backlog:
+            self.backlog.seed(self._gop[:-1], now)   # from the last keyframe, so a decoder can start
+        if want and (self.slot is None or self.backlog):
+            self.backlog.put(au, key, now)           # queued: checked when a slot is free, not skipped
+        if (want or self.backlog) and self.slot is None:
             self.slot = self.pool.acquire(self)
             if self.slot is None:
                 self.waits += 1
                 if not self._waiting:
                     self._waiting = True
-                    self.debug.add(now, "slot", action="waiting: every detection slot is busy")
+                    self.debug.add(now, "slot", action="queued: every detection slot is busy, frames kept")
             else:
                 self._waiting = False
-                self.debug.add(now, "slot", action="got", slot=self.slot.name)
+                behind = self.backlog.age(now)
+                self.debug.add(now, "slot", action="got" + (f", {behind:.1f} s behind" if behind > 1.5 else ""),
+                               slot=self.slot.name)
                 self._need_key = True
-                for frame, k in self._gop[:-1]:  # replay from the last keyframe
-                    self._push(frame, k)
-        if want and self.slot is not None:
-            self._push(au, key)
+                self.capture.reset()
+                if not self.backlog:                  # not queued: replay the GOP as before
+                    for frame, k in self._gop[:-1]:
+                        self._push(frame, k, now)
+        if self.slot is not None and self.backlog:
+            # Catch up: more than one queued frame per incoming frame until the backlog is empty.
+            for f in self.backlog.take(max(1, int(round(self.cfg.tier1_catchup)))):
+                self._push(f.au, f.key, f.ts)
+        elif want and self.slot is not None:
+            self._push(au, key, now)
         elif not want and self.slot is not None:
             self._drop_slot()
-        elif not want:
+        elif not want and not self.backlog:
             self.pool.leave_queue(self)
-        if self.slot is None:
-            # Nothing reaches Tier 1, so age tracks out from here (ends open events).
+        if self.slot is None and not self.backlog:
+            # Nothing reaches Tier 1, so age tracks out from here (ends open events). Not while frames are
+            # queued: those are checked later, with their own (earlier) times.
             with self.lock:
                 self._emit(self.tracker.update(now, []), None)
         return Gst.FlowReturn.OK
@@ -610,7 +650,7 @@ class CameraPipeline:
         if main is not None:
             main.set_state(Gst.State.NULL)
 
-    def _push(self, au: bytes, key: bool) -> None:
+    def _push(self, au: bytes, key: bool, ts: float | None = None) -> None:
         slot = self.slot
         if slot is None:
             return
@@ -618,6 +658,7 @@ class CameraPipeline:
             if not key:
                 return
             self._need_key = False
+        self.capture.pushed(slot.running_time(), time.time() if ts is None else ts)
         if not slot.push(au, key):
             self._need_key = True
 
@@ -652,7 +693,9 @@ class CameraPipeline:
         return self._cur_rgb[int(py + y0 * ch):int(py + y1 * ch) + 1, int(px + x0 * cw):int(px + x1 * cw) + 1]
 
     def on_tier1_frame(self, buf: Gst.Buffer, size: tuple[int, int] | None) -> None:
-        now = time.time()
+        wall = time.time()
+        # When the frame arrived from the camera: later than wall only for replayed (queued) frames.
+        now = self.capture.capture_ts(buf.pts, wall) if buf.pts != Gst.CLOCK_TIME_NONE else wall
         self.stats.tier1_frames += 1
         if size:
             self.stats.source_size = size
