@@ -64,6 +64,24 @@ class FakeMsg:
         self.data, self.headers = data, headers or {}
 
 
+CLIP = {"mp4": b"", "start": 0.0}   # a real 3 s clip for event e2 when ffmpeg is installed (see make_clip)
+
+
+def make_clip(start: float) -> bytes:
+    """30 frames, keyframe every 10, H.264 in MP4 with the index first: what the edge writes, but made locally."""
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("ffmpeg"):
+        return b""
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "c.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=10", "-t", "3",
+                        "-c:v", "libx264", "-g", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out],
+                       check=True)
+        return open(out, "rb").read()
+
+
 class FakeNC:
     is_connected = True
 
@@ -79,7 +97,13 @@ class FakeNC:
                 {"t": now - 25, "kind": "event", "action": "start", "event_id": "e1", "label": "person", "confidence": 0.81},
                 {"t": now - 10, "kind": "clip", "file": "home/cam/x.mp4", "seconds": 16.2, "events": ["e1"]}]}).encode())
         if subject.startswith("edge.clips."):
+            if CLIP["mp4"] and ".hik-2386" in subject:
+                return FakeMsg(json.dumps([{"file": "home/hik-2386/x.mp4", "events": ["e2"], "start": CLIP["start"],
+                                            "end": CLIP["start"] + 3, "source": "sub"}]).encode())
             return FakeMsg(b"[]")
+        if subject.startswith("edge.clip.") and CLIP["mp4"]:
+            off = json.loads(payload)["offset"]
+            return FakeMsg(CLIP["mp4"][off:off + 64_000], {"Cvkit-Total": str(len(CLIP["mp4"]))})
         if subject.startswith("edge.thumb."):
             return FakeMsg(b"", {"Cvkit-Error": "no recent picture"})
         raise asyncio.TimeoutError()
@@ -101,6 +125,12 @@ def make_console(**cfg):
         {"kind": "stream", "where": "hub", "name": "DETECT", "bytes": 2e9, "limit": 8e9, "pct": 25.0,
          "max_age_s": 30 * 86400, "growth_bps": 1000.0, "levels_off": 4e9}]}
     now = time.time()
+    c.note_seen({"site": "home", "edge": "pi", "_received": now - 5,      # a camera streaming now
+                 "cameras": {"tapo-parking": {"state": "playing", "fps": 9.8}}})
+    c.note_seen({"site": "home", "edge": "pi", "_received": now - 3600,   # one last heard from an hour ago
+                 "cameras": {"hik-2386": {"state": "playing", "fps": 10.0}}})
+    if not CLIP["mp4"]:
+        CLIP.update(mp4=make_clip(now - 121.5), start=now - 121.5)       # event e2 is 1.5 s into it
     for i, (cam, label, real, status) in enumerate([("tapo-parking", "car", True, "verified"),
                                                     ("hik-2386", "person", True, "verified"),
                                                     ("tapo-parking", "truck", False, "verified"),
@@ -293,11 +323,20 @@ def test_rules_storage_health_tabs_render(server, page):
     _, url = server
     page.goto(url + "/")
     page.wait_for_selector(".ev")
-    for tab, sel in (("rules", "#rule-list"), ("storage", "#st-table"), ("health", "#h-cams")):
+    for tab, sel in (("rules", "#rule-list"), ("health", "#h-cams")):
         page.click(f'nav button[data-tab="{tab}"]')
         page.wait_for_selector(f"section#{tab}:not([hidden])")
         page.wait_for_timeout(300)
         assert page.locator(sel).count() == 1
+    assert page.locator('nav button[data-tab="storage"]').count() == 0    # storage lives in Health now
+    page.wait_for_function("document.querySelector('#st-table').textContent.includes('DETECT')")
+    page.wait_for_function("document.querySelector('#h-seen').textContent.includes('Parking area')")
+    seen = page.locator("#h-seen").inner_text()
+    assert "streaming" in seen and "no heartbeat" in seen                 # a live camera and one gone quiet
+    assert seen.index("no heartbeat") < seen.index("streaming")          # problems first
+    assert "1 of 2 streaming" in page.locator("#h-seen-sum").inner_text()
+    page.goto(url + "/#storage")                                          # old links land on Health
+    page.wait_for_selector("section#health:not([hidden])")
 
 
 def test_phone_width_has_no_horizontal_scroll(server, page):
@@ -343,7 +382,7 @@ def test_reviewer_sees_events_of_its_site_only_and_can_mark(site_server, page):
     page.fill("#d-note", "the neighbour's car")
     page.click('[data-mark="false_alarm"]')
     page.wait_for_function("document.querySelector('#d-saved').textContent.includes('Saved')")
-    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "at": ""}
+    assert json.loads(c.kv.data["d1"]) | {"at": ""} == {"mark": "false_alarm", "note": "the neighbour's car", "tags": [], "at": ""}
 
 
 def test_reviewer_ui_hides_every_change_control(site_server, page):
@@ -372,7 +411,9 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     writes = [("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": False}),
               ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
               ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
-              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"})]
+              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"}),
+              ("POST", "/api/events/d1/subject", {"name": "x", "bbox": [0.1, 0.1, 0.5, 0.5], "ignore": True}),
+              ("PUT", "/api/subjects/home/x", {"ignore": True}), ("DELETE", "/api/subjects/home/x", None)]
     for method, path, body in writes:
         req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})
@@ -381,7 +422,8 @@ def test_reviewer_api_refuses_every_other_write(site_server):
         assert ex.value.code == 403, (method, path, ex.value.code)
     assert "home.hik-2386" not in c.names_kv.data and not c.names_kv.puts
     me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
-    assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False}
+    assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False,
+                  "auth": "none", "user": None, "admin": False}
     with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
         urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
     assert ex.value.code == 404
@@ -409,7 +451,8 @@ def test_viewer_sees_events_but_no_review_zoom_or_change_controls(demo_server, p
     page.click('nav button[data-tab="rules"]')
     page.wait_for_selector("section#rules:not([hidden])")
     assert not page.locator("#rule-save").is_visible() and "read-only" in page.locator("#rules-ro").inner_text()
-    page.click('nav button[data-tab="storage"]')
+    page.click('nav button[data-tab="health"]')
+    page.wait_for_selector("section#health:not([hidden])")
     assert not page.locator("#st-refresh").is_visible()
     assert not c.kv.puts and not c.names_kv.puts
 
@@ -423,7 +466,9 @@ def test_viewer_api_refuses_every_write_and_private_reads(demo_server):
              ("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": True}),
              ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
              ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
-             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None)]
+             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None),
+             ("POST", "/api/events/d1/subject", {"name": "x", "bbox": [0.1, 0.1, 0.5, 0.5], "ignore": True}),
+             ("PUT", "/api/subjects/home/x", {"ignore": True}), ("GET", "/api/subjects", None)]
     for method, path, body in calls:
         req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})
@@ -444,6 +489,59 @@ def test_owner_ui_shows_change_controls(server, page):
     assert page.locator("#rule-save").is_visible() and not page.locator("#role-badge").is_visible()
 
 
+def test_owner_admin_tab_lists_sites_and_previews_files(server, page):
+    _, url = server
+    page.goto(url + "/#admin")
+    page.wait_for_selector("section#admin:not([hidden]) #adm-sites tr:nth-child(2)")
+    assert "home" in page.locator("#adm-sites").inner_text()
+    assert not page.locator("#signout").is_visible()                     # no sign-in on this console
+    assert not page.locator("#adm-form").is_visible()                     # each section is its own tab
+    page.click('.subtabs [data-adm="add"]')
+    assert not page.locator("#adm-sites").is_visible()
+    page.fill("input[name=name]", "site-b")
+    page.fill("input[name=cidrs]", "10.0.20.0/24")
+    page.click("#adm-preview")
+    page.wait_for_selector("#adm-gen pre")
+    text = page.locator("#adm-gen").inner_text()
+    assert 'site = "site-b"' in text and "urls: [$LEAF_URL]" in text and "NATS_ARGS" in text
+    page.fill("textarea[name=cameras]", "gate rtsp://admin:secret@10.0.20.11/x")
+    page.fill("input[name=cidrs]", "")
+    page.click("#adm-preview")
+    page.wait_for_function("document.querySelector('#adm-msg').textContent.includes('cameras.env')")
+
+
+def test_owner_edits_detection_labels_for_one_camera(server, page):
+    from test_sites import RevKV
+    c, url = server
+    kv = RevKV()
+
+    async def labels_kv(site):
+        return kv
+    c.labels_kv = labels_kv
+    page.goto(url + "/#admin")
+    page.click('.subtabs [data-adm="labels"]')
+    page.wait_for_selector("#lab-table tr:nth-child(3)")
+    assert "Whole site" in page.locator("#lab-table").inner_text() and "tapo-parking" in page.locator("#lab-table").inner_text()
+    page.click('[data-lab="tapo-parking"]')
+    page.wait_for_selector(".lab-ed")
+    for lab in ("car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"):
+        page.uncheck(f'.lab-ed [data-c="{lab}"]')
+    page.check('.lab-ed [data-c="person"]')
+    page.fill("#lab-mc", "0.7")
+    page.click("#lab-save")
+    page.wait_for_function("document.querySelector('#lab-msg').textContent.startsWith('Saved')")
+    import json as _j
+    assert _j.loads(kv.data["home.tapo-parking"][0]) | {"updated": 0} == {"labels": ["person"], "min_confidence": 0.7, "updated": 0}
+    assert "own list" in page.locator("#lab-table").inner_text()
+
+
+def test_reviewer_has_no_admin_tab(site_server, page):
+    _, url = site_server
+    page.goto(url + "/#admin")
+    page.wait_for_selector("section#events:not([hidden])")               # falls back to Events
+    assert not page.locator('nav button[data-tab="admin"]').is_visible()
+
+
 def test_api_urls_are_relative_so_the_console_works_under_a_path():
     # The demo is served at https://<host>/cvkit-demo/ behind a strip-prefix proxy: an absolute "/api/..." would
     # escape the prefix and hit the proxy host instead of the console.
@@ -451,3 +549,309 @@ def test_api_urls_are_relative_so_the_console_works_under_a_path():
     from pathlib import Path
     html = (Path(__file__).parents[1] / "cvkit_verify" / "console.html").read_text()
     assert not re.findall(r"[\"'`]/api/", html)
+
+
+def test_clip_player_steps_frames_jogs_and_zooms_a_region(server, page):
+    if not CLIP["mp4"]:
+        pytest.skip("needs ffmpeg to make a test clip")
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator('.ev[data-id="e2"]').click()                           # e2 has a clip
+    page.wait_for_selector("#dlg[open]")
+    page.click("#d-clip")
+    page.wait_for_selector("#pbar:not([hidden])")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('/30')")   # frame table loaded
+    if page.evaluate("document.querySelector('#d-video').error !== null"):
+        pytest.skip("this Chromium build can't decode H.264")
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2")
+    assert page.locator("#p-track .tick").count() == 3                     # keyframes at 0, 1, 2 s
+    assert page.locator("#p-track .ev").count() == 1                       # where the detection was
+    page.click("#p-ev")                                                    # jump to the detection: frame 16 (1.5 s)
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 16/30')")
+    page.click("#p-ffwd")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 17/30')")
+    page.keyboard.press(",")
+    page.keyboard.press(",")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 15/30')")
+    page.keyboard.press("]")                                               # next keyframe
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 21/30 (key)')")
+    jog = page.locator("#p-jog").bounding_box()                            # 24 px of jog to the left = 3 frames back
+    page.mouse.move(jog["x"] + 100, jog["y"] + 15)
+    page.mouse.down()
+    for dx in range(4, 28, 4):
+        page.mouse.move(jog["x"] + 100 - dx, jog["y"] + 15)
+    page.mouse.up()
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 18/30')")
+    assert page.evaluate("document.querySelector('#d-video').paused")
+    page.click("#p-zoom")                                                  # drag a box on the paused frame
+    page.wait_for_selector("#p-sel:not([hidden])")
+    v = page.locator("#d-video").bounding_box()
+    page.mouse.move(v["x"] + v["width"] * 0.2, v["y"] + v["height"] * 0.2)
+    page.mouse.down()
+    page.mouse.move(v["x"] + v["width"] * 0.4, v["y"] + v["height"] * 0.5, steps=4)
+    page.mouse.up()
+    page.wait_for_selector("#d-zoomed[open]")
+    page.wait_for_function("document.querySelector('#d-zoom-sr-cap').textContent.includes('x4')")   # Lanczos here
+    assert "camera pixels" in page.locator("#d-zoom-note").inner_text()
+    w = page.evaluate("document.querySelector('#d-zoom-img').naturalWidth")
+    box_w = page.evaluate("document.querySelector('#d-zoom-box').naturalWidth")
+    assert 100 < box_w < 160 and w == box_w * 4                            # ~128 camera px, enlarged 4x
+    r = page.evaluate("""async () => { const r = await fetch('api/events/e2/clip', {headers: {Range: 'bytes=100-199'}});
+      return [r.status, r.headers.get('Content-Range'), (await r.arrayBuffer()).byteLength]; }""")
+    assert r[0] == 206 and r[1].startswith("bytes 100-199/") and r[2] == 100   # seekable: the browser can fetch any part
+
+
+def test_a_drag_that_ends_on_the_backdrop_does_not_close_the_dialog(server, page):
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev").first.click()
+    page.wait_for_selector("#dlg[open]")
+    # press inside the dialog, let go over its backdrop: some browsers then send the click to the dialog itself
+    page.evaluate("""() => { const d = document.querySelector('#dlg');
+      document.querySelector('#d-img').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+      d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
+    assert page.locator("#dlg[open]").count() == 1
+    page.evaluate("""() => { const d = document.querySelector('#dlg');      // a real backdrop click still closes it
+      d.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
+    page.wait_for_selector("#dlg:not([open])", state="attached")
+
+
+def test_guard_view_cameras_and_latest_events(server, page):
+    _, url = server
+    page.goto(url + "/#guard")
+    page.wait_for_selector("section#guard:not([hidden])")
+    page.select_option("#g-mode", "cams")
+    page.wait_for_timeout(500)
+    assert page.locator("#g-n-wrap").is_hidden()
+    page.select_option("#g-mode", "events")                               # the latest events instead of live cameras
+    page.wait_for_selector("#g-n-wrap:not([hidden])")
+    page.select_option("#g-which", "all")
+    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length >= 4")
+    ts = page.evaluate("[...document.querySelectorAll('#g-wall .gtile')].map(t => t.dataset.ts)")
+    assert ts == sorted(ts, reverse=True)                                 # newest first
+    n_all = len(ts)
+    first = page.locator("#g-wall .gtile").first
+    assert first.locator("img").get_attribute("src").startswith("api/snapshot/")
+    page.select_option("#g-which", "real")                                # rejected and Hailo-only drop out
+    page.wait_for_function(f"document.querySelectorAll('#g-wall .gtile').length === {n_all - 2}")
+    first.click()                                                         # opens the event
+    page.wait_for_selector("#dlg[open]")
+    page.evaluate("localStorage.clear()")
+
+
+def test_analytics_shows_what_was_seen(server, page):
+    c, url = server
+    a = c.analytics(days=1)
+    assert sum(a["seen"]["person"]) >= 1 and sum(a["seen"]["vehicle"]) >= 1    # model's labels: person, vehicle
+    assert "truck" not in a["seen"]                                         # the rejected truck isn't counted
+    page.goto(url + "/#analytics")
+    page.wait_for_function("document.querySelector('#a-seen h3') && document.querySelector('#a-seen').textContent.includes('Person (')")
+    assert "What was seen" in page.locator("#a-seen h3").inner_text()
+
+
+def test_owner_tags_an_event_and_names_a_known_subject(server, page, monkeypatch):
+    import io
+    from PIL import Image
+    c, url = server
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 180), (90, 60, 30)).save(buf, "JPEG")
+    jpeg = buf.getvalue()
+
+    async def snapshot(eid):
+        return jpeg
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev", has_text="Parking area").first.click()
+    page.wait_for_selector("#dlg[open]")
+    page.fill("#d-tag", "delivery")
+    page.press("#d-tag", "Enter")
+    page.wait_for_function("document.querySelector('#d-tags').textContent.includes('delivery')")
+    eid = next(k for k, v in c.reviews.items() if "delivery" in v.get("tags", []))
+    page.fill("#d-subj", "Red ute")
+    page.select_option("#d-subj-kind", "vehicle")
+    page.fill("#d-subj-desc", "red tray-back ute")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.startsWith('Saved as Red ute')")
+    s = c.subjects["home.red-ute"]
+    assert s["kind"] == "vehicle" and s["description"] == "red tray-back ute" and len(s["refs"]) == 1
+    assert c.reviews[eid]["tags"] == ["delivery", "Red ute"]
+    # it's listed under Admin > Known subjects, with its picture, and the tag filter finds its event
+    page.keyboard.press("Escape")
+    page.click('nav button[data-tab="admin"]')
+    page.click('.subtabs [data-adm="subjects"]')
+    page.wait_for_selector('#subj-list .subj[data-slug="red-ute"] img')
+    page.click('#subj-list .subj[data-slug="red-ute"] [data-find-subj]')
+    page.wait_for_selector("section#events:not([hidden])")
+    assert page.locator("#f-tag").input_value() == "Red ute"
+    page.wait_for_function("document.querySelectorAll('.ev').length === 1")
+
+
+def test_plain_english_rule_draft_fills_the_editor_unsaved(server, page, monkeypatch):
+    from cvkit_verify import ruletools
+    c, url = server
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+
+    def fake_draft(key, model, text, rules, ctx, **k):
+        new, out = ruletools.apply(rules, "add_rule", {"name": "possum at night", "labels": ["animal"],
+                                                        "hours": "19:00-06:30", "watch_for": "a possum"}, ctx)
+        return {"rules": new, "changes": [out], "reply": "Added a rule for possums at night.", "cost": 0.0001, "seconds": 1.0}
+    monkeypatch.setattr(ruletools, "draft", fake_draft)
+    before = dict(c.vkv.data)
+    page.goto(url + "/#rules")
+    page.wait_for_selector("section#rules:not([hidden]) #assist-text")
+    page.fill("#assist-text", "tell me when a possum is around at night")
+    page.click("#assist-go")
+    page.wait_for_function("document.querySelector('#assist-msg').textContent.includes('Not saved yet')")
+    assert page.locator('#rule-list [data-k="watch_for"]').last.input_value() == "a possum"
+    assert c.vkv.data == before                                          # nothing saved until Save rules
+
+
+# ---- watch phrases and known regulars (whitelist by drawing a box)
+
+def _snap(w=960, h=540):
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), (90, 60, 30)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_owner_draws_a_box_round_a_regular_and_sets_dont_alert(server, page):
+    import base64
+    import io
+    from PIL import Image
+    c, url = server
+    jpeg = _snap()
+
+    async def snapshot(eid):
+        return jpeg
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev", has_text="Parking area").first.click()
+    page.wait_for_selector("#dlg[open]")
+    page.wait_for_function("document.querySelector('#d-img').complete && document.querySelector('#d-img').naturalWidth > 0")
+    page.click("#d-draw-go")
+    assert page.locator("#d-draw").is_visible() and not page.locator("#d-clip").is_visible()
+    b = page.locator("#d-img").bounding_box()
+    page.mouse.move(b["x"] + b["width"] * 0.25, b["y"] + b["height"] * 0.5)
+    page.mouse.down()
+    page.mouse.move(b["x"] + b["width"] * 0.5, b["y"] + b["height"] * 0.6, steps=4)
+    page.mouse.move(b["x"] + b["width"] * 0.75, b["y"] + b["height"] * 0.75, steps=4)
+    page.mouse.up()
+    assert page.locator("#d-draw-box").is_visible() and not page.locator("#d-draw").is_visible()
+    assert "Your box" in page.locator("#d-draw-note").inner_text()
+    page.fill("#d-subj", "Our car")
+    page.select_option("#d-subj-kind", "vehicle")
+    page.check("#d-subj-ignore")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.startsWith('Saved as Our car')")
+    assert "won't alert" in page.locator("#d-saved").inner_text()
+    s = c.subjects["home.our-car"]
+    assert s["ignore"] is True and s["kind"] == "vehicle" and len(s["refs"]) == 1
+    w, h = Image.open(io.BytesIO(base64.b64decode(s["refs"][0]["jpeg_b64"]))).size
+    assert w / h > 1.6          # the drawn box (wide: 480x135 px), not the detector's (288x270)
+    assert not page.locator("#d-draw-box").is_visible()
+    # another event, another picture of the same regular (by night, from the other camera): ignore stays on
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="e2"]').click()
+    page.wait_for_selector("#dlg[open]")
+    page.wait_for_function("document.querySelectorAll('#subj-names option').length > 0")
+    page.fill("#d-subj", "our car")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.includes('2 pictures')")
+    assert c.subjects["home.our-car"]["ignore"] is True and len(c.subjects["home.our-car"]["refs"]) == 2
+    # Admin > Known subjects shows it as "no alerts" and can turn that off
+    page.keyboard.press("Escape")
+    page.click('nav button[data-tab="admin"]')
+    page.click('.subtabs [data-adm="subjects"]')
+    card = page.locator('#subj-list .subj[data-slug="our-car"]')
+    card.wait_for()
+    assert "no alerts" in card.inner_text() and card.locator('[data-f="ignore"]').is_checked()
+    card.locator('[data-f="ignore"]').uncheck()
+    card.locator("[data-save-subj]").click()
+    page.wait_for_function("document.querySelector('#subj-msg').textContent.startsWith('Saved')")
+    assert c.subjects["home.our-car"]["ignore"] is False
+
+
+def test_drawn_box_is_checked_by_the_api(server):
+    import urllib.error
+    import urllib.request
+    c, url = server
+
+    async def snapshot(eid):
+        return _snap()
+    c.snapshot = snapshot
+    c.subjects_kv = FakeKV()
+    req = urllib.request.Request(url + "/api/events/e1/subject", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"name": "Tiny", "bbox": [0.5, 0.5, 0.502, 0.6]}).encode())
+    with pytest.raises(urllib.error.HTTPError) as ex:
+        urllib.request.urlopen(req, timeout=5)
+    assert ex.value.code == 400 and "too small" in ex.value.read().decode()
+    assert "home.tiny" not in c.subjects
+
+
+@pytest.fixture(scope="module")
+def regular_server():
+    c = make_console()
+    ts = dt.datetime.now(dt.timezone.utc).isoformat()
+    c.index.add("events.verified.home.tapo-parking", {
+        "event_id": "s1", "site": "home", "camera": "tapo-parking", "ts": ts, "real": True, "status": "verified",
+        "claim": {"label": "car", "confidence": 0.8, "bbox": [0.6, 0.5, 0.9, 0.7]},
+        "verdict": {"real": True, "label": "vehicle", "confidence": 0.9, "description": "A teal sedan is parked.",
+                    "subject": "Our car", "detail": "teal sedan", "matches": None},
+        "suppressed": {"by": "subject", "rule": "vehicle", "subject": "Our car"}, "model": "test/model", "mode": "cloud"})
+    c.index.add("events.verified.home.tapo-parking", {
+        "event_id": "s2", "site": "home", "camera": "tapo-parking", "ts": ts, "real": True, "status": "verified",
+        "claim": {"label": "truck", "confidence": 0.8, "bbox": [0.5, 0.3, 0.6, 0.5]},
+        "verdict": {"real": True, "label": "vehicle", "confidence": 0.9, "description": "A white van is parked.",
+                    "detail": "white van", "matches": ["a delivery van or courier"], "checks": {"Delivery": True}},
+        "suppressed": {"by": "seen", "rule": "Delivery", "since_s": 600}, "model": "test/model", "mode": "cloud"})
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_event_says_when_a_known_regular_was_not_alerted(regular_server, page):
+    _, url = regular_server
+    page.goto(url + "/#events")
+    page.wait_for_selector('.ev[data-id="s1"]')
+    assert "not alerted" in page.locator('.ev[data-id="s1"]').inner_text()
+    page.locator('.ev[data-id="s1"]').click()
+    page.wait_for_selector("#dlg[open]")
+    text = page.locator("#d-suppressed").inner_text()
+    assert text.startswith("Matched: Our car, not alerted") and "probably" in text and "not face" in text
+    assert "not alerted: Our car" in page.locator("#d-pills").inner_text()
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="s2"]').click()
+    page.wait_for_selector("#dlg[open]")
+    assert "already matched on this camera 10 min before" in page.locator("#d-suppressed").inner_text()
+    assert "saw a delivery van or courier" in page.locator("#d-kv").inner_text()
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="e1"]').click()                       # an ordinary event: no such line
+    page.wait_for_selector("#dlg[open]")
+    assert not page.locator("#d-suppressed").is_visible()
+
+
+def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
+    c, url = server
+    page.goto(url + "/#rules")
+    page.wait_for_selector("section#rules:not([hidden]) #rule-add")
+    page.click("#rule-add")
+    card = page.locator("#rule-list .rule").last
+    card.locator('[data-k="name"]').fill("Delivery")
+    card.locator('[data-label="vehicle"]').check()
+    card.locator('[data-k="watch_for"]').fill("a delivery van, courier, or someone dropping off a parcel")
+    assert card.locator('[data-k="rearm"]').input_value() == "30"
+    card.locator('[data-k="rearm"]').fill("45")
+    page.click("#rule-save")
+    page.wait_for_function("document.querySelector('#rule-msg').textContent.startsWith('Saved')")
+    saved = json.loads(c.vkv.data["rules"])
+    r = next(x for x in saved if x["name"] == "Delivery")
+    assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
+    assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()

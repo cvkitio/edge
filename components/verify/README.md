@@ -159,8 +159,21 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   model (realesr-general-x4v3, BSD-3-Clause; exported to ONNX at image build, `tools/export_sr.py`, run with
   onnxruntime on the CPU). It is for looking: super-resolution invents plausible detail. The snapshot it starts
   from is the 640 px Tier 1 frame, so very small boxes stay soft.
-- **Sites**: every event carries `site`; the header's site picker filters every tab. Each `[[console.edge]]` names
-  its `site`.
+- **Sites**: every event carries `site`; the header's site picker filters every tab once there are two or more
+  sites. It lists every configured site (the config's `sites` plus the Admin tab's, KV `cvkit_sites`), so a new
+  site is there before its first event. Each `[[console.edge]]` names its `site`.
+- **Admin** (owners only; hidden, and 403 from its API, for everyone else): every site with its edge boxes, leaf
+  link (the hub's NATS monitor, or when DETECT last heard from the site), cameras and last event. *Add a site*
+  generates the new edge box's detect.toml, nats.conf, `docker run` line and 1Password-to-file steps, and *Add to
+  the hub* sources its `EDGE_DETECT` into DETECT and puts it on the site list without a restart. Sites can be
+  removed (with an in-page confirmation). *Detection labels* edits what counts as a detection per site and per
+  camera (KV `cvkit_labels` on the site's own NATS, through its JetStream domain); cvkit-detect applies it live and
+  the table shows each camera's effective list and where it comes from. Runbook: [docs/deployment/adding-a-site.md](../../docs/deployment/adding-a-site.md);
+  a one-machine test of it: `deploy/multisite-test/run.sh`.
+- **Sign-in** (`[auth]`, `cvkit_verify/auth.py`): `mode = "oidc"` asks people to sign in with Google or Microsoft
+  (code flow with PKCE, a signed HttpOnly session cookie) and gives each verified email a role, and optionally
+  sites, from `[auth.users]`. `mode = "basic"` trusts a proxy's basic-auth login (owner by default), and
+  `mode = "none"` (the default) has no sign-in. Setting up the two OAuth clients: section 14 of the runbook.
 - **Watch rules**: add, edit, switch off or delete alert rules. They live in NATS KV `cvkit_verify.rules`,
   seeded once from the `[[alert]]` tables in the config; cvkit-verify reloads them within a minute. Saves are
   validated and refused if someone else saved in the meantime.
@@ -173,6 +186,40 @@ Configured by the `[console]` table in the config (edges, disks, threshold). It 
 tailnet: the Service is ClusterIP and nas01 proxies it with
 `sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
 (https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).
+
+### Tags, known subjects and plain-English rules
+
+- **Tags.** Any event can carry free-text tags (event dialog, under Your review): "staff", "delivery", "forest raven".
+  Filter on them, or on a recognised name or kind, with the search box on the Events tab.
+- **Known subjects** (Admin > Known subjects). In an event, *This is...* names what's in the box (Sam, Bella, the
+  red ute). Its crop is kept as a reference picture in KV `cvkit_subjects` (up to 4 per subject). cvkit-verify sends
+  a site's pictures for the detected family with each cloud check (`identify = "always"`, the default; `"rules"` only
+  when a rule needs it; `"off"`) and the model says which subject, if any, it is: events then show the name. This is
+  comparison by the vision model, not face recognition: no templates or embeddings are stored, and it is only as good
+  as the model's eye on small fisheye crops. Each picture adds input tokens to the call (2 per subject are sent,
+  at most 6 subjects).
+- **Don't-alert regulars.** Your own car, a neighbour's car parked there every day, a staff member: in the event,
+  *Draw a box on the picture* (drag round them; the server crops the stored snapshot, not the thumbnail), name them,
+  tick *Don't alert for this one* and save. Rules then skip that subject unless a rule names it in `subjects`, which
+  also silences a parked car the gate keeps firing on. Add more pictures by saving other events under the same name
+  (by day and by night, from another camera). The event shows *Matched: Our car, not alerted* (`suppressed` on the
+  verified event): "matched" is the vision model's "probably", from your pictures. Don't-alert subjects are always
+  among the ones sent with a check. On Hailo-only or unchecked events nothing is recognised, so they alert as before.
+- **Watch for what's described.** A rule can add `watch_for`, a short description ("a delivery van, courier, or
+  someone dropping off a parcel", "a possum"), `subjects` (only Bella or Max) or `unknown_only` (a stranger, someone
+  else's dog). The model answers these in the same call that verifies the detection. The watch phrases of the rules
+  that could fire on that camera at that hour go in the prompt as a numbered list, and the model answers with ids
+  (`"matches": ["w1"]`). With the 8 Dec model that is about 50 input tokens a phrase plus a few output tokens, about
+  $0.00002 a call for two phrases (+10-15%). A `watch_for` rule alerts when the thing *arrives*: not again while
+  the same camera keeps matching it (a parked van), only after the camera hasn't matched it for `rearm_s` (default
+  1800 s). The alert reads "Delivery: white van with green markings, Parking". Such rules never fire on Hailo-only
+  or unchecked events. The edge detector still needs a broad class for the thing (car, truck, person) under Admin >
+  Detection labels.
+- **Plain-English rules.** The Watch rules tab has a box for describing a rule in your own words; a language model
+  (the config's `model`, through OpenRouter: the console needs `OPENROUTER_API_KEY`) turns it into rule edits shown
+  unsaved in the editor. The same tools are offered over MCP at `POST /api/mcp` (JSON-RPC: `initialize`,
+  `tools/list`, `tools/call` with `list_rules`, `list_cameras`, `list_subjects`, `add_rule`, `update_rule`,
+  `remove_rule`), where writes save straight away. Owner only, through the console's normal sign-in.
 
 ### A site's own console (reviewer role)
 
@@ -187,7 +234,9 @@ committed):
   console and it shows verdicts.
 - **`role = "reviewer"`**: view every tab and mark events correct / false alarm with a note. Every other write
   (rules, cloud switch, camera names, app devices and test pushes, anything added later) answers 403, and the
-  page hides those controls. `role = "owner"` (the default) is everything, as before.
+  page hides those controls. `role = "owner"` (the default) is everything, as before. With `[auth] mode = "basic"`
+  the shared login itself is an owner (the site's admin, Admin tab included) unless `basic_role` says otherwise;
+  with `mode = "oidc"` each person's role comes from `[auth.users]`.
 - **`sites = ["..."]`**: only those sites' events, cameras, analytics and health; other sites' cameras can't be
   asked for stills, clips or timelines.
 - **On the LAN** through the node's Traefik with one shared login (basicAuth; the htpasswd line in Secret

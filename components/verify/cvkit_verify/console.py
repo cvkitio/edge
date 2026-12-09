@@ -13,6 +13,14 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
             link), emd clip storage from each emd-agent's metrics, and free space on nas01's data disk.
             Over ``warn_pct`` of a limit, it alerts the configured sinks (once a day per item).
   Health    leaf links to the hub, and when each camera last produced an event.
+  Tags      free-text tags on an event (``tags`` in its review mark), and "This is ..." to name a known subject:
+            the box's crop becomes a reference picture in KV ``cvkit_subjects`` (subjects.py), and cvkit-verify
+            asks the vision model to recognise that subject from then on. The owner can draw the box on the snapshot
+            (a regular the detector boxed badly, or one of several in the frame) and mark a subject "don't alert"
+            (my car, a neighbour's car, staff); events then show "Matched: <name>, not alerted".
+  Plain-English rules  ``POST /api/rules/draft`` turns a sentence into rule edits (ruletools.py, OpenRouter, needs
+            OPENROUTER_API_KEY and the config's ``model``); ``POST /api/mcp`` offers the same tools to an AI assistant
+            over MCP (JSON-RPC), saving straight away. Both owner only.
 
 It also runs straight against one edge box's own NATS (deploy/k8s-site.yaml), with no hub and no cvkit-verify:
 set ``detect_stream`` to the edge's stream (``EDGE_DETECT``) and leave ``verified_stream`` empty, or name one that
@@ -24,7 +32,14 @@ the cloud switch is hidden and the rules are shown as configured.
                        answers 403 and the page hides those controls
   role = "viewer"      read-only, for the public demo: every write answers 403 (review marks too), and so do the
                        super-resolution zoom and the registered-devices list; the page hides those controls
-  sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site)
+  sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site). Sites added in the
+                       Admin tab (KV ``cvkit_sites``) join this list without a restart; with no list, every site shows
+  [auth]               who may sign in and with which role (cvkit_verify/auth.py): mode = "none" (the role above for
+                       everyone; the default), "oidc" (sign in with Google or Microsoft; [auth.users] maps verified
+                       emails to roles and, optionally, sites) or "basic" (a proxy's basic-auth login, owner by default)
+  Admin tab            owner only (hidden, and 403 for anyone else): every site's edges, leaf link, cameras and last
+                       event; add a site (the edge box's files, ready to copy, and the hub side: DETECT's source and
+                       the site list) or remove one. See docs/deployment/adding-a-site.md
 
   cvkit-console -c /etc/cvkit-verify/config.toml       (the [console] table; see deploy/k8s.yaml)
 """
@@ -39,8 +54,10 @@ import logging
 import os
 import re
 import shutil
+import struct
 import time
 import tomllib
+import urllib.parse
 from collections import OrderedDict, defaultdict
 from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
@@ -51,7 +68,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import fcm, names, superres
+from . import auth as auth_, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -92,6 +109,12 @@ class ConsoleConfig:
     role: str = "owner"             # owner | reviewer | viewer (see the module doc)
     sites: list[str] = field(default_factory=list)   # show only these sites ([] = all)
     nats_label: str = "nas01 hub"   # what the Storage tab calls the server it's connected to
+    auth: auth_.AuthConfig = field(default_factory=auth_.AuthConfig)   # the [auth] table
+    sites_kv: str = sitelib.BUCKET                    # sites added in the Admin tab
+    hub_leaf: str = "hub.example:7422"                # Add site defaults: the hub's leaf listener as edge boxes see it,
+    hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
+    detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
+    assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
 
 
 def load(path: str) -> ConsoleConfig:
@@ -104,18 +127,22 @@ def load(path: str) -> ConsoleConfig:
     cfg.edges = edges
     cfg.config_rules = list(d.get("alert", []))
     cfg.fallback_model = str(d.get("fallback", ""))
+    cfg.assist_model = cfg.assist_model or str(d.get("model", "")) or "anthropic/claude-haiku-5.5"
     if cfg.role not in ROLES:
         raise ValueError(f"[console] role must be one of {', '.join(ROLES)}, not {cfg.role!r}")
     cfg.sites = [str(x) for x in cfg.sites]
+    cfg.auth = auth_.load(d.get("auth", {}))
     return cfg
 
 
 ROLES = ("owner", "reviewer", "viewer")
 # The only write a reviewer may make: a review mark on an event.
-REVIEWER_WRITES = re.compile(r"^/api/events/[A-Za-z0-9_-]{1,64}/review$")
+SEEN_BUCKET = "cvkit_camera_seen"
+REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
 # Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
 # costs CPU per click) and the push devices registered on this console.
-VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?)$")
+VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?|subjects(/.*)?)$")
+TAG = re.compile(r"[^\x00-\x1f]{1,40}")
 
 
 def detect_event(doc: dict) -> dict | None:
@@ -178,7 +205,8 @@ class Index:
 
     def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
               since: str = "", until: str = "", before: str = "", limit: int = 100,
-              reviews: dict[str, dict] | None = None) -> tuple[list[dict], bool]:
+              reviews: dict[str, dict] | None = None, sites: set[str] | None = None,
+              tag: str = "") -> tuple[list[dict], bool]:
         reviews = reviews or {}
         out, more = [], False
         seen_before = not before
@@ -188,6 +216,8 @@ class Index:
                 continue
             d = self.events[eid]
             if (site and d.get("site") != site) or (camera and d.get("camera") != camera):
+                continue
+            if sites is not None and d.get("site") not in sites:
                 continue
             lab = (d.get("verdict") or {}).get("label") or (d.get("claim") or {}).get("label", "")
             # a label also finds events where the model saw that family elsewhere in the frame (verdict.others)
@@ -200,6 +230,13 @@ class Index:
             rv = reviews.get(eid, {}).get("mark", "")
             if review and (review != rv and not (review == "none" and not rv)):
                 continue
+            if tag:
+                t_ = tag.lower()
+                tags = [x.lower() for x in reviews.get(eid, {}).get("tags", [])]
+                subj = ((d.get("verdict") or {}).get("subject") or "").lower()
+                det = ((d.get("verdict") or {}).get("detail") or "").lower()
+                if not any(t_ in x for x in tags) and t_ not in subj and t_ not in det:
+                    continue
             ts = d.get("ts", "")
             if since and ts < since:
                 break
@@ -308,12 +345,43 @@ class Console:
         self.http: aiohttp.ClientSession | None = None
         self.counts = Counts(cfg.sites)
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
-        self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
-        self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
+        self.zooms: OrderedDict[str, tuple[bytes, str, bytes]] = OrderedDict()   # (super-res, method, box)
+        self.seen: dict[tuple[str, str], dict] = {}     # (site, camera) -> first, last_hb, last_ok, state, edge
+        self.seen_dirty: set[tuple[str, str]] = set()
+        self.seen_kv = None
+        self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
+        self.subjects: dict[str, dict] = {}   # KV cvkit_subjects key -> known subject (subjects.py)
+        self.subjects_kv = None
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
+        self.site_store: sitelib.SiteStore | None = None
+        self.kv_sites: dict[str, dict] = {}   # sites added in the Admin tab (KV cvkit_sites)
+        self.detect_domains: set[str] = set()  # JetStream domains DETECT sources ($JS.<domain>.API)
+        self.refresh_sites()
+
+    def refresh_sites(self) -> None:
+        """Which sites this console shows: the config's list merged with the Admin tab's (see sites.allowed)."""
+        allowed = sitelib.allowed(self.cfg.sites, self.kv_sites)
+        self.index.sites = allowed
+        self.counts.sites = allowed
+
+    def site_list(self) -> list[str]:
+        """Every configured site, whether or not it has sent anything yet."""
+        return sitelib.merged(self.cfg.sites, self.kv_sites)
+
+    async def sites_loop(self) -> None:
+        """Pick up sites another console (or a second replica) added, within 15 s."""
+        while True:
+            await asyncio.sleep(15)
+            try:
+                self.kv_sites = await self.site_store.load()
+                self.refresh_sites()
+                info = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).info()
+                self.detect_domains = {d for d in sitelib.source_states(info or {}) if d}
+            except Exception as ex:  # noqa: BLE001  NATS restarting
+                log.warning("site list: %s", type(ex).__name__)
 
     # -- NATS ----------------------------------------------------------------
     async def connect(self) -> None:
@@ -334,8 +402,19 @@ class Console:
             self.push_kv = await self.js.create_key_value(bucket=fcm.BUCKET, history=1,
                                                           description="viewer app devices for push")
         await self.load_reviews()
+        try:
+            self.seen_kv = await self.js.key_value(SEEN_BUCKET)
+        except Exception:  # noqa: BLE001
+            self.seen_kv = await self.js.create_key_value(bucket=SEEN_BUCKET, history=1,
+                                                          description="when each camera was last seen streaming")
+        await self.load_seen()
         self.names_kv = await names.bucket(self.js)
         self.names = await names.load(self.names_kv)
+        self.subjects_kv = await subjectlib.bucket(self.js)
+        self.subjects = {subjectlib.key(s["site"], s["name"]): s for s in await subjectlib.load_all(self.subjects_kv)}
+        self.site_store = await sitelib.SiteStore.open(self.js, self.cfg.sites_kv)
+        self.kv_sites = await self.site_store.load()
+        self.refresh_sites()
         if self.cfg.verified_stream:
             try:
                 await self.js.stream_info(self.cfg.verified_stream)
@@ -400,7 +479,34 @@ class Console:
                 self.index.events[doc["event_id"]]["snapshot"] = doc["snapshot"]
 
     def site_ok(self, site: str) -> bool:
-        return not self.cfg.sites or site in self.cfg.sites
+        return not self.index.sites or site in self.index.sites
+
+    def identity(self, req) -> dict | None:
+        """Who is asking, from the session cookie (oidc) or the proxy's header (basic): {user, role, sites}."""
+        a = self.cfg.auth
+        if a.mode == "oidc":
+            s = auth_.unsign(req.cookies.get(auth_.SESSION_COOKIE, ""), a.session_secret, "session")
+            u = a.user(s.get("e", "")) if s else None   # the mapping, not the cookie, says the role: config wins
+            return {"user": s["e"], "name": s.get("n", ""), "role": u.role, "sites": u.sites} if u else None
+        if a.mode == "basic":
+            login = req.headers.get(a.user_header, "").strip()
+            if not login:
+                return None
+            u = a.user(login) or auth_.User(role=a.basic_role)
+            return {"user": login, "role": u.role, "sites": u.sites}
+        return None
+
+    def role_of(self, req) -> str:
+        """The role for this request: the signed-in person's, else the console's."""
+        ident = req.get("ident") if hasattr(req, "get") else None
+        if ident is None:
+            ident = self.identity(req)
+        return ident["role"] if ident else self.cfg.role
+
+    def user_sites(self, req) -> set[str] | None:
+        """The sites this person may see, when [auth.users] limits them (None: every site the console shows)."""
+        ident = req.get("ident") if hasattr(req, "get") else None
+        return set(ident["sites"]) if ident and ident.get("sites") else None
 
     async def _on_status(self, m) -> None:
         try:
@@ -411,6 +517,60 @@ class Console:
             return
         d["_received"] = time.time()
         self.edge_status[(str(d.get("site", "")), str(d.get("edge", "")))] = d
+        self.note_seen(d)
+
+    def note_seen(self, d: dict) -> None:
+        """Remember every camera an edge reports, and when it was last streaming (kept in KV across restarts)."""
+        site, edge, now = str(d.get("site", "")), str(d.get("edge", "")), d.get("_received", time.time())
+        for cam, c in (d.get("cameras") or {}).items():
+            s = self.seen.setdefault((site, cam), {"first": now})
+            s.update(edge=edge, last_hb=now, state=c.get("state"), fps=c.get("fps"), error=c.get("last_error") or "")
+            if c.get("state") == "playing" and (c.get("fps") or 0) > 0:
+                s["last_ok"] = now
+            self.seen_dirty.add((site, cam))
+
+    async def load_seen(self) -> None:
+        try:
+            keys = await self.seen_kv.keys()
+        except Exception:  # noqa: BLE001  empty bucket
+            keys = []
+        for k in keys:
+            try:
+                site, cam = k.split(".", 1)
+                self.seen[(site, cam)] = json.loads((await self.seen_kv.get(k)).value)
+            except Exception:  # noqa: BLE001
+                continue
+
+    async def seen_loop(self) -> None:
+        """Write changed last-seen records once a minute (a heartbeat per edge every few seconds is too often)."""
+        while True:
+            await asyncio.sleep(60)
+            dirty, self.seen_dirty = self.seen_dirty, set()
+            for k in dirty:
+                if self.seen_kv is None or k not in self.seen:
+                    continue
+                try:
+                    await self.seen_kv.put(f"{k[0]}.{k[1]}", json.dumps(self.seen[k]).encode())
+                except Exception:  # noqa: BLE001  NATS restarting: try again next minute
+                    self.seen_dirty.add(k)
+
+    def seen_list(self) -> list[dict]:
+        """Every camera ever reported, with its state now: streaming, reconnecting/stopped, or no heartbeat."""
+        now, last_ev = time.time(), {}
+        for eid in reversed(self.index.order):
+            d = self.index.events[eid]
+            last_ev.setdefault((d.get("site", ""), d.get("camera", "")), d.get("ts"))
+        out = []
+        for (site, cam), s in sorted(self.seen.items()):
+            if not self.site_ok(site):
+                continue
+            hb_age = now - s.get("last_hb", 0)
+            status = ("no heartbeat" if hb_age > 180 else "streaming" if s.get("state") == "playing" and (s.get("fps") or 0) > 0
+                      else "no frames" if s.get("state") == "playing" else s.get("state") or "unknown")
+            out.append({"site": site, "camera": cam, "name": names.label(self.names, site, cam), "edge": s.get("edge", ""),
+                        "status": status, "last_ok": s.get("last_ok"), "last_hb": s.get("last_hb"), "first": s.get("first"),
+                        "fps": s.get("fps"), "error": s.get("error", ""), "last_event": last_ev.get((site, cam))})
+        return out
 
     async def _on_verify_status(self, m) -> None:
         try:
@@ -493,7 +653,7 @@ class Console:
             raise LookupError(err or "empty reply")
         return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
 
-    async def zoom(self, eid: str) -> tuple[bytes, str] | None:
+    async def zoom(self, eid: str) -> tuple[bytes, str, bytes] | None:
         if eid in self.zooms:
             self.zooms.move_to_end(eid)
             return self.zooms[eid]
@@ -513,7 +673,9 @@ class Console:
             bbox = claim_bbox
         if not jpeg or not bbox:
             return None
-        res = await asyncio.get_running_loop().run_in_executor(None, superres.zoom, jpeg, bbox)
+        loop = asyncio.get_running_loop()
+        sr, how = await loop.run_in_executor(None, superres.zoom, jpeg, bbox)
+        res = (sr, how, await loop.run_in_executor(None, superres.crop, jpeg, bbox))
         self.zooms[eid] = res
         while len(self.zooms) > 64:
             self.zooms.popitem(last=False)
@@ -545,6 +707,7 @@ class Console:
                                                        "cost": 0.0, "calls": 0})
         eff = {"cloud": defaultdict(int), "hailo": defaultdict(int)}   # see the "effectiveness" doc below
         by_label: dict[tuple[str, str], dict] = defaultdict(lambda: defaultdict(int))   # (mode, family) -> counts
+        seen: dict[str, list[int]] = defaultdict(lambda: [0] * len(keys))   # what was there, per bucket
         sites: set[str] = set()
 
         def bump(s_: str, cam: str, stage: str, t_: float, n: float = 1) -> None:
@@ -580,6 +743,14 @@ class Console:
                 continue
             if cost:
                 funnel[cam]["calls"] += 1
+            if st != "rejected" and not d.get("dedupe_of"):
+                v = d.get("verdict") or {}
+                what = v.get("label") if v.get("label") not in (None, "", "none") else \
+                    FAMILY.get((d.get("claim") or {}).get("label", ""), (d.get("claim") or {}).get("label") or "other")
+                what = FAMILY.get(what, what)
+                i = pos.get(key(t_))
+                if i is not None:
+                    seen[what][i] += 1
             mark = (self.reviews.get(eid) or {}).get("mark")
             if mark:
                 funnel[cam][mark] += 1
@@ -648,6 +819,7 @@ class Console:
                 "cost": cost, "effectiveness": effectiveness, "cloud": vs.get("cloud"),
                 "cameras": dict(sorted(per_cam.items())), "funnel": dict(sorted(funnel.items())),
                 "labels": dict(sorted(labels.items(), key=lambda kv: -kv[1])), "sites": sorted(sites),
+                "seen": dict(sorted(seen.items(), key=lambda kv: -sum(kv[1]))),
                 "note": "motion and hailo cover the hub's DETECT retention (30 days); labels cover all of it"}
 
     # -- storage and health ----------------------------------------------------
@@ -772,7 +944,129 @@ class Console:
                                "motion_events": int(sum(prom_values(text, "emd_motion_events_total")))})
             except Exception as ex:  # noqa: BLE001
                 agents.append({"edge": e.name, "error": type(ex).__name__})
-        return {"leafs": leafs, "cameras": cams, "agents": agents}
+        queues = []     # Tier 1 detection queue per edge box, from its edge.status heartbeat
+        for (site, edge), doc in sorted(self.edge_status.items()):
+            t1 = doc.get("tier1") or {}
+            if not self.site_ok(site) or not t1:
+                continue
+            behind = sorted(((n, c.get("backlog_s", 0)) for n, c in (doc.get("cameras") or {}).items()
+                             if c.get("backlog_frames")), key=lambda x: -x[1])
+            queues.append({"site": site, "edge": edge, "slots": t1.get("slots"), "busy": t1.get("busy"),
+                           "waiting": t1.get("waiting", 0), "oldest_wait_s": t1.get("oldest_wait_s", 0),
+                           "backlog_frames": t1.get("backlog_frames", 0), "backlog_s": t1.get("backlog_s", 0),
+                           "dropped": t1.get("dropped"), "queued_total": t1.get("denied", 0),
+                           "behind": [{"camera": n, "s": s} for n, s in behind[:5]],
+                           "age_s": round(time.time() - doc.get("_received", time.time()))})
+        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "seen": self.seen_list()}
+
+    async def admin_sites(self) -> dict:
+        """The Admin tab's sites table: every configured site (and any other that has sent something), with its edge
+        boxes, leaf link, cameras and last event."""
+        leaf_names: set[str] = set()
+        leafs_from = "stream"
+        if self.cfg.nats_monitor:
+            try:
+                async with self.http.get(f"{self.cfg.nats_monitor}/leafz", timeout=aiohttp.ClientTimeout(total=5)) as r:
+                    leaf_names = {lf.get("name") for lf in (await r.json()).get("leafs", []) if lf.get("name")}
+                leafs_from = "monitor"
+            except Exception:  # noqa: BLE001  monitor unreachable: infer from DETECT's sources
+                pass
+        try:
+            info = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).info()
+        except Exception:  # noqa: BLE001
+            info = None
+        srcs = sitelib.source_states(info or {})
+        if info is not None:
+            self.detect_domains = {d for d in srcs if d}
+        last: dict[str, str] = {}
+        for eid in reversed(self.index.order):
+            d = self.index.events[eid]
+            s_ = d.get("site", "")
+            if s_ not in last:
+                last[s_] = d.get("ts", "")
+        names_ = self.site_list()
+        seen = {s for (s, _) in self.edge_status} | set(last) | {e.site for e in self.cfg.edges if e.site}
+        names_ += sorted(s for s in seen if s and s not in names_ and self.site_ok(s))
+        now = time.time()
+        rows = []
+        for name in names_:
+            rec = self.kv_sites.get(name) or {}
+            cfg_edges = [e for e in self.cfg.edges if e.site == name]
+            domain = self.site_domain(name)
+            edges = sorted({e for (s, e) in self.edge_status if s == name} | {e.name for e in cfg_edges}
+                           | ({rec["edge"]} if rec.get("edge") else set()))
+            cams = []
+            for (s, edge), doc in sorted(self.edge_status.items()):
+                if s != name:
+                    continue
+                age = round(now - doc.get("_received", now))
+                for cam, c in sorted((doc.get("cameras") or {}).items()):
+                    cams.append({"camera": cam, "name": names.label(self.names, name, cam), "edge": edge,
+                                 "state": c.get("state") if age < 120 else "no heartbeat", "fps": c.get("fps"),
+                                 "last_error": c.get("last_error"), "status_age_s": age})
+            src = srcs.get(domain) if domain else srcs.get(None)
+            if domain:
+                sn = rec.get("server_name") or f"cvkit-{name}"   # nats.conf as the Admin tab and runbook write it
+                if leaf_names and sn in leaf_names:
+                    leaf = "up"
+                elif leaf_names and rec.get("server_name"):
+                    leaf = "down"
+                else:                                             # no monitor, or a server_name of its own
+                    leaf = sitelib.leaf_state(src, set(), "")
+            else:
+                leaf = "local"     # on the hub's own NATS: no leaf link
+            rows.append({"name": name, "from": "config" if name in self.cfg.sites else "admin" if rec else "seen",
+                         "mode": rec.get("mode") or ("leaf" if domain else "beside"), "domain": domain,
+                         "edges": edges, "leaf": leaf, "source": src, "in_detect": src is not None,
+                         "cameras": cams, "last_event": last.get(name) or None,
+                         "added": rec.get("added"), "by": rec.get("by"), "removable": bool(rec)})
+        return {"sites": rows, "leafs_from": leafs_from, "detect_stream": self.cfg.detect_stream,
+                "detect_exists": info is not None,
+                "defaults": {"hub": self.cfg.hub_leaf, "hub_nats": self.cfg.hub_nats, "image": self.cfg.detect_image,
+                             "labels": ["person", "car", "truck"], "all_labels": list(sitelib.LABELS)}}
+
+    async def add_site(self, r: "sitelib.SiteRequest", by: str = "") -> dict:
+        """The hub side of a new site: DETECT sources its EDGE_DETECT (option b), and it joins the site list."""
+        stream = "not needed (option a: the hub's own EDGE_DETECT)"
+        if r.mode == "leaf":
+            stream = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).add(r.domain)
+        await self.site_store.put(sitelib.record(r, by))
+        self.kv_sites = await self.site_store.load()
+        self.refresh_sites()
+        log.info("site %s added by %s (mode %s, domain %s): DETECT %s", r.name, by or "the owner", r.mode,
+                 r.domain, stream)
+        return {"site": r.name, "stream": stream}
+
+    async def remove_site(self, name: str, source: bool = True) -> dict:
+        rec = self.kv_sites.get(name)
+        if not rec:
+            raise LookupError(name)
+        dropped = False
+        if source and rec.get("domain"):
+            dropped = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).remove(rec["domain"])
+        await self.site_store.delete(name)
+        self.kv_sites = await self.site_store.load()
+        self.refresh_sites()
+        log.info("site %s removed (DETECT source %s)", name, "dropped" if dropped else "kept")
+        return {"site": name, "source_dropped": dropped}
+
+    def site_domain(self, site: str) -> str:
+        """The JetStream domain of the server a site's detector uses ("" = this console's own server)."""
+        rec = self.kv_sites.get(site) or {}
+        d = rec.get("domain") or next((e.domain for e in self.cfg.edges if e.site == site and e.domain), "")
+        # a site set up by hand (config `sites` and hub-streams.sh): DETECT sourcing a domain named after it
+        return d or (site if site in self.detect_domains else "")
+
+    async def labels_kv(self, site: str):
+        """KV cvkit_labels where the site's detector reads it: the edge's own server for a linked site (through
+        $JS.<domain>.API over the leaf link), else this server. Made here if the detector hasn't made it yet."""
+        d = self.site_domain(site)
+        js = self.nc.jetstream(domain=d, timeout=4) if d else self.js
+        try:
+            return await js.key_value(labelsets.BUCKET)
+        except Exception:  # noqa: BLE001  not there yet (older cvkit-detect), or the link is down: try to make it
+            return await js.create_key_value(bucket=labelsets.BUCKET, history=5,
+                                             description="cvkit-detect labels per site and camera (cvkit-console)")
 
     async def storage_loop(self) -> None:
         while True:
@@ -794,11 +1088,15 @@ class Console:
                                          "Referrer-Policy": "no-referrer"})
 
         @r.get("/api/me")
-        async def me(_):
+        async def me(req):
             """What this console lets its user do, and where its events come from (the page adapts to it)."""
-            return web.json_response({"role": self.cfg.role, "sites": self.cfg.sites, "events_from": self.events_from,
+            us = self.user_sites(req)
+            ident = req.get("ident") or {}
+            return web.json_response({"role": self.role_of(req), "events_from": self.events_from,
+                                      "sites": [x for x in self.site_list() if us is None or x in us],
                                       "cloud": self.events_from == "verified" and self.vkv is not None,
-                                      "leafs": bool(self.cfg.nats_monitor)})
+                                      "leafs": bool(self.cfg.nats_monitor), "auth": self.cfg.auth.mode,
+                                      "user": ident.get("user"), "admin": self.role_of(req) == "owner" and us is None})
 
         @r.get("/app")
         async def app_root(_):
@@ -826,16 +1124,22 @@ class Console:
                                           status=q.get("status", ""), review=q.get("review", ""),
                                           since=q.get("since", ""), until=q.get("until", ""),
                                           before=q.get("before", ""), limit=min(500, int(q.get("limit", 100))),
-                                          reviews=self.reviews)
+                                          reviews=self.reviews, sites=self.user_sites(req), tag=q.get("tag", "").strip())
             for row in rows:
                 row["camera_name"] = names.label(self.names, row.get("site", ""), row.get("camera", ""))
             return web.json_response({"events": rows, "more": more, "total": len(self.index.order)})
 
         @r.get("/api/facets")
-        async def facets(_):
+        async def facets(req):
+            us = self.user_sites(req)
             pairs = {(d.get("site", ""), d.get("camera", "")) for d in self.index.events.values()}
             pairs |= {(c["site"], c["camera"]) for c in self.cameras() if c.get("live")}
-            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site and self.site_ok(e.site)})
+            if us is not None:
+                pairs = {p_ for p_ in pairs if p_[0] in us}
+            # every configured site, so a new one is in the picker before its first event
+            sites = sorted({p[0] for p in pairs if p[0]} | {e.site for e in self.cfg.edges if e.site and self.site_ok(e.site)}
+                           | {s for s in self.site_list() if self.site_ok(s)})
+            sites = [x for x in sites if us is None or x in us]
             return web.json_response({"cameras": sorted({p[1] for p in pairs}), "sites": sites,
                                       "site_cameras": {s: sorted(c for (x, c) in pairs if x == s) for s in sites},
                                       "names": {f"{s}/{c}": names.label(self.names, s, c) for (s, c) in pairs
@@ -844,8 +1148,9 @@ class Console:
 
         @r.get("/api/cameras")
         async def cameras(req):
-            site = req.query.get("site", "")
-            return web.json_response({"cameras": [c for c in self.cameras() if not site or c["site"] == site]})
+            site, us = req.query.get("site", ""), self.user_sites(req)
+            return web.json_response({"cameras": [c for c in self.cameras() if (not site or c["site"] == site)
+                                                  and (us is None or c["site"] in us)]})
 
         async def edge_request(subject: str, body: dict, timeout: float = 6):
             m = await self.nc.request(subject, json.dumps(body).encode(), timeout=timeout)
@@ -874,38 +1179,80 @@ class Console:
             d["name"] = names.label(self.names, site, cam)
             return web.json_response(d)
 
-        @r.get("/api/events/{eid}/clip")
-        async def event_clip(req):
-            """The MP4 clip that covers an event, fetched from its edge box in chunks (cached for a few)."""
-            eid = req.match_info["eid"]
+        async def clip_for(eid: str) -> tuple[bytes, dict]:
+            """The MP4 clip that covers an event and its metadata, fetched from its edge box in chunks (a few cached)."""
             if eid in self.clip_cache:
                 self.clip_cache.move_to_end(eid)
-                data = self.clip_cache[eid]
-            else:
-                d = self.index.events.get(eid)
-                if not d:
-                    raise web.HTTPNotFound(text="unknown event")
-                site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
-                try:
-                    m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
-                    clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
-                    if clip is None:
-                        raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
-                    chunks, off = [], 0
-                    while True:
-                        m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
-                        chunks.append(m.data)
-                        off += len(m.data)
-                        if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
-                            break
-                    data = b"".join(chunks)
-                except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
-                    raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
-                self.clip_cache[eid] = data
-                while len(self.clip_cache) > 8:
-                    self.clip_cache.popitem(last=False)
-            return web.Response(body=data, content_type="video/mp4",
-                                headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "none"})
+                return self.clip_cache[eid]
+            d = self.index.events.get(eid)
+            if not d:
+                raise web.HTTPNotFound(text="unknown event")
+            site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
+            try:
+                m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
+                clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
+                if clip is None:
+                    raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
+                chunks, off = [], 0
+                while True:
+                    m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
+                    chunks.append(m.data)
+                    off += len(m.data)
+                    if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
+                        break
+            except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+            self.clip_cache[eid] = (b"".join(chunks), clip)
+            while len(self.clip_cache) > 8:
+                self.clip_cache.popitem(last=False)
+            return self.clip_cache[eid]
+
+        @r.get("/api/events/{eid}/clip")
+        async def event_clip(req):
+            """The clip, with HTTP range requests so the browser can seek anywhere in it (Safari needs them to play)."""
+            data, meta = await clip_for(req.match_info["eid"])
+            n = len(data)
+            hdr = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                   "X-Clip-Start": str(meta.get("start", "")), "X-Clip-Source": str(meta.get("source", ""))}
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", "").strip())
+            if not m or (not m.group(1) and not m.group(2)):
+                return web.Response(body=data, content_type="video/mp4", headers=hdr)
+            if m.group(1):
+                a, b = int(m.group(1)), int(m.group(2)) if m.group(2) else n - 1
+            else:                                   # bytes=-N: the last N bytes
+                a, b = max(0, n - int(m.group(2))), n - 1
+            b = min(b, n - 1)
+            if a > b or a >= n:
+                return web.Response(status=416, headers={**hdr, "Content-Range": f"bytes */{n}"})
+            return web.Response(status=206, body=data[a:b + 1], content_type="video/mp4",
+                                headers={**hdr, "Content-Range": f"bytes {a}-{b}/{n}"})
+
+        @r.get("/api/events/{eid}/clip/frames")
+        async def clip_frames(req):
+            """Every frame's time in the clip (and which are keyframes), for frame-accurate stepping."""
+            data, meta = await clip_for(req.match_info["eid"])
+            try:
+                f = mp4frames.frames(data)
+            except (ValueError, struct.error, IndexError, TypeError) as ex:
+                raise web.HTTPUnprocessableEntity(text=f"couldn't read the clip's frame table: {ex}") from None
+            return web.json_response({"start": meta.get("start"), "end": meta.get("end"), "source": meta.get("source"),
+                                      "times": f["times"], "keys": f["keys"]})
+
+        @r.post("/api/superres")
+        async def superres_any(req):
+            """4x super-resolution of a picture the browser cut out (a region of a paused video frame)."""
+            body = await req.read()
+            if not body or len(body) > 900_000:
+                raise web.HTTPBadRequest(text="send one JPEG or PNG under 900 kB")
+            loop = asyncio.get_running_loop()
+            try:
+                sr, how = await loop.run_in_executor(None, superres.zoom, body, [0.0, 0.0, 1.0, 1.0], superres.MAX_IN_FRAME)
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            except Exception as ex:  # noqa: BLE001  not a picture Pillow can read
+                raise web.HTTPBadRequest(text=f"not a picture: {type(ex).__name__}") from None
+            return web.Response(body=sr, content_type="image/jpeg",
+                                headers={"X-Zoom-Method": how, "Cache-Control": "no-store"})
 
         @r.put("/api/cameras/{site}/{camera}/name")
         async def set_name(req):
@@ -954,8 +1301,10 @@ class Console:
                 raise web.HTTPBadRequest(text=str(ex)) from None
             if res is None:
                 raise web.HTTPNotFound(text="snapshot no longer kept")
-            return web.Response(body=res[0], content_type="image/jpeg",
-                                headers={"Cache-Control": "private, max-age=86400", "X-Zoom-Method": res[1]})
+            box = req.query.get("view") == "box"         # the recorded pixels, for the side-by-side view
+            return web.Response(body=res[2] if box else res[0], content_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=86400",
+                                         "X-Zoom-Method": "Recorded pixels" if box else res[1]})
 
         @r.get("/api/analytics")
         async def analytics(req):
@@ -965,7 +1314,15 @@ class Console:
             except ValueError:
                 days = 7.0
             bucket = "day" if q.get("bucket") == "day" else "hour"
-            return web.json_response(self.analytics(q.get("site", ""), q.get("camera", ""), days, bucket))
+            site, us = q.get("site", ""), self.user_sites(req)
+            if us is not None and not site:
+                if len(us) != 1:
+                    raise web.HTTPBadRequest(text="choose one of your sites")
+                site = next(iter(us))
+            a_ = self.analytics(site, q.get("camera", ""), days, bucket)
+            if us is not None:
+                a_["sites"] = [x for x in a_["sites"] if x in us]
+            return web.json_response(a_)
 
         @r.get("/api/snapshot/{eid}")
         async def snap(req):
@@ -1001,14 +1358,18 @@ class Console:
             if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", eid):
                 raise web.HTTPBadRequest(text="bad event id")
             key = eid
-            if not mark and not body.get("note"):
+            tags = body.get("tags", (self.reviews.get(eid) or {}).get("tags", []))
+            if not isinstance(tags, list):
+                raise web.HTTPBadRequest(text="tags must be a list")
+            tags = list(dict.fromkeys(" ".join(str(x).split()) for x in tags if TAG.fullmatch(" ".join(str(x).split()))))[:12]
+            if not mark and not body.get("note") and not tags:
                 self.reviews.pop(eid, None)
                 try:
                     await self.kv.delete(key)
                 except Exception:  # noqa: BLE001
                     pass
                 return web.json_response({})
-            doc = {"mark": mark, "note": str(body.get("note", ""))[:500],
+            doc = {"mark": mark, "note": str(body.get("note", ""))[:500], "tags": tags,
                    "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
             await self.kv.put(key, json.dumps(doc).encode())
             self.reviews[eid] = doc
@@ -1049,6 +1410,178 @@ class Console:
                 self.vkv = await self.js.create_key_value(bucket=self.cfg.verify_kv, history=10,
                                                           description="cvkit-verify settings (model, rules)")
             return self.vkv
+
+        # -- plain-English rules and MCP ----------------------------------------------------------------
+        def tool_ctx(req) -> dict:
+            us = self.user_sites(req)
+            cams = [{"site": c["site"], "camera": c["camera"], "name": names.label(self.names, c["site"], c["camera"])}
+                    for c in self.cameras() if us is None or c["site"] in us]
+            subs = [{"site": s["site"], "name": s["name"], "kind": s["kind"], "description": s.get("description", "")}
+                    for s in self.subjects.values() if us is None or s["site"] in us]
+            return {"cameras": cams, "subjects": subs}
+
+        async def rules_now() -> tuple[list[dict], int]:
+            try:
+                if self.vkv is None:
+                    raise LookupError
+                e = await self.vkv.get("rules")
+                return json.loads(e.value), e.revision
+            except Exception:  # noqa: BLE001
+                try:
+                    return json.loads(dump_rules(parse_rules(json.dumps(self.cfg.config_rules)))), 0
+                except (ValueError, TypeError):
+                    return [], 0
+
+        async def rules_save(rules: list[dict], rev: int) -> int:
+            await verify_kv()
+            try:
+                return await self.vkv.update("rules", dump_rules(parse_rules(json.dumps(rules))), last=rev)
+            except Exception:  # noqa: BLE001  changed meanwhile, or not created yet
+                if rev == 0:
+                    try:
+                        return await self.vkv.create("rules", dump_rules(parse_rules(json.dumps(rules))))
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise LookupError("rules changed") from None
+
+        @r.post("/api/rules/draft")
+        async def draft_rules(req):
+            key = os.environ.get("OPENROUTER_API_KEY", "")
+            if not key:
+                raise web.HTTPServiceUnavailable(text="plain-English rules need an OpenRouter key on this console "
+                                                      "(OPENROUTER_API_KEY)")
+            body = await req.json()
+            text = " ".join(str(body.get("text", "")).split())
+            if not text:
+                raise web.HTTPBadRequest(text="say what you want to be alerted about")
+            current = body.get("rules")
+            if not isinstance(current, list):
+                current = (await rules_now())[0]
+            try:
+                current = json.loads(dump_rules(parse_rules(json.dumps(current))))
+                res = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: ruletools.draft(key, self.cfg.assist_model, text, current, tool_ctx(req)))
+            except (ValueError, TypeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            except Exception as ex:  # noqa: BLE001  network
+                raise web.HTTPBadGateway(text=f"the model couldn't be asked: {type(ex).__name__}") from None
+            log.info("rules draft (%s, $%.4f): %r -> %s", self.cfg.assist_model, res["cost"], text[:120],
+                     "; ".join(res["changes"]) or "no change")
+            return web.json_response(res)
+
+        @r.post("/api/mcp")
+        async def mcp(req):
+            try:
+                body = await req.json()
+            except ValueError:
+                return web.json_response({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            batch = body if isinstance(body, list) else [body]
+            out = [x for x in [await ruletools.mcp(b, rules_now, rules_save, tool_ctx(req)) for b in batch
+                               if isinstance(b, dict)] if x is not None]
+            if not out:
+                return web.Response(status=202)
+            return web.json_response(out if isinstance(body, list) else out[0])
+
+        # -- known subjects --------------------------------------------------------------------------------
+        def subj(req) -> tuple[str, dict]:
+            k = f"{req.match_info['site']}.{req.match_info['slug']}"
+            if k not in self.subjects or not self.site_ok(req.match_info["site"]):
+                raise web.HTTPNotFound(text="no such subject")
+            return k, self.subjects[k]
+
+        @r.get("/api/subjects")
+        async def list_subjects(req):
+            us, site = self.user_sites(req), req.query.get("site", "")
+            return web.json_response({"subjects": [
+                {**subjectlib.public(s), "slug": subjectlib.slug(s["name"])} for s in sorted(
+                    self.subjects.values(), key=lambda s: (s["site"], s["name"].lower()))
+                if (us is None or s["site"] in us) and self.site_ok(s["site"]) and (not site or s["site"] == site)],
+                "kinds": list(subjectlib.KINDS)})
+
+        @r.get("/api/subjects/{site}/{slug}/ref/{n}")
+        async def subject_ref(req):
+            _, s = subj(req)
+            try:
+                ref = s["refs"][int(req.match_info["n"])]
+            except (ValueError, IndexError):
+                raise web.HTTPNotFound(text="no such picture") from None
+            import base64
+            return web.Response(body=base64.b64decode(ref["jpeg_b64"]), content_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=3600"})
+
+        @r.put("/api/subjects/{site}/{slug}")
+        async def put_subject(req):
+            k, s = subj(req)
+            body = await req.json()
+            try:
+                new = subjectlib.clean({**s, **{x: body[x] for x in ("kind", "description", "ignore") if x in body}})
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            await self.subjects_kv.put(k, json.dumps(new).encode())
+            self.subjects[k] = new
+            return web.json_response(subjectlib.public(new))
+
+        @r.delete("/api/subjects/{site}/{slug}")
+        async def del_subject(req):
+            k, s = subj(req)
+            n = req.query.get("ref")
+            if n is not None:      # forget one picture
+                try:
+                    s["refs"].pop(int(n))
+                except (ValueError, IndexError):
+                    raise web.HTTPNotFound(text="no such picture") from None
+                await self.subjects_kv.put(k, json.dumps(s).encode())
+                return web.json_response(subjectlib.public(s))
+            try:
+                await self.subjects_kv.delete(k)
+            except Exception:  # noqa: BLE001
+                pass
+            self.subjects.pop(k, None)
+            log.info("subject %s deleted", k)
+            return web.json_response({})
+
+        @r.post("/api/events/{eid}/subject")
+        async def tag_subject(req):
+            """'This is Bella': keep the box's crop as a reference picture of a (new or known) subject. ``bbox`` (fractions
+            of the frame) is a box the owner drew on the snapshot; without it, the detector's box. ``ignore``: never
+            alert for this subject (left as it was when not given)."""
+            eid = req.match_info["eid"]
+            e = self.index.events.get(eid)
+            if e is None:
+                raise web.HTTPNotFound(text="unknown event")
+            body = await req.json()
+            bbox, drawn = (e.get("claim") or {}).get("bbox"), body.get("bbox") is not None
+            if drawn:
+                try:
+                    bbox = subjectlib.clean_bbox(body["bbox"])
+                except ValueError as ex:
+                    raise web.HTTPBadRequest(text=str(ex)) from None
+            fam = FAMILY.get((e.get("claim") or {}).get("label", ""), (e.get("verdict") or {}).get("label") or "person")
+            k = subjectlib.key(e["site"], str(body.get("name", "")))
+            old = self.subjects.get(k, {})
+            try:
+                doc = subjectlib.clean({**old, "site": e["site"], "name": body.get("name", ""),
+                                        "kind": body.get("kind") or old.get("kind") or fam,
+                                        "description": body.get("description", old.get("description", "")),
+                                        "ignore": body["ignore"] if "ignore" in body else old.get("ignore", False)})
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            jpeg = await self.snapshot(eid)
+            if jpeg is None or not bbox:
+                raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
+            crop = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: subjectlib.ref_crop(jpeg, bbox, margin=0.04 if drawn else 0.15))
+            doc = subjectlib.add_ref(doc, eid, crop)
+            await self.subjects_kv.put(k, json.dumps(doc).encode())
+            self.subjects[k] = doc
+            rv = dict(self.reviews.get(eid) or {"mark": "", "note": ""})
+            rv["tags"] = list(dict.fromkeys([*rv.get("tags", []), doc["name"]]))[:12]
+            rv["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            await self.kv.put(eid, json.dumps(rv).encode())
+            self.reviews[eid] = rv
+            log.info("event %s tagged as subject %s (%d picture(s))", eid, k, len(doc["refs"]))
+            return web.json_response({"subject": {**subjectlib.public(doc), "slug": subjectlib.slug(doc["name"])},
+                                      "review": rv})
 
         @r.get("/api/cloud")
         async def get_cloud(_):
@@ -1148,6 +1681,104 @@ class Console:
                 results.append({"id": k, "name": d.get("name"), "ok": ok, "error": err})
             return web.json_response({"results": results})
 
+        def who(req) -> str:
+            return ((req.get("ident") or {}).get("user") or "")[:120]
+
+        @r.get("/api/admin/sites")
+        async def admin_sites(_):
+            return web.json_response(await self.admin_sites())
+
+        @r.post("/api/admin/sites/preview")
+        async def admin_preview(req):
+            try:
+                sr = sitelib.SiteRequest.parse(await req.json())
+            except (ValueError, TypeError, AttributeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            return web.json_response(sitelib.generate(sr))
+
+        @r.post("/api/admin/sites")
+        async def admin_add(req):
+            try:
+                sr = sitelib.SiteRequest.parse(await req.json())
+            except (ValueError, TypeError, AttributeError) as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            if sr.name in self.cfg.sites or sr.name in self.kv_sites:
+                raise web.HTTPConflict(text=f"site {sr.name} is already on the list")
+            if sr.mode == "leaf" and any(r_.get("domain") == sr.domain for r_ in self.kv_sites.values()):
+                raise web.HTTPConflict(text=f"JetStream domain {sr.domain} is already used by another site")
+            try:
+                res = await self.add_site(sr, who(req))
+            except (LookupError, asyncio.TimeoutError, nats.errors.Error) as ex:
+                raise web.HTTPBadGateway(text=f"the hub's NATS refused: {ex or type(ex).__name__}") from None
+            return web.json_response({**res, **sitelib.generate(sr)})
+
+        @r.delete("/api/admin/sites/{name}")
+        async def admin_remove(req):
+            name = req.match_info["name"]
+            if not NAME.fullmatch(name):
+                raise web.HTTPBadRequest(text="bad site name")
+            if name in self.cfg.sites and name not in self.kv_sites:
+                raise web.HTTPConflict(text=f"{name} is in the config file's sites list: remove it there")
+            try:
+                res = await self.remove_site(name, source=req.query.get("source", "1") != "0")
+            except LookupError:
+                raise web.HTTPNotFound(text=f"{name} wasn't added here") from None
+            except (asyncio.TimeoutError, nats.errors.Error) as ex:
+                raise web.HTTPBadGateway(text=f"the hub's NATS refused: {ex or type(ex).__name__}") from None
+            return web.json_response(res)
+
+        @r.get("/api/admin/labels/{site}")
+        async def admin_labels(req):
+            site = req.match_info["site"]
+            if not NAME.fullmatch(site) or not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
+            hbs = [d for (s_, _), d in self.edge_status.items() if s_ == site]
+            try:
+                entries, revs = await labelsets.load(await self.labels_kv(site), site)
+                reach = None
+            except Exception as ex:  # noqa: BLE001  leaf down: show what the edge last reported
+                entries, revs, reach = {}, {}, f"the site's labels can't be read now ({type(ex).__name__}): is its leaf link up?"
+            return web.json_response({**labelsets.view(site, entries, revs, hbs), "domain": self.site_domain(site),
+                                      "unreachable": reach})
+
+        async def put_labels(req, site: str, camera: str = ""):
+            if not NAME.fullmatch(site) or (camera and not NAME.fullmatch(camera)) or not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site or camera here")
+            body = await req.json()
+            try:
+                e = labelsets.entry(body, who(req))
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            k, rev = labelsets.key(site, camera), int(body.get("revision") or 0)
+            try:
+                kv = await self.labels_kv(site)
+            except Exception as ex:  # noqa: BLE001
+                raise web.HTTPBadGateway(text=f"can't reach the site's NATS ({type(ex).__name__}): is its leaf link up? "
+                                              "Nothing was saved.") from None
+            try:
+                if e is None:
+                    if rev:
+                        await kv.delete(k, last=rev)
+                    new = 0
+                elif rev:
+                    new = await kv.update(k, json.dumps(e).encode(), last=rev)
+                else:
+                    new = await kv.create(k, json.dumps(e).encode())
+            except (asyncio.TimeoutError, nats.errors.TimeoutError, nats.errors.NoRespondersError) as ex:
+                raise web.HTTPBadGateway(text=f"the site's NATS didn't answer ({type(ex).__name__}); nothing was saved") from None
+            except Exception:  # noqa: BLE001  wrong last revision, or created meanwhile
+                raise web.HTTPConflict(text="someone changed these labels since you loaded them; reload and try again") from None
+            log.info("labels %s: %s by %s", k, ",".join(e["labels"]) if e else "inherit", who(req) or "the owner")
+            return web.json_response({"key": k, "entry": e, "revision": new})
+
+        @r.put("/api/admin/labels/{site}")
+        async def put_site_labels(req):
+            return await put_labels(req, req.match_info["site"])
+
+        @r.put("/api/admin/labels/{site}/{camera}")
+        async def put_camera_labels(req):
+            return await put_labels(req, req.match_info["site"], req.match_info["camera"])
+
         @r.get("/api/storage")
         async def storage(req):
             # a viewer (public demo) can't make the console re-check every server on demand
@@ -1156,8 +1787,13 @@ class Console:
             return web.json_response({**self.storage, "warn_pct": self.cfg.warn_pct})
 
         @r.get("/api/health")
-        async def health(_):
-            return web.json_response(await self.health())
+        async def health(req):
+            h, us = await self.health(), self.user_sites(req)
+            if us is not None:
+                h["cameras"] = [c for c in h["cameras"] if c["site"] in us]
+                h["agents"] = [x for x in h["agents"] if next((e.site for e in self.cfg.edges if e.name == x["edge"]), "") in us]
+                h["leafs"] = None
+            return web.json_response(h)
 
         @r.get("/healthz")
         async def healthz(_):
@@ -1177,18 +1813,127 @@ class Console:
         async def role(req, handler):
             """A reviewer reads everything and writes only review marks; a viewer writes nothing. Every other write
             is refused here, so a new endpoint is closed to both unless it's added to REVIEWER_WRITES."""
+            if req.path.startswith("/auth/"):      # sign-in pages: anyone may sign in or out
+                return await handler(req)
             read = req.method in ("GET", "HEAD", "OPTIONS")
-            if self.cfg.role == "viewer":
+            role_ = self.role_of(req)
+            if req.path.startswith("/api/admin") and (role_ != "owner" or self.user_sites(req) is not None):
+                raise web.HTTPForbidden(text="the Admin tab is for owners of every site")
+            if role_ == "viewer":
                 if not read:
                     raise web.HTTPForbidden(text="this console is read-only")
                 if VIEWER_DENIED_READS.match(req.path):
                     raise web.HTTPForbidden(text="not available on this read-only console")
-            elif (self.cfg.role != "owner" and not read
+            elif (role_ != "owner" and not read
                     and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
                 raise web.HTTPForbidden(text="this console is review-only: you can mark events, not change settings")
             return await handler(req)
 
-        app = web.Application(client_max_size=1 << 20, middlewares=[role, compress])
+        a = self.cfg.auth
+        base_origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(a.base_url))
+
+        @web.middleware
+        async def signed_in(req, handler):
+            """With sign-in on, every page and API call needs a session: pages go to the sign-in page, API calls get
+            401. Writes must come from the console's own pages (Origin), on top of the SameSite=Lax cookie."""
+            req["ident"] = self.identity(req)
+            if a.mode != "oidc" or req.path.startswith("/auth/") or req.path == "/healthz":
+                return await handler(req)
+            if req["ident"] is None:
+                if req.path.startswith("/api/"):
+                    raise web.HTTPUnauthorized(text="sign in first", headers={"WWW-Authenticate": 'Bearer realm="cvkit"'})
+                nxt = auth_.safe_next(req.path_qs)
+                raise web.HTTPFound(f"{a.base_url}auth/login" + (f"?next={urllib.parse.quote(nxt)}" if nxt else ""))
+            origin = req.headers.get("Origin")
+            if req.method not in ("GET", "HEAD", "OPTIONS") and origin and origin != base_origin:
+                raise web.HTTPForbidden(text="cross-site request refused")
+            return await handler(req)
+
+        if a.mode == "oidc":
+            oidc = auth_.OIDC(a)
+            self.oidc = oidc
+
+            def cookie(resp, name, value, max_age):
+                resp.set_cookie(name, value, max_age=max_age, path=a.path, secure=a.secure, httponly=True, samesite="Lax")
+
+            @r.get("/auth/login")
+            async def login(req):
+                return web.Response(text=auth_.signin_page(a.providers, req.query.get("next", "")),
+                                    content_type="text/html", headers=auth_.PAGE_HEADERS)
+
+            @r.get("/auth/start/{provider}")
+            async def start(req):
+                p = req.match_info["provider"]
+                if p not in a.providers:
+                    raise web.HTTPNotFound(text="no such sign-in provider here")
+                oidc.http = self.http
+                try:
+                    url, st = await oidc.start(p, req.query.get("next", ""))
+                except Exception as ex:  # noqa: BLE001  provider unreachable
+                    log.warning("sign-in with %s: discovery failed: %s", p, type(ex).__name__)
+                    return web.Response(text=auth_.signin_page(a.providers, error=f"Couldn't reach {p.title()}; try again."),
+                                        content_type="text/html", status=502, headers=auth_.PAGE_HEADERS)
+                resp = web.HTTPFound(url)
+                cookie(resp, auth_.STATE_COOKIE, st, 600)
+                raise resp
+
+            @r.get("/auth/callback/{provider}")
+            async def callback(req):
+                p = req.match_info["provider"]
+                if p not in a.providers:
+                    raise web.HTTPNotFound(text="no such sign-in provider here")
+                oidc.http = self.http
+                try:
+                    claims, nxt = await oidc.finish(p, dict(req.query), req.cookies.get(auth_.STATE_COOKIE, ""))
+                    email = oidc.email(p, claims)
+                except auth_.SignInError as ex:
+                    log.info("sign-in with %s refused: %s", p, ex)
+                    resp = web.Response(text=auth_.signin_page(a.providers, error=str(ex)), content_type="text/html",
+                                        status=400, headers=auth_.PAGE_HEADERS)
+                    resp.del_cookie(auth_.STATE_COOKIE, path=a.path)
+                    return resp
+                except Exception as ex:  # noqa: BLE001  provider unreachable
+                    log.warning("sign-in with %s failed: %s", p, type(ex).__name__)
+                    return web.Response(text=auth_.signin_page(a.providers, error=f"Couldn't reach {p.title()}; try again."),
+                                        content_type="text/html", status=502, headers=auth_.PAGE_HEADERS)
+                user = a.user(email)
+                if user is None:
+                    log.info("sign-in by %s (%s): not on [auth.users]", email, p)
+                    resp = web.Response(text=auth_.refused_page(email), content_type="text/html", status=403,
+                                        headers=auth_.PAGE_HEADERS)
+                    resp.del_cookie(auth_.STATE_COOKIE, path=a.path)
+                    return resp
+                log.info("signed in: %s (%s) as %s", email, p, user.role)
+                ttl = int(a.session_hours * 3600)
+                resp = web.HTTPSeeOther(a.base_url + nxt)
+                cookie(resp, auth_.SESSION_COOKIE, auth_.sign({"e": email, "n": str(claims.get("name", ""))[:80], "p": p,
+                                                               "exp": time.time() + ttl}, a.session_secret, "session"), ttl)
+                resp.del_cookie(auth_.STATE_COOKIE, path=a.path)
+                raise resp
+
+            async def logout(_):
+                resp = web.HTTPSeeOther(f"{a.base_url}auth/login")
+                resp.del_cookie(auth_.SESSION_COOKIE, path=a.path)
+                raise resp
+            r.post("/auth/logout")(logout)
+            r.get("/auth/logout")(logout)
+
+        @web.middleware
+        async def own_sites(req, handler):
+            """A person limited to some sites ([auth.users] sites) can't name another site's camera or event."""
+            us = self.user_sites(req)
+            if us is not None and req.path.startswith("/api/"):
+                site = req.match_info.get("site") or req.query.get("site", "")
+                eid = req.match_info.get("eid")
+                if eid is not None:
+                    site = (self.index.events.get(eid) or {}).get("site", site or "?")
+                if site and site not in us:
+                    raise web.HTTPNotFound(text="no such site here")
+                if req.path.startswith(("/api/storage", "/api/rules", "/api/cloud", "/api/devices", "/api/mcp")) and req.method != "GET":
+                    raise web.HTTPForbidden(text="settings for every site are for owners of every site")
+            return await handler(req)
+
+        app = web.Application(client_max_size=1 << 20, middlewares=[signed_in, role, own_sites, compress])
         app.add_routes(r)
         return app
 
@@ -1196,6 +1941,8 @@ class Console:
         self.http = aiohttp.ClientSession()
         await self.connect()
         asyncio.create_task(self.storage_loop())
+        asyncio.create_task(self.seen_loop())
+        asyncio.create_task(self.sites_loop())
         host, port = self.cfg.listen.rsplit(":", 1)
         runner = web.AppRunner(self.app(), access_log=None)
         await runner.setup()
