@@ -11,6 +11,10 @@
 # Licences: nothing GPL is in the image.
 # - Debian's FFmpeg is a GPL build (it links x264/x265), so the image builds its own LGPL FFmpeg with only
 #   the H.264/H.265 decoders, and gst-libav and PyAV against it.
+# - The motion-vector probe runs on a second LGPL libavcodec, cvkit's patched one with HEVC motion-vector
+#   export (libavcodec_cvkit.so.61), built by the same scripts as the Pi's /opt/cvkit tarball:
+#   detect/ffmpeg/build.sh and build-mvprobe.sh. Its licence, patches and source are in
+#   /opt/cvkit/ffmpeg/share/cvkit-ffmpeg.
 # - Only the GStreamer plugins the pipeline uses are copied out of plugins-good/-bad (all LGPL). Installing
 #   those packages whole would pull in GPL plugins and libraries (faad, dts, mpeg2enc) the pipeline never uses.
 # Multi-arch: release/targets/docker.sh builds linux/amd64 and linux/arm64 (QEMU) with buildx.
@@ -19,8 +23,8 @@ ARG DEBIAN=debian:trixie-slim
 
 # ---- LGPL FFmpeg (decoders only) + gst-libav + PyAV -----------------------------------------------------
 FROM ${DEBIAN} AS av
-ARG FFMPEG_VERSION=7.1.2
-ARG FFMPEG_SHA256=089bc60fb59d6aecc5d994ff530fd0dcb3ee39aa55867849a2bbc4e555f9c304
+ARG FFMPEG_VERSION=7.1.5
+ARG FFMPEG_SHA256=de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f
 ARG GSTLIBAV_VERSION=1.26.2
 ARG GSTLIBAV_SHA256=2eceba9cae4c495bb4ea134c27f010356036f1fa1972db5f54833f5f6c9f8db0
 ARG PYAV_VERSION=14.2.0
@@ -35,9 +39,11 @@ RUN curl -fsSL -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERS
     && curl -fsSL -o gst-libav.tar.xz https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-${GSTLIBAV_VERSION}.tar.xz \
     && echo "${GSTLIBAV_SHA256}  gst-libav.tar.xz" | sha256sum -c - \
     && tar xf ffmpeg.tar.xz && tar xf gst-libav.tar.xz
-# No --enable-gpl, no --enable-nonfree: an LGPL-2.1 build. Libraries only, shared.
-# mpeg1video is there only for what it pulls in: h264dec exports motion vectors (+export_mvs, used by
-# libemd_mvprobe.so) only when CONFIG_MPEGVIDEODEC is set, and no H.264/H.265 option sets it.
+# No --enable-gpl, no --enable-nonfree: an LGPL-2.1 build. Libraries only, shared. Same release as
+# detect/ffmpeg/build.sh (which builds the probe's patched copy below), unpatched.
+# mpeg1video is there only for what it pulls in: h264dec exports motion vectors (+export_mvs, checked
+# through PyAV at the end of this file) only when CONFIG_MPEGVIDEODEC is set, and no H.264/H.265 option
+# sets it.
 RUN cd ffmpeg-${FFMPEG_VERSION} && ./configure --prefix=/opt/cvkit/ffmpeg \
       --disable-everything --disable-programs --disable-doc --disable-static --enable-shared \
       --disable-autodetect --disable-network --enable-pic \
@@ -58,12 +64,24 @@ RUN python3 -m venv /opt/cvkit/pyav && curl -fsSL -o av.tar.gz \
     && /opt/cvkit/pyav/bin/pip install --no-cache-dir "cython>=3.0.11,<4" setuptools \
     && LDFLAGS=-Wl,-rpath,/opt/cvkit/ffmpeg/lib /opt/cvkit/pyav/bin/pip wheel --no-build-isolation --no-deps \
          -w /wheels ./av.tar.gz
-# Motion-vector probe (motionvectors.py): emd_mvgrid.c + emd_mvprobe.c against the LGPL libavcodec above.
+
+# ---- cvkit's patched LGPL libavcodec (H.264 + HEVC motion vectors) and the motion-vector probe ----------
+# The same recipe as the Pi's /opt/cvkit tarball (detect/ffmpeg/Dockerfile): FFmpeg pinned by sha256,
+# detect/ffmpeg/patches applied, LGPL-only configure checked against config.h, then libemd_mvprobe.so
+# linked to it, which build-mvprobe.sh refuses unless it loads and reports H.265 motion vectors.
+FROM ${DEBIAN} AS mvs
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential pkg-config nasm curl ca-certificates xz-utils patch \
+    && rm -rf /var/lib/apt/lists/*
+COPY detect/ffmpeg/build.sh detect/ffmpeg/build-mvprobe.sh /src/ffmpeg/
+COPY detect/ffmpeg/patches /src/ffmpeg/patches
+RUN WORK=/build bash /src/ffmpeg/build.sh /opt/cvkit/ffmpeg && rm -rf /build
 COPY emd/include /src/emd/include
-COPY emd/src/emd_mvgrid.c emd/src/emd_mvprobe.c /src/emd/
-RUN gcc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -shared -fPIC -I /src/emd/include \
-      /src/emd/emd_mvgrid.c /src/emd/emd_mvprobe.c $(pkg-config --cflags --libs libavcodec libavutil) \
-      -Wl,-rpath,/opt/cvkit/ffmpeg/lib -lm -pthread -o /libemd_mvprobe.so
+COPY emd/src/emd_mvgrid.c emd/src/emd_mvprobe.c /src/emd/src/
+RUN bash /src/ffmpeg/build-mvprobe.sh /src/emd /opt/cvkit/ffmpeg /opt/cvkit/lib/libemd_mvprobe.so \
+    && mkdir -p /out/opt/cvkit/ffmpeg/lib /out/opt/cvkit/lib \
+    && cp -a /opt/cvkit/ffmpeg/lib/libavcodec_cvkit.so* /opt/cvkit/ffmpeg/lib/libavutil_cvkit.so* /out/opt/cvkit/ffmpeg/lib/ \
+    && cp -a /opt/cvkit/ffmpeg/share /out/opt/cvkit/ffmpeg/ && cp -a /opt/cvkit/lib/libemd_mvprobe.so /out/opt/cvkit/lib/
 
 # ---- GStreamer plugins the pipeline uses, copied out of the Debian packages ------------------------------
 FROM ${DEBIAN} AS gstplugins
@@ -102,7 +120,7 @@ COPY --from=av /opt/cvkit/gst/lib/gstreamer-1.0 /opt/cvkit/gst/lib/gstreamer-1.0
 COPY --from=av /wheels /tmp/wheels
 COPY --from=gstplugins /out /opt/cvkit/gst/plugins
 COPY --from=native /libemd_inspector.so /opt/cvkit/lib/libemd_inspector.so
-COPY --from=av /libemd_mvprobe.so /opt/cvkit/lib/libemd_mvprobe.so
+COPY --from=mvs /out/ /
 COPY --from=native /nats/nats-server /usr/local/bin/nats-server
 COPY --from=native /nats/LICENSE /usr/share/doc/nats-server/LICENSE
 COPY detect/docker/requirements.lock /tmp/pins.txt
@@ -129,7 +147,9 @@ assert not missing, missing; import av, cv2, onnxruntime, nats; print('elements 
 c=av.open('/opt/cvkit/samples/person-bicycle-car-detection.mp4'); s=c.streams.video[0]; s.codec_context.options={'flags2':'+export_mvs'}; \
 mvs=sum(f.side_data.get('MOTION_VECTORS') is not None for _, f in zip(range(10), c.decode(s))); \
 assert mvs, 'libavcodec exports no motion vectors'; \
-from cvkit_detect.motionvectors import load_library; load_library(); print('motion vectors ok')"
+from cvkit_detect.motionvectors import load_library, libav_info, CODECS; lib=load_library(); \
+assert lib.emd_mvprobe_codec_supported(CODECS['h265']), 'the probe has no H.265 motion vectors'; \
+print('motion vectors ok, H.264 and H.265:', libav_info(lib))"
 VOLUME ["/data"]
 EXPOSE 4222
 ENTRYPOINT ["/usr/bin/tini", "--", "cvkit-entrypoint"]
