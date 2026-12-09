@@ -183,6 +183,27 @@ tailnet: the Service is ClusterIP and nas01 proxies it with
 `sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
 (https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).
 
+### Tags, known subjects and plain-English rules
+
+- **Tags.** Any event can carry free-text tags (event dialog, under Your review): "staff", "delivery", "forest raven".
+  Filter on them, or on a recognised name or kind, with the search box on the Events tab.
+- **Known subjects** (Admin > Known subjects). In an event, *This is...* names what's in the box (Sam, Bella, the
+  red ute). Its crop is kept as a reference picture in KV `cvkit_subjects` (up to 4 per subject). cvkit-verify sends
+  a site's pictures for the detected family with each cloud check (`identify = "always"`, the default; `"rules"` only
+  when a rule needs it; `"off"`) and the model says which subject, if any, it is: events then show the name. This is
+  comparison by the vision model, not face recognition: no templates or embeddings are stored, and it is only as good
+  as the model's eye on small fisheye crops. Each picture adds input tokens to the call (2 per subject are sent,
+  at most 6 subjects).
+- **Finer rules.** A rule can add `watch_for` ("a possum", "a forest raven"), `subjects` (only Bella or Max) or
+  `unknown_only` (a stranger, someone else's dog). The model answers these in the same call that verifies the
+  detection, so they cost nothing extra, but such rules never fire on Hailo-only or unchecked events. The edge
+  detector still needs a broad class for the thing (dog, cat, bird) under Admin > Detection labels.
+- **Plain-English rules.** The Watch rules tab has a box for describing a rule in your own words; a language model
+  (the config's `model`, through OpenRouter: the console needs `OPENROUTER_API_KEY`) turns it into rule edits shown
+  unsaved in the editor. The same tools are offered over MCP at `POST /api/mcp` (JSON-RPC: `initialize`,
+  `tools/list`, `tools/call` with `list_rules`, `list_cameras`, `list_subjects`, `add_rule`, `update_rule`,
+  `remove_rule`), where writes save straight away. Owner only, through the console's normal sign-in.
+
 ### A site's own console (reviewer role)
 
 The same console can run at a site, straight against the edge box's NATS, for the people who work there

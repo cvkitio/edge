@@ -49,6 +49,10 @@ class Claim:
     confidence: float
     bbox: list[float]  # normalised x0, y0, x1, y1
     camera: str = ""
+    # Extra questions from the alert rules (rule name -> what to look for, in plain words) and the site's known
+    # subjects of this family ({"name", "description", "refs": [jpeg bytes]}), answered in the same call.
+    questions: dict[str, str] = field(default_factory=dict)
+    subjects: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -65,6 +69,9 @@ class Verdict:
     tokens_in: int = 0
     tokens_out: int = 0
     error: str = ""
+    answers: dict[str, bool] = field(default_factory=dict)   # rule name -> did the model see its watch_for
+    subject: str | None = None                                 # the known subject it recognised, if any
+    detail: str = ""                                           # the specific kind it saw ("forest raven", "possum")
     raw: str = field(default="", repr=False)
     fallback_from: str | None = field(default=None, repr=False)   # set when the fallback model answered
 
@@ -93,22 +100,56 @@ def _data_url(jpeg: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
 
 
+def _qid(i: int) -> str:
+    return f"q{i + 1}"
+
+
+def extras(claim: Claim) -> tuple[str, list[dict]]:
+    """The prompt text and reference images for the rule questions and known subjects, if any."""
+    text, images = [], []
+    if claim.questions:
+        text.append("Also answer these yes/no questions about the main object in the box, in \"checks\" "
+                    "(true only when you can actually see it):")
+        text += [f'- {_qid(i)}: is it {q}?' for i, q in enumerate(claim.questions.values())]
+    if claim.subjects:
+        text.append("These are known subjects at this site. The pictures after image 2 show them, in this order. "
+                    "If the main object in the box is one of them, put that exact name in \"subject\"; if it is not, "
+                    "or you can't tell, put null. Only name one when it clearly looks the same.")
+        n = 3
+        for s in claim.subjects:
+            refs = s.get("refs") or []
+            where = f"image{'s' if len(refs) > 1 else ''} {', '.join(str(n + k) for k in range(len(refs)))}"
+            text.append(f'- "{s["name"]}"' + (f" ({s['description']})" if s.get("description") else "") + f": {where}")
+            images += [{"type": "image_url", "image_url": {"url": _data_url(r)}} for r in refs]
+            n += len(refs)
+    if text:
+        text.append('Add to the JSON: "detail": "<the specific kind you see, e.g. forest raven, possum, labrador>"'
+                    + (', "checks": {' + ", ".join(f'"{_qid(i)}": true|false' for i in range(len(claim.questions))) + "}"
+                       if claim.questions else "")
+                    + (', "subject": "<name>"|null' if claim.subjects else "") + ".")
+    return "\n".join(text), images
+
+
 def messages(jpeg: bytes, claim: Claim) -> list[dict]:
     text = (f"Camera {claim.camera or 'unknown'}. The detector says: {claim.label} "
             f"(score {claim.confidence:.2f}) at box x0={claim.bbox[0]:.3f} y0={claim.bbox[1]:.3f} "
             f"x1={claim.bbox[2]:.3f} y1={claim.bbox[3]:.3f} (fractions of the frame). "
             "Image 1 is the full frame, image 2 the zoomed crop.")
+    more, refs = extras(claim)
+    if more:
+        text += "\n\n" + more
     return [
         {"role": "system", "content": SYSTEM},
         {"role": "user", "content": [
             {"type": "text", "text": text},
             {"type": "image_url", "image_url": {"url": _data_url(jpeg)}},
             {"type": "image_url", "image_url": {"url": _data_url(crop(jpeg, claim.bbox))}},
+            *refs,
         ]},
     ]
 
 
-def parse(model: str, text: str) -> Verdict:
+def parse(model: str, text: str, claim: Claim | None = None) -> Verdict:
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
         return Verdict(model, False, error="no JSON in answer", raw=text or "")
@@ -121,9 +162,18 @@ def parse(model: str, text: str) -> Verdict:
         real = d.get("real")
         if isinstance(real, str):
             real = real.strip().lower() in ("true", "yes", "1")
-        return Verdict(model, True, real=bool(real), label=label, people=int(d.get("people") or 0),
-                       confidence=float(d.get("confidence") or 0), description=str(d.get("description", ""))[:300],
-                       raw=text)
+        v = Verdict(model, True, real=bool(real), label=label, people=int(d.get("people") or 0),
+                    confidence=float(d.get("confidence") or 0), description=str(d.get("description", ""))[:300],
+                    detail=str(d.get("detail") or "")[:80], raw=text)
+        if claim is not None:
+            checks = d.get("checks") if isinstance(d.get("checks"), dict) else {}
+            for i, name in enumerate(claim.questions):
+                a = checks.get(_qid(i))
+                v.answers[name] = a is True or (isinstance(a, str) and a.strip().lower() in ("true", "yes"))
+            subj = d.get("subject")
+            known = {s["name"].lower(): s["name"] for s in claim.subjects}
+            v.subject = known.get(str(subj).strip().lower()) if isinstance(subj, str) else None
+        return v
     except (ValueError, TypeError) as ex:
         return Verdict(model, False, error=f"bad JSON: {ex}", raw=text)
 
@@ -145,7 +195,7 @@ def verify(key: str, model: str, jpeg: bytes, claim: Claim, timeout: float = 60,
         if "error" in j:
             return Verdict(model, False, seconds=secs, error=str(j["error"])[:200])
         msg = j["choices"][0]["message"]
-        v = parse(model, msg.get("content") or "")
+        v = parse(model, msg.get("content") or "", claim)
         u = j.get("usage") or {}
         v.cost = float(u.get("cost") or 0)
         v.tokens_in, v.tokens_out = int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
