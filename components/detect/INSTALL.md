@@ -51,6 +51,8 @@ Each candidate's maker is identified:
 
 - Axis, through the VAPIX API. Discovery picks a sub-stream resolution of 1280×720 or 1024×768, at the
   configured fps, with a 1 s keyframe interval.
+  Multi-sensor models (such as the P37xx and P47xx panoramic cameras) get one stream per sensor:
+  sensor 1 is named `axis-<a>-<b>`, the others `axis-<a>-<b>-2`, `-3`, and so on.
 - Hikvision, through ISAPI. The sub-stream is channel 102.
 - Tapo and other ONVIF cameras, by trying the usual sub-stream paths.
 

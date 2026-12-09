@@ -198,6 +198,30 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .lab-ed .checks label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
 .chip { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); margin: 1px 2px 1px 0; }
 .confirm-row td { background: var(--warn-bg); }
+/* ---- guard view: every camera on one screen, latest event first */
+#guard .gbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+#guard .gclock { margin-left: auto; font: 500 20px "IBM Plex Mono", ui-monospace, monospace; }
+.gwall { display: grid; gap: 6px; grid-auto-flow: dense; }
+.gtile { position: relative; background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16/9; cursor: zoom-in;
+  outline: 2px solid transparent; transition: outline-color .3s; }
+.gtile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.gtile .none { position: absolute; inset: 0; display: grid; place-items: center; color: #9aa1ad; font-size: 13px; text-align: center; padding: 8px; }
+.gtile .glabel { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 8px; align-items: center; padding: 4px 8px;
+  background: linear-gradient(rgba(0,0,0,.72), rgba(0,0,0,0)); color: #fff; font-size: 13px; text-shadow: 0 1px 2px #000; }
+.gtile .glabel .gname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtile .glabel .gsite { opacity: .75; font-size: 12px; }
+.gtile .gtime { position: absolute; right: 6px; bottom: 6px; font: 11.5px "IBM Plex Mono", ui-monospace, monospace; color: #fff;
+  background: rgba(0,0,0,.55); padding: 1px 6px; border-radius: 5px; }
+.gtile .gev { position: absolute; left: 6px; bottom: 6px; font-size: 12.5px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55);
+  padding: 2px 7px; border-radius: 5px; }
+.gtile.hot { outline-color: #ff4d3d; }
+.gtile.hot .gev { background: #d4352a; }
+.gtile.big { grid-column: span 2; grid-row: span 2; }
+body.kiosk header { display: none; }
+body.kiosk main { max-width: none; padding: 6px; }
+#guard:fullscreen { background: #000; padding: 6px; overflow: auto; }
+#guard:fullscreen .gbar { color: #e8eaee; }
+
 .site-cams { display: flex; gap: 4px; flex-wrap: wrap; }
 .subtabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line, #ddd); margin: 0 0 14px; }
 .subtabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; font: inherit;
@@ -233,6 +257,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
       <button role="tab" data-tab="cameras">Cameras</button>
+      <button role="tab" data-tab="guard" title="Every camera on one screen, latest event first">Guard</button>
       <button role="tab" data-tab="analytics">Analytics</button>
       <button role="tab" data-tab="rules">Watch rules</button>
       <button role="tab" data-tab="storage">Storage</button>
@@ -274,6 +299,21 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <div class="filters"><span class="muted" id="cam-note">Stills refresh every 5 s while this tab is open. They're decoded on the edge
       box only when someone is looking.</span></div>
     <div class="cams" id="cam-grid"></div>
+  </section>
+
+  <section id="guard" hidden>
+    <div class="gbar">
+      <button class="btn primary" id="g-full">Full screen</button>
+      <label class="muted" style="font-size:13px">Events that count
+        <select id="g-which" aria-label="Events that count"><option value="notrejected">Real or detected (not rejected)</option>
+          <option value="real">Real and alerted only</option><option value="alert">Alerts only</option><option value="all">Every detection</option></select></label>
+      <label class="muted" style="font-size:13px">Highlight for
+        <select id="g-hot" aria-label="Highlight for"><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
+      <label class="muted" style="font-size:13px"><input type="checkbox" id="g-big" checked> Enlarge the latest</label>
+      <span class="muted" id="g-note" style="font-size:13px"></span>
+      <span class="gclock" id="g-clock"></span>
+    </div>
+    <div class="gwall" id="g-wall"></div>
   </section>
 
   <section id="analytics" hidden>
@@ -358,6 +398,10 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <section id="health" hidden>
     <div id="h-leafs-wrap"><h2>Edge links</h2>
     <div class="card scroll"><table id="h-leafs"></table></div></div>
+    <h2>Detection queue</h2>
+    <p class="muted">Cameras waiting for a detector keep their frames and are checked in turn, a little late. Frames are
+      skipped only when a camera's backlog fills (20 s by default): that is the "skipped" column.</p>
+    <div class="card scroll"><table id="h-queue"></table></div>
     <h2>emd agents</h2>
     <div class="card scroll"><table id="h-agents"></table></div>
     <h2>Cameras (Hailo detector)</h2>
@@ -548,8 +592,9 @@ function show(tab) {
   try { localStorage.setItem("cvkit-tab", tab); } catch (e) {}
   history.replaceState(null, "", "#" + tab);
   if (tab !== "cameras") stopCams();
+  if (tab !== "guard") stopGuard();
   if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
-  ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth, admin: loadAdmin})[tab](true);
+  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth, admin: loadAdmin})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
@@ -983,6 +1028,132 @@ $("#live-close").onclick = () => $("#live-dlg").close();
 $("#live-dlg").onclose = () => clearInterval(liveTimer);
 $("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg").close(); };
 
+// ---- guard view (issue #22): live wall of every camera, the one with the latest event first
+const G = {cams: [], tiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
+const G_COUNTS = {notrejected: s => s !== "rejected", real: s => s === "real" || s === "alert", alert: s => s === "alert", all: () => true};
+for (const id of ["g-which", "g-hot", "g-big"]) {
+  const el = $("#" + id);
+  try { const v = localStorage.getItem("cvkit-" + id); if (v != null) { if (el.type === "checkbox") el.checked = v === "1"; else el.value = v; } } catch (e) {}
+  el.onchange = () => {
+    try { localStorage.setItem("cvkit-" + id, el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value); } catch (e) {}
+    G.order = ""; G.lastEv.clear(); guardCams();
+  };
+}
+function stopGuard() {
+  G.timers.forEach(clearInterval); G.timers = [];
+  if (G.lock) { G.lock.release().catch(() => {}); G.lock = null; }
+}
+async function guardWake() {   // keep a wall screen awake while the guard view is showing
+  if (document.visibilityState !== "visible" || $("#guard").hidden || G.lock || !navigator.wakeLock) return;
+  try { G.lock = await navigator.wakeLock.request("screen"); G.lock.onrelease = () => { G.lock = null; }; } catch (e) {}
+}
+document.addEventListener("visibilitychange", guardWake);
+$("#g-full").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if ($("#guard").requestFullscreen) $("#guard").requestFullscreen().catch(() => {});
+};
+document.addEventListener("fullscreenchange", () => {
+  $("#g-full").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen"; guardLayout();
+});
+window.addEventListener("resize", () => { if (!$("#guard").hidden) guardLayout(); });
+function guardLayout() {
+  const wall = $("#g-wall"), n = Math.max(1, wall.children.length + (wall.querySelector(".big") ? 3 : 0));
+  const W = wall.clientWidth || innerWidth, H = Math.max(200, innerHeight - wall.getBoundingClientRect().top - 12);
+  let best = 1, bestH = 0;   // the column count that fits every tile on screen at the largest size
+  for (let c = 1; c <= n; c++) {
+    const w = (W - 6 * (c - 1)) / c, rows = Math.ceil(n / c), h = Math.min(w * 9 / 16, (H - 6 * (rows - 1)) / rows);
+    if (h > bestH + 0.5) { bestH = h; best = c; }
+  }
+  wall.style.gridTemplateColumns = `repeat(${best}, minmax(0, 1fr))`;
+}
+async function guardStill(tile, c, w) {
+  try {
+    const r = await fetch(liveUrl(c, w), {cache: "no-store"});
+    if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    const url = URL.createObjectURL(await r.blob());
+    let img = $("img", tile);
+    if (!img) { img = document.createElement("img"); img.alt = ""; tile.prepend(img); const n = $(".none", tile); if (n) n.remove(); }
+    const old = img.src; img.src = url; if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    const ts = +r.headers.get("X-Frame-Ts");
+    $(".gtime", tile).textContent = ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+  } catch (err) {
+    if (!$("img", tile) && !$(".none", tile)) tile.insertAdjacentHTML("afterbegin", `<div class="none">No picture: ${esc(err.message)}</div>`);
+  }
+}
+function guardTile(c) {
+  const key = c.site + "/" + c.camera;
+  let t = G.tiles.get(key);
+  if (!t) {
+    t = document.createElement("div"); t.className = "gtile"; t.dataset.key = key;
+    t.innerHTML = `<div class="none">Loading…</div><div class="glabel"><span class="gname"></span><span class="gsite"></span></div>
+      <span class="gev" hidden></span><span class="gtime"></span>`;
+    t.onclick = () => openLive(c);
+    G.tiles.set(key, t);
+  }
+  $(".gname", t).textContent = c.name || camName(c.site, c.camera);
+  $(".gsite", t).textContent = FACETS.sites.length > 1 && !SITE() ? c.site : "";
+  return t;
+}
+function guardMarks() {   // highlight and "x ago" on each tile, every second
+  const hot = +$("#g-hot").value * 1000, now = Date.now();
+  $("#g-clock").textContent = new Date().toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false});
+  for (const [key, t] of G.tiles) {
+    const ev = G.lastEv.get(key), age = ev ? now - new Date(ev.ts).getTime() : Infinity;
+    t.classList.toggle("hot", age < hot);
+    const tag = $(".gev", t);
+    tag.hidden = !ev || age > 3600e3;
+    if (ev) tag.textContent = `${ev.label} ${ago(ev.ts)}`;
+  }
+}
+async function guardCams() {
+  let d;
+  try { d = await api("api/cameras" + (SITE() ? "?site=" + encodeURIComponent(SITE()) : "")); }
+  catch (err) { $("#g-note").textContent = "Reconnecting… " + err.message; return; }
+  $("#g-note").textContent = "";
+  const counts = G_COUNTS[$("#g-which").value] || G_COUNTS.notrejected;
+  for (const c of d.cameras) {
+    const ev = c.last_event, key = c.site + "/" + c.camera, prev = G.lastEv.get(key);
+    if (ev && counts(ev.state) && (!prev || ev.ts > prev.ts)) G.lastEv.set(key, ev);
+  }
+  G.cams = d.cameras.filter(c => c.live);
+  const ts = c => (G.lastEv.get(c.site + "/" + c.camera) || {}).ts || "";
+  const sorted = [...G.cams].sort((a, b) => ts(b).localeCompare(ts(a)) ||
+    (a.name || a.camera).localeCompare(b.name || b.camera, undefined, {numeric: true}));
+  const order = sorted.map(c => c.site + "/" + c.camera).join(","), now = Date.now();
+  if (order !== G.order && (now >= G.reorderAt || !G.order)) {   // debounce: reorder at most every 5 s
+    G.order = order; G.reorderAt = now + 5000;
+    const wall = $("#g-wall"), first = new Map([...G.tiles].map(([k, t]) => [k, t.getBoundingClientRect()]));
+    wall.replaceChildren(...sorted.map(guardTile));
+    wall.querySelectorAll(".big").forEach(t => t.classList.remove("big"));
+    const top = sorted[0] && G.lastEv.get(sorted[0].site + "/" + sorted[0].camera);
+    if ($("#g-big").checked && top && now - new Date(top.ts).getTime() < +$("#g-hot").value * 1000 && sorted.length > 4)
+      wall.firstElementChild.classList.add("big");
+    guardLayout();
+    for (const [k, t] of G.tiles) {   // slide tiles from where they were (FLIP)
+      const a = first.get(k); if (!a || !a.width || !t.isConnected) continue;
+      const b = t.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+      if (dx || dy) t.animate([{transform: `translate(${dx}px,${dy}px)`}, {transform: "none"}], {duration: 350, easing: "ease-out"});
+    }
+  } else sorted.forEach(guardTile);
+  guardMarks();
+}
+function guardTick(fast) {   // stills: highlighted tiles every 1.5 s, the rest every 4 s
+  if (document.visibilityState !== "visible") return;
+  for (const c of G.cams) {
+    const t = G.tiles.get(c.site + "/" + c.camera);
+    if (!t || !t.isConnected || t.dataset.busy || (fast && !t.classList.contains("hot"))) continue;
+    t.dataset.busy = 1;
+    guardStill(t, c, Math.min(960, Math.round(t.clientWidth * devicePixelRatio))).finally(() => { delete t.dataset.busy; });
+  }
+}
+async function loadGuard() {
+  stopGuard();
+  await guardCams();
+  guardTick(false); guardWake();
+  G.timers.push(setInterval(guardCams, 5000), setInterval(() => guardTick(false), 4000),
+                setInterval(() => guardTick(true), 1500), setInterval(guardMarks, 1000));
+}
+
 // ---- analytics
 const SERIES = [["real", "Kept by the model", "--c-kept"], ["rejected", "Rejected by the model", "--c-rejected"],
   ["unverified", "Not checked", "--c-unverified"], ["hailo_only", "Hailo only (cloud off)", "--c-hailo"]];
@@ -1259,6 +1430,18 @@ async function loadHealth() {
   $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
   $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
   $("#h-stale-sum").parentElement.hidden = !stale.length;
+  const qs = d.queues || [];
+  $("#h-queue").innerHTML = `<tr><th>Site</th><th>Edge box</th><th class="num">Detectors busy</th><th class="num">Cameras queued</th>
+      <th class="num">Longest wait</th><th class="num">Frames queued</th><th class="num">Skipped</th><th>Behind</th></tr>` +
+    (qs.map(q => `<tr><td>${esc(q.site)}</td><td>${esc(q.edge)}${q.age_s > 120 ? ` <span class="pill unverified">no heartbeat ${Math.round(q.age_s / 60)} min</span>` : ""}</td>
+       <td class="num">${q.busy ?? "?"}/${q.slots ?? "?"}</td>
+       <td class="num"><span class="pill ${q.waiting ? "unverified" : "real"}">${q.waiting}</span></td>
+       <td class="num">${q.waiting ? `${q.oldest_wait_s} s` : "–"}</td>
+       <td class="num">${(q.backlog_frames || 0).toLocaleString()}</td>
+       <td class="num">${q.dropped == null ? `<span class="muted" title="this edge box predates the queue">n/a</span>`
+         : `<span class="pill ${q.dropped ? "alert" : "real"}">${q.dropped.toLocaleString()}</span>`}</td>
+       <td>${q.behind.map(b => `${esc(camName(q.site, b.camera))} <span class="muted">${b.s} s</span>`).join(", ") || `<span class="muted">none</span>`}</td></tr>`).join("")
+      || `<tr><td colspan="8" class="muted">No detector heartbeat yet.</td></tr>`);
   $("#h-agents").innerHTML = `<tr><th>Edge box</th><th>Cameras</th><th class="num">Motion events</th></tr>` +
     (d.agents.map(a => a.error ? `<tr><td>${esc(a.edge)}</td><td colspan="2"><span class="pill unverified">unreachable</span> <span class="muted">${esc(a.error)}</span></td></tr>` :
       `<tr><td>${esc(a.edge)}</td><td><span class="pill ${a.connected === a.total ? "real" : a.connected ? "unverified" : "alert"}">${a.connected}/${a.total} connected</span></td>
@@ -1495,7 +1678,8 @@ api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   fillCameraSelects();
 }).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "cameras", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h;
+  const h = location.hash.slice(1); if (["events", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h;
+  if (h === "kiosk") { document.body.classList.add("kiosk"); t = "guard"; }   // unattended wall screen: #kiosk
   if (t === "admin" && !ME.admin) t = "events";
   show(t);
 });

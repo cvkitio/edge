@@ -149,6 +149,9 @@ class App:
                     "frames": c.stats.frames,
                     "tier1_frames": c.stats.tier1_frames,
                     "slot_waits": c.waits,
+                    "backlog_frames": len(c.backlog),
+                    "backlog_s": round(c.backlog.age(time.time()), 1),
+                    "backlog_dropped": c.backlog.dropped,
                     **({"mv_gated": c.tier1_gated} if c.gcfg.mv_confirm_blob > 0 else {}),
                     "events": c.stats.events,
                     "restarts": c.stats.restarts,
@@ -162,7 +165,7 @@ class App:
                 prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
             tier1 = {"slots": len(self.pool.all_slots()),
                      "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
-                     "waiting": len(self.pool.waiting), "denied": self.pool.denied}
+                     "denied": self.pool.denied, **self.pool.queue_stats(time.time())}
             log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
             playing = sum(1 for v in cams.values() if v["state"] == "playing")
             log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),

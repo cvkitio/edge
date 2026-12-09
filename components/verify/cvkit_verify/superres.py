@@ -45,7 +45,7 @@ def box_crop(im: Image.Image, bbox: list[float], pad: float = 0.35) -> Image.Ima
     return im.crop((l, t, r, b))
 
 
-PAD = 0.0               # zoom shows just what is in the box (Andrew, 8 Dec), so the two views can be compared
+PAD = 0.0               # zoom shows just what is in the box, so the two views can be compared
 
 
 def crop(jpeg: bytes, bbox: list[float]) -> bytes:
