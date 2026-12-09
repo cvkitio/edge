@@ -164,6 +164,26 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 #d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
   background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
 #d-clip-note:empty { display: none; }
+.vwrap { position: relative; }
+.pbar { background: #111418; color: #e8eaee; padding: 6px 8px 8px; display: grid; gap: 6px; user-select: none; }
+.ptrack { position: relative; height: 22px; cursor: pointer; touch-action: none; }
+.ptrack .rail { position: absolute; left: 0; right: 0; top: 9px; height: 4px; border-radius: 2px; background: #3a4048; }
+.ptrack .fill { position: absolute; left: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--accent); }
+.ptrack .tick { position: absolute; top: 6px; width: 1px; height: 10px; background: #6b7380; }
+.ptrack .ev { position: absolute; top: 2px; width: 3px; height: 18px; margin-left: -1px; border-radius: 2px; background: #ff5a4f; }
+.ptrack .head { position: absolute; top: 3px; width: 12px; height: 16px; margin-left: -6px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.ptrack .hover { position: absolute; bottom: 24px; transform: translateX(-50%); background: #fff; color: #111; font: 500 12px "IBM Plex Mono", monospace; padding: 2px 6px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.prow { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.prow button, .prow select { background: #232830; color: #e8eaee; border: 1px solid #3a4048; border-radius: 6px; height: 30px; min-width: 32px; padding: 0 8px; font: 500 13px system-ui, sans-serif; cursor: pointer; }
+.prow button:hover { background: #2e353f; } .prow button:focus-visible, .prow select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.prow .ptime { font: 500 12.5px "IBM Plex Mono", monospace; color: #cfd4db; padding: 0 6px; white-space: nowrap; }
+.prow .sp { flex: 1; }
+.jog { position: relative; width: 150px; height: 30px; border-radius: 6px; cursor: ew-resize; touch-action: none; border: 1px solid #3a4048;
+  background: repeating-linear-gradient(90deg, #2a3038 0 5px, #1a1e24 5px 10px); background-position-x: var(--jog, 0px); }
+.jog::after { content: "jog"; position: absolute; inset: 0; display: grid; place-items: center; font: 600 10.5px system-ui; letter-spacing: .12em; text-transform: uppercase; color: #9aa1ad; pointer-events: none; }
+.psel { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.psel .box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); outline: 1px solid #000; }
+.psel .hint { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.7); color: #fff; font-size: 13px; padding: 4px 8px; border-radius: 6px; pointer-events: none; }
 .zoom-dlg { width: min(1100px, calc(100vw - 24px)); max-width: none; }
 .zoom { display: grid; gap: 10px; padding: 48px 16px 16px; }
 .zoom #d-zoom-note { font-size: 13px; max-width: 80ch; }
@@ -426,8 +446,24 @@ body.kiosk main { max-width: none; padding: 6px; }
     <div class="media">
       <img id="d-img" alt="">
       <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
-      <video id="d-video" controls playsinline hidden></video>
-      <div class="muted" id="d-clip-note"></div>
+      <div class="vwrap"><video id="d-video" playsinline hidden></video>
+      <div class="psel" id="p-sel" hidden><div class="hint">Drag a box around what you want to look at. Esc to cancel.</div><div class="box" hidden></div></div>
+      <div class="muted" id="d-clip-note"></div></div>
+      <div class="pbar" id="pbar" hidden>
+        <div class="ptrack" id="p-track" role="slider" tabindex="0" aria-label="Position in the clip"><div class="rail"></div><div class="fill"></div><div class="head"></div></div>
+        <div class="prow">
+          <button id="p-play" title="Play / pause (space)" aria-label="Play or pause">&#9654;</button>
+          <button id="p-kback" title="Previous keyframe ([)" aria-label="Previous keyframe">&#9198;</button>
+          <button id="p-fback" title="Back one frame (comma or left arrow)" aria-label="Back one frame">&#9664;|</button>
+          <button id="p-ffwd" title="Forward one frame (full stop or right arrow)" aria-label="Forward one frame">|&#9654;</button>
+          <button id="p-kfwd" title="Next keyframe (])" aria-label="Next keyframe">&#9197;</button>
+          <div class="jog" id="p-jog" title="Drag left or right to move frame by frame (or scroll over the video)" role="slider" aria-label="Jog"></div>
+          <select id="p-rate" title="Playback speed" aria-label="Playback speed"><option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+          <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
+          <span class="ptime" id="p-time"></span><span class="sp"></span>
+          <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
+        </div>
+      </div>
     </div>
     <div class="side">
       <div class="row" id="d-pills"></div>
@@ -644,7 +680,7 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
 // the clip plays in the snapshot's place; showSnapshot puts the still back
 function showSnapshot() {
   const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
-  $("#d-img").hidden = false; $("#d-clip").hidden = false;
+  $("#d-img").hidden = false; $("#d-clip").hidden = false; playerReset();
 }
 const zoomDlg = $("#d-zoomed");
 function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
@@ -689,7 +725,163 @@ $("#d-clip").onclick = () => {
   };
   $("#d-img").hidden = true; $("#d-clip").hidden = true;
   v.src = `api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
+  playerOpen(id);
 };
+// ---- clip player: frame-accurate seek, jog, zoom a region of a paused frame
+// Clip frames are stamped with their real arrival times (unevenly spaced), so stepping uses the clip's own frame
+// table from api/events/<id>/clip/frames rather than a fixed 1/fps; without it, steps fall back to 0.1 s.
+const P = {id: null, times: null, keys: [], start: null, ev: null, drag: false};
+const pv = () => $("#d-video");
+function playerReset() {
+  Object.assign(P, {id: null, times: null, keys: [], start: null, ev: null, drag: false});
+  $("#pbar").hidden = true; $("#p-sel").hidden = true;
+  $("#p-track").querySelectorAll(".tick,.ev,.hover").forEach(e => e.remove());
+}
+async function playerOpen(id) {
+  playerReset(); P.id = id; $("#pbar").hidden = false; $("#p-rate").value = "1"; pv().playbackRate = 1;
+  playerUpdate();
+  try {
+    const r = await fetch(`api/events/${encodeURIComponent(id)}/clip/frames`);
+    if (!r.ok || P.id !== id) return;
+    const f = await r.json();
+    if (P.id !== id) return;
+    P.times = f.times && f.times.length ? f.times : null; P.keys = f.keys || []; P.start = f.start;
+    const t = current && current.ts ? new Date(current.ts).getTime() / 1000 : null;
+    if (t && P.start) P.ev = t - P.start;
+    playerMarks(); playerUpdate();
+  } catch (e) { /* stepping falls back to 0.1 s */ }
+}
+const pdur = () => { const v = pv(); return isFinite(v.duration) && v.duration > 0 ? v.duration : (P.times ? P.times[P.times.length - 1] + 0.1 : 0); };
+function pidx(t) {          // the frame on screen at time t: the last one that starts at or before t
+  const a = P.times; if (!a) return -1;
+  let lo = 0, hi = a.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m] <= t + 0.004) lo = m; else hi = m - 1; }
+  return lo;
+}
+function pgo(i) {
+  const v = pv(), a = P.times; v.pause();
+  if (!a) { v.currentTime = Math.max(0, Math.min(pdur(), v.currentTime + i * 0.1)); return; }
+  i = Math.max(0, Math.min(a.length - 1, i));
+  const next = i + 1 < a.length ? a[i + 1] : a[i] + 0.1;
+  v.currentTime = Math.min(a[i] + 0.003, (a[i] + next) / 2);   // just inside the frame, so the browser shows that one
+  playerUpdate(i);
+}
+const pstep = n => { const a = P.times; if (!a) return pgo(n); pgo(pidx(pv().currentTime) + n); };
+function pkey(dir) {
+  const a = P.times; if (!a || !P.keys.length) return pv().currentTime += dir;
+  const i = pidx(pv().currentTime);
+  const k = dir > 0 ? P.keys.find(x => x > i) : [...P.keys].reverse().find(x => x < i);
+  if (k !== undefined) pgo(k);
+}
+function pseekT(t) { const v = pv(); t = Math.max(0, Math.min(pdur(), t)); if (P.times) pgo(pidx(t)); else v.currentTime = t; }
+const pclock = s => P.start ? new Date((P.start + s) * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) + "." + Math.floor(((P.start + s) % 1) * 10) : s.toFixed(2) + " s";
+function playerMarks() {
+  const tr = $("#p-track"), d = pdur(); if (!d) return;
+  tr.querySelectorAll(".tick,.ev").forEach(e => e.remove());
+  if (P.times) for (const k of P.keys) { const e = document.createElement("div"); e.className = "tick"; e.style.left = (P.times[k] / d * 100) + "%"; tr.insertBefore(e, tr.querySelector(".head")); }
+  if (P.ev !== null && P.ev >= 0 && P.ev <= d) { const e = document.createElement("div"); e.className = "ev"; e.title = "Detection"; e.style.left = (P.ev / d * 100) + "%"; tr.insertBefore(e, tr.querySelector(".head")); }
+}
+function playerUpdate(i) {
+  const v = pv(), d = pdur(), t = v.currentTime || 0, pct = d ? Math.min(100, t / d * 100) : 0;
+  $("#p-track .fill").style.width = pct + "%"; $("#p-track .head").style.left = pct + "%";
+  $("#p-track").setAttribute("aria-valuetext", pclock(t));
+  if (i === undefined) i = pidx(t);
+  const ft = P.times && i >= 0 ? P.times[i] : t;
+  $("#p-time").textContent = pclock(ft) + (P.times ? `  ·  frame ${i + 1}/${P.times.length}` + (P.keys.includes(i) ? " (key)" : "") : "") +
+    (P.ev !== null ? `  ·  ${ft - P.ev >= 0 ? "+" : "−"}${Math.abs(ft - P.ev).toFixed(1)} s from detection` : "");
+  $("#p-play").innerHTML = v.paused ? "&#9654;" : "&#10074;&#10074;";
+}
+(() => {
+  const v = pv();
+  ["timeupdate", "seeked", "play", "pause", "loadedmetadata", "durationchange"].forEach(n => v.addEventListener(n, () => { if (P.id) { playerUpdate(); if (n !== "timeupdate" && n !== "seeked") playerMarks(); } }));
+  if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
+    const tick = (now, m) => { if (P.id) playerUpdate(pidx(m.mediaTime)); v.requestVideoFrameCallback(tick); };
+    v.requestVideoFrameCallback(tick);
+  }
+  v.addEventListener("click", () => { if (!$("#p-sel").hidden) return; v.paused ? v.play().catch(() => {}) : v.pause(); });
+  v.addEventListener("wheel", ev => { if (!P.id) return; ev.preventDefault(); pstep(ev.deltaY > 0 || ev.deltaX > 0 ? 1 : -1); }, {passive: false});
+  $("#p-play").onclick = () => v.paused ? v.play().catch(() => {}) : v.pause();
+  $("#p-fback").onclick = () => pstep(-1); $("#p-ffwd").onclick = () => pstep(1);
+  $("#p-kback").onclick = () => pkey(-1); $("#p-kfwd").onclick = () => pkey(1);
+  $("#p-rate").onchange = e => { v.playbackRate = +e.target.value; };
+  $("#p-ev").onclick = () => { if (P.ev !== null) pseekT(P.ev); };
+  // the track: click or drag to any frame; hover shows the time there
+  const tr = $("#p-track"), at = ev => { const r = tr.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * pdur(); };
+  tr.addEventListener("pointerdown", ev => { P.drag = true; tr.setPointerCapture(ev.pointerId); v.pause(); pseekT(at(ev)); });
+  tr.addEventListener("pointermove", ev => {
+    let h = tr.querySelector(".hover"); if (!h) { h = document.createElement("div"); h.className = "hover"; tr.appendChild(h); }
+    const t = at(ev); h.textContent = pclock(t); h.style.left = (t / (pdur() || 1) * 100) + "%";
+    if (P.drag) pseekT(t);
+  });
+  tr.addEventListener("pointerleave", () => { const h = tr.querySelector(".hover"); if (h) h.remove(); });
+  tr.addEventListener("pointerup", () => { P.drag = false; });
+  tr.addEventListener("keydown", ev => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); ev.stopPropagation(); pstep(ev.key === "ArrowRight" ? 1 : -1); } });
+  // the jog strip: every 8 px of drag is one frame, either way; the ridges move with it
+  const jog = $("#p-jog"); let jx = null, jacc = 0, joff = 0;
+  jog.addEventListener("pointerdown", ev => { jx = ev.clientX; jacc = 0; jog.setPointerCapture(ev.pointerId); v.pause(); });
+  jog.addEventListener("pointermove", ev => {
+    if (jx === null) return;
+    const dx = ev.clientX - jx; jx = ev.clientX; jacc += dx; joff += dx; jog.style.setProperty("--jog", joff + "px");
+    while (Math.abs(jacc) >= 8) { pstep(jacc > 0 ? 1 : -1); jacc -= Math.sign(jacc) * 8; }
+  });
+  jog.addEventListener("pointerup", () => { jx = null; });
+  jog.addEventListener("wheel", ev => { ev.preventDefault(); pstep(ev.deltaY > 0 ? 1 : -1); }, {passive: false});
+  // keys while the clip is showing
+  $("#dlg").addEventListener("keydown", ev => {
+    if (!P.id || $("#pbar").hidden || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const k = ev.key, act = {
+      " ": () => v.paused ? v.play().catch(() => {}) : v.pause(), "k": () => v.paused ? v.play().catch(() => {}) : v.pause(),
+      ",": () => pstep(-1), ".": () => pstep(1), "ArrowLeft": () => ev.shiftKey ? pseekT(v.currentTime - 1) : pstep(-1),
+      "ArrowRight": () => ev.shiftKey ? pseekT(v.currentTime + 1) : pstep(1), "[": () => pkey(-1), "]": () => pkey(1),
+      "Home": () => pgo(0), "End": () => pgo(1e9), "e": () => $("#p-ev").click(), "z": () => $("#p-zoom").click(),
+      "Escape": () => { if (!$("#p-sel").hidden) { $("#p-sel").hidden = true; return true; } return false; },
+    }[k];
+    if (!act) return;
+    if (k === "Escape") { if (act()) ev.preventDefault(); return; }
+    if (ev.target.tagName === "BUTTON" && k === " ") return;
+    ev.preventDefault(); act();
+  });
+  // zoom a region: pause, drag a box on the picture, cut those camera pixels out, then super-resolve them
+  const sel = $("#p-sel"), box = sel.querySelector(".box"); let s0 = null;
+  $("#p-zoom").onclick = () => { v.pause(); box.hidden = true; sel.hidden = false; };
+  const rel = ev => { const r = sel.getBoundingClientRect(); return [Math.max(0, Math.min(r.width, ev.clientX - r.left)), Math.max(0, Math.min(r.height, ev.clientY - r.top))]; };
+  sel.addEventListener("pointerdown", ev => { s0 = rel(ev); sel.setPointerCapture(ev.pointerId); Object.assign(box.style, {left: s0[0] + "px", top: s0[1] + "px", width: 0, height: 0}); box.hidden = false; });
+  sel.addEventListener("pointermove", ev => {
+    if (!s0) return; const [x, y] = rel(ev);
+    Object.assign(box.style, {left: Math.min(x, s0[0]) + "px", top: Math.min(y, s0[1]) + "px", width: Math.abs(x - s0[0]) + "px", height: Math.abs(y - s0[1]) + "px"});
+  });
+  sel.addEventListener("pointerup", ev => {
+    if (!s0) return; const [x, y] = rel(ev), a = s0; s0 = null;
+    const r = sel.getBoundingClientRect(), sx = v.videoWidth / r.width, sy = v.videoHeight / r.height;
+    const L = Math.round(Math.min(x, a[0]) * sx), T = Math.round(Math.min(y, a[1]) * sy);
+    const W = Math.round(Math.abs(x - a[0]) * sx), H = Math.round(Math.abs(y - a[1]) * sy);
+    if (W < 8 || H < 8) { box.hidden = true; return; }     // a click, not a box
+    sel.hidden = true; zoomRegion(L, T, W, H);
+  });
+})();
+async function zoomRegion(L, T, W, H) {
+  const v = pv(), id = P.id, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  c.getContext("2d").drawImage(v, L, T, W, H, 0, 0, W, H);
+  const crop = await new Promise(res => c.toBlob(res, "image/jpeg", 0.95));
+  const set = (img, blob) => { if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(blob); };
+  set($("#d-zoom-box"), crop); set($("#d-zoom-img"), crop);
+  $("#d-zoom-pair").hidden = false;
+  $("#d-zoom-sr-cap").innerHTML = "<b>Super-resolution</b>: working…";
+  $("#d-zoom-note").textContent = `Frame at ${when}, region ${W}×${H} camera pixels.` + (Math.max(W, H) > 320 ? " The model takes at most 320 px, so this was shrunk first: drag a smaller box for more detail." : "");
+  if (!zoomDlg.open) zoomDlg.showModal();
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const r = await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
+    if (!r.ok) throw new Error(await r.text());
+    if (P.id !== id) return;
+    set($("#d-zoom-img"), await r.blob());
+    $("#d-zoom-sr-cap").innerHTML = `<b>Super-resolution</b> (${esc(r.headers.get("X-Zoom-Method") || "x4")}). Easier to look at, but it fills in plausible detail.`;
+  } catch (e) {
+    $("#d-zoom-sr-cap").innerHTML = "<b>Super-resolution</b> failed: " + esc(e.name === "AbortError" ? "took longer than 45 s" : e.message);
+  } finally { clearTimeout(timer); }
+}
+
 $("#d-debug").onclick = () => {
   const t = new Date(current.ts).getTime() / 1000;
   if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }

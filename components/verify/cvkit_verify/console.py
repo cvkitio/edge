@@ -46,6 +46,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import time
 import tomllib
 import urllib.parse
@@ -59,7 +60,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, labelsets, names, sites as sitelib, superres
+from . import auth as auth_, fcm, labelsets, mp4frames, names, sites as sitelib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -126,7 +127,7 @@ def load(path: str) -> ConsoleConfig:
 
 ROLES = ("owner", "reviewer", "viewer")
 # The only write a reviewer may make: a review mark on an event.
-REVIEWER_WRITES = re.compile(r"^/api/events/[A-Za-z0-9_-]{1,64}/review$")
+REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
 # Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
 # costs CPU per click) and the push devices registered on this console.
 VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?)$")
@@ -323,7 +324,7 @@ class Console:
         self.counts = Counts(cfg.sites)
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str, bytes]] = OrderedDict()   # (super-res, method, box)
-        self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
+        self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
@@ -1066,38 +1067,80 @@ class Console:
             d["name"] = names.label(self.names, site, cam)
             return web.json_response(d)
 
-        @r.get("/api/events/{eid}/clip")
-        async def event_clip(req):
-            """The MP4 clip that covers an event, fetched from its edge box in chunks (cached for a few)."""
-            eid = req.match_info["eid"]
+        async def clip_for(eid: str) -> tuple[bytes, dict]:
+            """The MP4 clip that covers an event and its metadata, fetched from its edge box in chunks (a few cached)."""
             if eid in self.clip_cache:
                 self.clip_cache.move_to_end(eid)
-                data = self.clip_cache[eid]
-            else:
-                d = self.index.events.get(eid)
-                if not d:
-                    raise web.HTTPNotFound(text="unknown event")
-                site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
-                try:
-                    m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
-                    clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
-                    if clip is None:
-                        raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
-                    chunks, off = [], 0
-                    while True:
-                        m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
-                        chunks.append(m.data)
-                        off += len(m.data)
-                        if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
-                            break
-                    data = b"".join(chunks)
-                except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
-                    raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
-                self.clip_cache[eid] = data
-                while len(self.clip_cache) > 8:
-                    self.clip_cache.popitem(last=False)
-            return web.Response(body=data, content_type="video/mp4",
-                                headers={"Cache-Control": "private, max-age=86400", "Accept-Ranges": "none"})
+                return self.clip_cache[eid]
+            d = self.index.events.get(eid)
+            if not d:
+                raise web.HTTPNotFound(text="unknown event")
+            site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
+            try:
+                m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
+                clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
+                if clip is None:
+                    raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
+                chunks, off = [], 0
+                while True:
+                    m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
+                    chunks.append(m.data)
+                    off += len(m.data)
+                    if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
+                        break
+            except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+            self.clip_cache[eid] = (b"".join(chunks), clip)
+            while len(self.clip_cache) > 8:
+                self.clip_cache.popitem(last=False)
+            return self.clip_cache[eid]
+
+        @r.get("/api/events/{eid}/clip")
+        async def event_clip(req):
+            """The clip, with HTTP range requests so the browser can seek anywhere in it (Safari needs them to play)."""
+            data, meta = await clip_for(req.match_info["eid"])
+            n = len(data)
+            hdr = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                   "X-Clip-Start": str(meta.get("start", "")), "X-Clip-Source": str(meta.get("source", ""))}
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", "").strip())
+            if not m or (not m.group(1) and not m.group(2)):
+                return web.Response(body=data, content_type="video/mp4", headers=hdr)
+            if m.group(1):
+                a, b = int(m.group(1)), int(m.group(2)) if m.group(2) else n - 1
+            else:                                   # bytes=-N: the last N bytes
+                a, b = max(0, n - int(m.group(2))), n - 1
+            b = min(b, n - 1)
+            if a > b or a >= n:
+                return web.Response(status=416, headers={**hdr, "Content-Range": f"bytes */{n}"})
+            return web.Response(status=206, body=data[a:b + 1], content_type="video/mp4",
+                                headers={**hdr, "Content-Range": f"bytes {a}-{b}/{n}"})
+
+        @r.get("/api/events/{eid}/clip/frames")
+        async def clip_frames(req):
+            """Every frame's time in the clip (and which are keyframes), for frame-accurate stepping."""
+            data, meta = await clip_for(req.match_info["eid"])
+            try:
+                f = mp4frames.frames(data)
+            except (ValueError, struct.error, IndexError, TypeError) as ex:
+                raise web.HTTPUnprocessableEntity(text=f"couldn't read the clip's frame table: {ex}") from None
+            return web.json_response({"start": meta.get("start"), "end": meta.get("end"), "source": meta.get("source"),
+                                      "times": f["times"], "keys": f["keys"]})
+
+        @r.post("/api/superres")
+        async def superres_any(req):
+            """4x super-resolution of a picture the browser cut out (a region of a paused video frame)."""
+            body = await req.read()
+            if not body or len(body) > 900_000:
+                raise web.HTTPBadRequest(text="send one JPEG or PNG under 900 kB")
+            loop = asyncio.get_running_loop()
+            try:
+                sr, how = await loop.run_in_executor(None, superres.zoom, body, [0.0, 0.0, 1.0, 1.0], superres.MAX_IN_FRAME)
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            except Exception as ex:  # noqa: BLE001  not a picture Pillow can read
+                raise web.HTTPBadRequest(text=f"not a picture: {type(ex).__name__}") from None
+            return web.Response(body=sr, content_type="image/jpeg",
+                                headers={"X-Zoom-Method": how, "Cache-Control": "no-store"})
 
         @r.put("/api/cameras/{site}/{camera}/name")
         async def set_name(req):

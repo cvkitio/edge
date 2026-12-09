@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 MODEL = os.environ.get("CVKIT_SR_MODEL", "/opt/cvkit/sr-x4.onnx")
 MAX_IN = 192            # longest side of the crop fed to the model (cost grows with area)
+MAX_IN_FRAME = 320      # a region someone picked from a paused video frame: more detail is the point (~3x the cost)
 _sess = None
 _lock = threading.Lock()
 
@@ -55,12 +56,12 @@ def crop(jpeg: bytes, bbox: list[float]) -> bytes:
     return buf.getvalue()
 
 
-def zoom(jpeg: bytes, bbox: list[float]) -> tuple[bytes, str]:
+def zoom(jpeg: bytes, bbox: list[float], max_in: int = MAX_IN) -> tuple[bytes, str]:
     """JPEG of the box region at 4x, and the method used ("Real-ESRGAN x4" or "Lanczos x4")."""
     import numpy as np
     c = box_crop(Image.open(io.BytesIO(jpeg)).convert("RGB"), bbox, PAD)
-    if max(c.size) > MAX_IN:
-        s = MAX_IN / max(c.size)
+    if max(c.size) > max_in:
+        s = max_in / max(c.size)
         c = c.resize((max(1, round(c.width * s)), max(1, round(c.height * s))), Image.LANCZOS)
     sess = _session()
     if sess is None:
