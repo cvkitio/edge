@@ -470,7 +470,9 @@ class Console:
                 out.append({"site": site, "edge": edge, "camera": cam, "name": names.label(self.names, site, cam), "live": True,
                             "state": c.get("state"), "fps": c.get("fps"), "gate": c.get("gate"),
                             "gate_duty": c.get("gate_duty"), "last_error": c.get("last_error"),
-                            "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam))})
+                            "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam)),
+                            # battery camera (cvkit-detect mode = "wake"): asleep is normal, not down
+                            **({"mode": "wake", "wake": c.get("wake") or {}} if c.get("mode") == "wake" else {})})
         for e in self.cfg.edges:          # emd agents: no stills yet, listed so they aren't forgotten
             if e.metrics and self.site_ok(e.site):
                 out.append({"site": e.site, "edge": e.name, "camera": f"{e.name} (emd)", "live": False,
@@ -483,13 +485,19 @@ class Console:
                             "last_event": ev})
         return out
 
-    async def live(self, site: str, camera: str, width: int) -> tuple[bytes, float]:
-        """A still of the camera's latest keyframe, asked of its edge over NATS (edge.thumb.<site>.<camera>)."""
+    async def live(self, site: str, camera: str, width: int) -> tuple[bytes, float, str]:
+        """A still of the camera's latest keyframe, asked of its edge over NATS (edge.thumb.<site>.<camera>).
+        The third value is a battery camera's wake state ("asleep": the still is from its last wake), else ""."""
         m = await self.nc.request(f"edge.thumb.{site}.{camera}", str(width).encode(), timeout=4)
         err = (m.headers or {}).get("Cvkit-Error")
         if err or not m.data:
             raise LookupError(err or "empty reply")
-        return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
+        return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0), (m.headers or {}).get("Cvkit-Wake", "")
+
+    async def wake(self, site: str, camera: str) -> dict:
+        """Ask a battery camera's edge to wake it now (edge.wake.<site>.<camera>)."""
+        m = await self.nc.request(f"edge.wake.{site}.{camera}", b"", timeout=4)
+        return json.loads(m.data or b"{}")
 
     async def zoom(self, eid: str) -> tuple[bytes, str] | None:
         if eid in self.zooms:
@@ -938,11 +946,29 @@ class Console:
             except ValueError:
                 w = 640
             try:
-                jpeg, ts = await self.live(site, cam, w)
+                jpeg, ts, wake = await self.live(site, cam, w)
             except Exception as ex:  # noqa: BLE001  edge offline, camera down, no responder
                 raise web.HTTPServiceUnavailable(text=str(ex) or type(ex).__name__) from None
             return web.Response(body=jpeg, content_type="image/jpeg",
-                                headers={"Cache-Control": "no-store", "X-Frame-Ts": f"{ts:.3f}"})
+                                headers={"Cache-Control": "no-store", "X-Frame-Ts": f"{ts:.3f}",
+                                         **({"X-Cvkit-Wake": wake} if wake else {})})
+
+        @r.post("/api/wake/{site}/{camera}")
+        async def wake(req):
+            """Wake a battery camera now (owner only: each wake costs the camera battery)."""
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera name")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
+            try:
+                doc = await self.wake(site, cam)
+            except Exception as ex:  # noqa: BLE001  edge offline, no responder
+                raise web.HTTPServiceUnavailable(text=str(ex) or type(ex).__name__) from None
+            if not doc.get("ok"):
+                raise web.HTTPNotFound(text=doc.get("error") or "not a battery camera")
+            log.info("wake requested for %s/%s (queued=%s)", site, cam, doc.get("queued"))
+            return web.json_response(doc)
 
         @r.get("/api/snapshot/{eid}/zoom")
         async def zoom(req):

@@ -1,0 +1,73 @@
+# A Neolink bridge for battery cameras next to cvkit-detect on Kubernetes (deploy/k8s/cvkit-detect.yaml).
+#
+# Neolink (AGPL-3.0) and mosquitto (EPL-2.0/EDL-1.0) run from their upstream images, unmodified, in their
+# own pod. cvkit-detect talks to them only over RTSP and MQTT through the Service below; nothing of theirs
+# is in the cvkit image. Pin image tags you have tested.
+#
+# Before applying:
+#   1. neolink.toml with the camera UID and logins (from neolink.toml.example; never commit it):
+#        kubectl -n cvkit-detect create secret generic neolink-config --from-file=neolink.toml
+#      In that file set [mqtt] broker_addr = "127.0.0.1" (mosquitto is in the same pod).
+#   2. The RTSP login cvkit uses for the bridge, in the cvkit-cameras Secret cvkit-detect already reads:
+#        kubectl -n cvkit-detect patch secret cvkit-cameras --type merge -p \
+#          "{\"stringData\":{\"CAMERA_BRIDGE_USER\":\"cvkit\",\"CAMERA_BRIDGE_PASS\":\"$(op read 'op://<vault>/<item>/password')\"}}"
+#   3. In cvkit-detect's ConfigMap add the [mqtt] and [[camera]] blocks from detect.toml.example, with
+#        url = "rtsp://${CAMERA_BRIDGE_USER}:${CAMERA_BRIDGE_PASS}@neolink.cvkit-detect.svc:8554/gate/subStream"
+#        [mqtt] url = "mqtt://neolink.cvkit-detect.svc:1883"
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neolink
+  namespace: cvkit-detect
+  labels: {app: neolink}
+spec:
+  replicas: 1                     # one bridge per camera set: two would fight over the camera's sessions
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: neolink}
+  template:
+    metadata:
+      labels: {app: neolink}
+    spec:
+      # A battery camera is reached over UDP and always needs its `uid`. discovery = "local" broadcasts on
+      # the node's own LAN and also unicasts to `address`, if set. Keep hostNetwork and run this pod on a
+      # node on the camera's own network segment: in a test, a camera on a routed VLAN answered neither
+      # unicast discovery from the pod network (masqueraded source port) nor from the node (hostNetwork).
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      containers:
+        - name: neolink
+          # 0.6.3-rc.3 (the :latest tag, January 2025): idle_disconnect needs 0.6.3; v0.6.2 lacks it
+          image: quantumentangledandy/neolink@sha256:4eebf499c20f8de740d8c32163f665e41fd0f342be3b1174828b3b8bd7def59d
+          env:
+            # the image runs `neolink rtsp` by default, which ignores [mqtt]: motion alerts need mqtt-rtsp
+            - {name: NEO_LINK_MODE, value: mqtt-rtsp}
+          ports: [{name: rtsp, containerPort: 8554}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/neolink.toml, subPath: neolink.toml, readOnly: true}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+        - name: mqtt
+          image: eclipse-mosquitto:2
+          # all interfaces, no auth: on hostNetwork this is reachable from the LAN, so firewall port 1883
+          # or give mosquitto a password file (and [mqtt] username/password in detect.toml)
+          command: ["sh", "-c", "printf 'listener 1883\\nallow_anonymous true\\n' > /tmp/m.conf && exec mosquitto -c /tmp/m.conf"]
+          ports: [{name: mqtt, containerPort: 1883}]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+      volumes:
+        - name: config
+          secret: {secretName: neolink-config, defaultMode: 0400}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: neolink
+  namespace: cvkit-detect
+spec:
+  selector: {app: neolink}
+  ports:
+    - {name: rtsp, port: 8554, targetPort: 8554}
+    - {name: mqtt, port: 1883, targetPort: 1883}

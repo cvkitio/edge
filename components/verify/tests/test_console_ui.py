@@ -67,7 +67,16 @@ class FakeMsg:
 class FakeNC:
     is_connected = True
 
+    def __init__(self):
+        self.requests = []
+
     async def request(self, subject, payload, timeout=5):
+        self.requests.append(subject)
+        if subject == "edge.thumb.home.argus-gate":     # a battery camera asleep, no picture since start
+            return FakeMsg(b"", {"Cvkit-Error": "battery camera asleep: no picture yet; next look in 300 s",
+                                 "Cvkit-Wake": "asleep"})
+        if subject == "edge.wake.home.argus-gate":
+            return FakeMsg(json.dumps({"ok": True, "queued": True, "state": "asleep", "pending": "request"}).encode())
         if subject.startswith("edge.debug."):
             now = time.time()
             return FakeMsg(json.dumps({"entries": [
@@ -114,7 +123,11 @@ def make_console(**cfg):
     c.index.add("alerts.home.hik-2386", {"event_id": "e2", "rule": "person after hours", "sinks": ["app"]})
     c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
         "tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "gate_duty": 0.4},
-        "hik-2386": {"state": "playing", "fps": 25.0, "gate": "closed", "gate_duty": 0.1}}}
+        "hik-2386": {"state": "playing", "fps": 25.0, "gate": "closed", "gate_duty": 0.1},
+        "argus-gate": {"state": "asleep", "fps": 0.0, "gate": "closed", "gate_duty": 0.0, "mode": "wake",
+                       "wake": {"state": "asleep", "every_s": 600, "seconds": 6, "on_motion": True,
+                                "last_wake": now - 120, "last_reason": "motion", "next_wake": now + 480,
+                                "pending": None, "wakes": 3, "failures": 0, "motion_events": 2}}}}
     c.verify_status = {"_received": now, "spent_today": 0.01, "budget": 2.0, "model": "test/model",
                        "cloud": {"enabled": True, "sample_pct": 0.0}}
     return c
@@ -256,6 +269,34 @@ def test_cameras_rename_and_what_happened(server, page):
     page.wait_for_selector("#dbg-dlg[open] #dbg-table tr")
 
 
+def test_battery_camera_shows_asleep_not_down_and_can_be_woken(server, page):
+    c, url = server
+    import urllib.request
+    cams = {x["camera"]: x for x in json.loads(urllib.request.urlopen(url + "/api/cameras").read())["cameras"]}
+    assert cams["argus-gate"]["mode"] == "wake" and cams["argus-gate"]["wake"]["next_wake"]
+    assert "mode" not in cams["hik-2386"]                                   # always-on cameras are unchanged
+    page.goto(url + "/#cameras")
+    tile = page.locator(".cam", has_text="argus-gate")
+    tile.wait_for()
+    assert tile.locator(".pill", has_text="asleep").count() == 1
+    assert tile.locator(".pill.alert").count() == 0                         # asleep is not a fault
+    line = tile.locator(".wake-line").inner_text()
+    assert "Battery camera" in line and "last look" in line and "(motion)" in line and "next" in line
+    page.wait_for_function("document.querySelector('.cam .live') && "
+                           "[...document.querySelectorAll('.cam')].some(t => t.innerText.includes('next look in'))")
+    tile.locator(".live").click()
+    page.wait_for_selector("#live-dlg[open] #live-wake-row", state="visible")
+    assert "sleeps between looks" in page.locator("#live-wake").inner_text()
+    page.locator("#live-wake-btn").click()
+    page.wait_for_function("document.querySelector('#live-wake').innerText.includes('Waking the camera')")
+    assert "edge.wake.home.argus-gate" in c.nc.requests
+    page.locator("#live-close").click()
+    tile = page.locator(".cam", has_text="hik-2386")                       # an ordinary camera has no wake row
+    tile.locator(".live").click()
+    page.wait_for_selector("#live-dlg[open]")
+    assert page.locator("#live-wake-row").is_hidden()
+
+
 def test_analytics_cloud_switch_and_cost(server, page):
     c, url = server
     page.goto(url + "/#analytics")
@@ -335,7 +376,7 @@ def test_reviewer_ui_hides_every_change_control(site_server, page):
     page.goto(url + "/#cameras")
     page.wait_for_selector(".cam")
     assert "far-cam" not in page.locator("#cam-grid").inner_text()
-    assert page.locator("button.rename").count() == 2 and not page.locator("button.rename").first.is_visible()
+    assert page.locator("button.rename").count() == 3 and not page.locator("button.rename").first.is_visible()
     page.click('nav button[data-tab="rules"]')
     page.wait_for_selector("section#rules:not([hidden])")
     assert not page.locator("#rule-add").is_visible() and not page.locator("#rule-save").is_visible()
@@ -356,7 +397,8 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     writes = [("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": False}),
               ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
               ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
-              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"})]
+              ("POST", "/api/events/d1/anything", {}), ("PATCH", "/api/events/d1/review", {"mark": "correct"}),
+              ("POST", "/api/wake/home/argus-gate", {})]
     for method, path, body in writes:
         req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})
@@ -407,7 +449,8 @@ def test_viewer_api_refuses_every_write_and_private_reads(demo_server):
              ("PUT", "/api/rules", {"rules": [], "revision": 0}), ("PUT", "/api/cloud", {"enabled": True}),
              ("PUT", "/api/cameras/home/hik-2386/name", {"name": "x"}), ("POST", "/api/devices", {"token": "t" * 30}),
              ("DELETE", "/api/devices/" + "0" * 40, None), ("POST", "/api/devices/test", {}),
-             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None)]
+             ("GET", "/api/devices", None), ("GET", "/api/snapshot/d1/zoom", None),
+             ("POST", "/api/wake/home/argus-gate", {})]
     for method, path, body in calls:
         req = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})

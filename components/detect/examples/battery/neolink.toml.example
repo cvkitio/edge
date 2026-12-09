@@ -1,0 +1,41 @@
+# Neolink configuration for one battery camera, as used by examples/battery/compose.yaml and k8s.yaml.
+#
+# Neolink (https://github.com/QuantumEntangledAndy/neolink) is AGPL-3.0 and is NOT part of cvkit: it runs
+# as its own container, and cvkit-detect only talks to it over RTSP and MQTT. See INSTALL.md,
+# "Battery and solar cameras".
+#
+# This file holds the camera's password, so it is never committed. Copy it to neolink.toml, fill in the
+# values, `chmod 600 neolink.toml`, and on Kubernetes load it into a Secret:
+#   kubectl -n cvkit create secret generic neolink-config --from-file=neolink.toml
+# Neolink reads no environment variables for these values, so the whole file is the secret.
+
+bind = "0.0.0.0"          # RTSP on port 8554
+
+# RTSP login cvkit-detect uses (CAMERA_BRIDGE_USER / CAMERA_BRIDGE_PASS in cvkit's environment).
+[[users]]
+name = "cvkit"
+pass = "CHANGE-ME-bridge-password"
+
+[mqtt]
+broker_addr = "127.0.0.1"  # the mosquitto container (same pod / host network)
+port = 1883
+# credentials = ["neolink", "CHANGE-ME"]
+
+[[cameras]]
+name = "gate"                         # must match motion_topic neolink/<name>/status/motion in detect.toml
+# The camera's own device login (usually user "admin" and the password set for the camera in the app),
+# not your Reolink cloud account (an email address): that one does not open the camera.
+username = "admin"
+password = "CHANGE-ME-camera-password"
+uid = "0123456789ABCDEF"              # required for battery cameras (UDP); on the label and in the app's device info
+# address = "192.168.1.50"            # optional: also send the UDP discovery straight to this IP. Run
+                                      # Neolink on the camera's own network segment anyway: an Argus-type
+                                      # camera on a routed VLAN ignored unicast discovery from another subnet
+discovery = "local"                   # find it on the LAN by UID; "relay" goes via Reolink's servers
+push_notifications = false            # don't register with Reolink's push service
+idle_disconnect = true                # drop the camera 30 s after the last RTSP client leaves, so it sleeps
+permitted_users = ["cvkit"]
+
+  [cameras.mqtt]
+  enable_motion = true                # neolink/gate/status/motion on/off (only while Neolink is connected)
+  enable_battery = true               # neolink/gate/status/battery_level

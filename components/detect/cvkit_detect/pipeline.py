@@ -20,6 +20,11 @@ every slot is busy the camera queues; a camera that has held a slot for
 slot_max_s yields it to a waiting one. A closed gate costs no decode and no
 Hailo time, and a camera costs only its Tier 0 ingest.
 
+Battery cameras (mode = "wake", see wake.py) have no always-on Tier 0: the ingest pipeline is built only
+for a wake window (a schedule, the camera's own motion alert or a console request), every frame of the
+window goes to Tier 1 (the gate is bypassed: a few seconds of frames give it no baseline to learn), and
+the pipeline is torn down afterwards so the camera can sleep.
+
 Gate modes: "on" gates Tier 1; "shadow" computes and reports the gate but feeds
 Tier 1 everything (for tuning against what YOLO sees); "off" ignores it.
 
@@ -65,6 +70,7 @@ from .events import Detection, Event, EventTracker  # noqa: E402
 from .geometry import NET_H, NET_W, letterbox_geometry, unletterbox  # noqa: E402
 from .motion import MotionGate  # noqa: E402
 from .tracker import IoUTracker  # noqa: E402
+from .wake import WakeScheduler  # noqa: E402
 
 hailo = None   # TAPPAS bindings, imported only for backend "hailo" so other machines don't need them
 _detector: Detector | None = None
@@ -238,8 +244,8 @@ class Tier1Pool:
         self.lock = threading.Lock()
         codecs = sorted({c.codec for c in cameras})
         fps = max((c.fps for c in cameras), default=10)
-        # Shadow/off cameras want Tier 1 all the time, so give them a slot each.
-        always = sum(1 for c in cameras if c.gate_config(cfg.gate).mode != "on")
+        # Shadow/off cameras want Tier 1 all the time, so give them a slot each (battery cameras only borrow one).
+        always = sum(1 for c in cameras if not c.wakes and c.gate_config(cfg.gate).mode != "on")
         n = max(cfg.tier1_slots, always)
         self.slots = {codec: [Tier1Slot(cfg, i, codec, fps) for i in range(n)] for codec in codecs}
         self.waiting: list[CameraPipeline] = []
@@ -365,6 +371,12 @@ class CameraPipeline:
         self._need_key = True   # next frame into the slot must start at a keyframe
         self._stopping = False
         self.waits = 0          # frames the gate was open but no slot was free
+        self.wake: WakeScheduler | None = None
+        self._wake_evt: asyncio.Event | None = None
+        if cam.wakes:
+            self.wake = WakeScheduler(cam.wake_every, cam.wake_seconds, cam.wake_on_motion,
+                                      cam.wake_min_gap, cam.wake_timeout)
+            self.stats.state = self.wake.state
         self._trace = None
         if self.gcfg.trace_dir:
             os.makedirs(self.gcfg.trace_dir, exist_ok=True)
@@ -406,6 +418,9 @@ class CameraPipeline:
 
     async def run(self) -> None:
         """Run until stop(); rebuild with backoff on error (camera reboot, network blip)."""
+        if self.wake is not None:
+            await self._run_wake()
+            return
         backoff = 1.0
         while not self._stopping:
             self._build()
@@ -427,6 +442,89 @@ class CameraPipeline:
         self.stats.state = "stopped"
         if self._trace:
             self._trace.close()
+
+    # -- battery cameras (mode = "wake") ---------------------------------------
+    def wake_motion(self) -> bool:
+        """The camera's own motion alert (MQTT). Call on the event loop. True if it will wake the camera."""
+        if self.wake is None or not self.wake.motion():
+            return False
+        self.debug.add(time.time(), "wake", action="motion alert: waking")
+        if self._wake_evt is not None:
+            self._wake_evt.set()
+        return True
+
+    def wake_request(self) -> bool:
+        """Someone wants to see the camera now (console "Wake now"). Call on the event loop."""
+        if self.wake is None or not self.wake.request():
+            return False
+        self.debug.add(time.time(), "wake", action="wake requested")
+        if self._wake_evt is not None:
+            self._wake_evt.set()
+        return True
+
+    async def _run_wake(self) -> None:
+        """Sleep until the scheduler says wake, stream for one window, close, repeat. Never two windows at once."""
+        w = self.wake
+        self._wake_evt = asyncio.Event()
+        while not self._stopping:
+            self.stats.state = w.state
+            reason = w.due()
+            if not reason:
+                self._wake_evt.clear()
+                try:   # wake early on a motion alert or request; look at _stopping at least once a second
+                    await asyncio.wait_for(self._wake_evt.wait(), timeout=max(0.05, min(w.seconds_until_due(), 1.0)))
+                except asyncio.TimeoutError:
+                    pass
+                continue
+            w.start(reason)
+            self.stats.state = w.state
+            self.debug.add(time.time(), "wake", action="open", reason=reason)
+            log.info("%s: waking (%s)", self.cam.name, reason)
+            error = ""
+            try:
+                self._build()
+                self.ingest.set_state(Gst.State.PLAYING)
+                if self.main is not None:
+                    self.main.set_state(Gst.State.PLAYING)
+                error = await self._watch_wake()
+            except Exception as ex:  # noqa: BLE001  bad pipeline description, GStreamer refused
+                error = str(ex) or type(ex).__name__
+            await self._teardown()
+            with self.lock:
+                self._emit(self.tracker.flush(), None)
+            frames = w.state == "awake"
+            w.finish(error)
+            self.stats.state = w.state
+            self.stats.last_error = w.last_error
+            self.debug.add(time.time(), "wake", action="close", frames=frames, error=w.last_error,
+                           next_wake=round(w.next_wake, 3))
+            if w.last_error:
+                log.warning("%s: wake failed (%s); %d in a row, next try in %.0fs", self.cam.name, w.last_error,
+                            w.failures, w.next_wake - time.time())
+            else:
+                log.info("%s: asleep; next scheduled wake in %.0fs", self.cam.name, w.next_wake - time.time())
+        self.stats.state = "stopped"
+        if self._trace:
+            self._trace.close()
+
+    async def _watch_wake(self) -> str:
+        """Poll the ingest bus until the wake window is over. Returns an error message, or "" for a clean window."""
+        bus = self.ingest.get_bus()
+        want = Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.WARNING
+        while not self._stopping and not self.wake.window_over():
+            msg = bus.timed_pop_filtered(0, want)
+            if msg is None:
+                await asyncio.sleep(0.1)
+                continue
+            if msg.type == Gst.MessageType.EOS:
+                return ""
+            err, dbg = msg.parse_error() if msg.type == Gst.MessageType.ERROR else msg.parse_warning()
+            if msg.type == Gst.MessageType.WARNING:
+                log.warning("%s: %s", self.cam.name, err.message)
+                continue
+            log.error("%s: %s (%s)", self.cam.name, err.message, dbg)
+            return err.message or "stream error"
+        return ""
 
     def keyframe(self) -> tuple[bytes, float] | None:
         """The latest keyframe access unit and its arrival time, or None (camera not streaming yet)."""
@@ -498,7 +596,11 @@ class CameraPipeline:
         self.stats.bytes_in += n
         self.stats.last_frame = now
 
-        transition = self.gate.feed(now, n, key)
+        if self.wake is not None:
+            self.wake.first_frame(now)      # waking -> awake: the window runs from here
+            transition = None               # no gate: every frame of the window goes to Tier 1
+        else:
+            transition = self.gate.feed(now, n, key)
         if transition:
             mv = self.mv.stop(now) if transition == "close" and self.mv else None
             if transition == "close":
@@ -532,7 +634,9 @@ class CameraPipeline:
                 self.mv.start(now, self._gop)   # from the last keyframe, this frame included
 
         want = self.gate.is_open or self.gcfg.mode != "on"
-        if want and self.gcfg.mv_confirm_blob > 0 and self.gcfg.mode == "on":
+        if self.wake is not None:
+            want = self.wake.active
+        elif want and self.gcfg.mv_confirm_blob > 0 and self.gcfg.mode == "on":
             want = self._mv_confirm(now)
         if want and self.slot is not None and self.pool.should_yield(self.slot, now):
             self._drop_slot()  # had a long turn and others are queued: go to the back
