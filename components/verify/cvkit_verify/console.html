@@ -164,10 +164,16 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 #d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
   background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
 #d-clip-note:empty { display: none; }
-.zoom-dlg { width: auto; max-width: min(1000px, calc(100vw - 24px)); }
-.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; justify-items: center; }
-.zoom #d-zoom-note { font-size: 13px; max-width: 70ch; justify-self: stretch; }
-.zoom img { max-width: 100%; max-height: calc(100vh - 160px); object-fit: contain; image-rendering: auto; border-radius: 8px; background: #000; }
+.zoom-dlg { width: min(1100px, calc(100vw - 24px)); max-width: none; }
+.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; }
+.zoom #d-zoom-note { font-size: 13px; max-width: 80ch; }
+.zoom .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.zoom .pair[hidden] { display: none; }
+.zoom figure { margin: 0; display: grid; gap: 6px; min-width: 0; }
+.zoom figcaption { font-size: 13px; color: var(--ink-2); } .zoom figcaption b { color: var(--ink); font-weight: 600; }
+.zoom img { width: 100%; max-height: calc(100vh - 200px); object-fit: contain; border-radius: 8px; background: #000; }
+.zoom #d-zoom-box { image-rendering: pixelated; }
+@media (max-width: 640px) { .zoom .pair { grid-template-columns: 1fr; } }
 .dbg td { padding: 6px 8px; font-size: 13.5px; } .dbg td.when { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
 .dbg .k { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
 .dbg .k.event { background: var(--good-bg); color: var(--good); } .dbg .k.track { background: var(--warn-bg); color: var(--warn); }
@@ -414,7 +420,12 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <button class="btn close" id="zoom-close" aria-label="Close">Close</button>
   <div class="zoom">
     <div class="muted" id="d-zoom-note"></div>
-    <img id="d-zoom-img" alt="Enlarged detection box" hidden>
+    <div class="pair" id="d-zoom-pair" hidden>
+      <figure><img id="d-zoom-box" alt="The detection box as the camera recorded it">
+        <figcaption><b>As recorded.</b> The camera's own pixels inside the box, just made bigger.</figcaption></figure>
+      <figure><img id="d-zoom-img" alt="The detection box after super-resolution">
+        <figcaption id="d-zoom-sr-cap"><b>Super-resolution.</b></figcaption></figure>
+    </div>
   </div>
 </div></dialog>
 
@@ -605,22 +616,26 @@ zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
 $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
-  $("#d-zoom-img").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
+  $("#d-zoom-pair").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
   if (!zoomDlg.open) zoomDlg.showModal();
-  try {
+  const get = async q => {
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
     let r;
-    try { r = await fetch(`api/snapshot/${encodeURIComponent(id)}/zoom`, {signal: ctl.signal}); }
+    try { r = await fetch(`api/snapshot/${encodeURIComponent(id)}/zoom${q}`, {signal: ctl.signal}); }
     catch (e) { throw new Error(e.name === "AbortError" ? "took longer than 30 s; try again" : e.message); }
     finally { clearTimeout(timer); }
     if (!r.ok) throw new Error(await r.text());
-    const blob = await r.blob();
+    return [await r.blob(), r.headers.get("X-Zoom-Method") || "Enlarged"];
+  };
+  const show = (img, blob) => { if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(blob); };
+  try {
+    const [sr, how] = await get("");          // runs the model; the server caches both views
+    const [box] = await get("?view=box");
     if (current.event_id !== id) return;
-    const img = $("#d-zoom-img");
-    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
-    img.src = URL.createObjectURL(blob); img.hidden = false;
-    $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
-      "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
+    show($("#d-zoom-img"), sr); show($("#d-zoom-box"), box);
+    $("#d-zoom-sr-cap").innerHTML = `<b>Super-resolution</b> (${esc(how)}). Easier to look at, but it fills in plausible detail.`;
+    $("#d-zoom-pair").hidden = false;
+    $("#d-zoom-note").textContent = "Only what is inside the detection box. Not always better: if the two disagree, trust the left one.";
   } catch (err) { if (current.event_id === id) $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };

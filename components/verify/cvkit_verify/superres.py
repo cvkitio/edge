@@ -1,4 +1,4 @@
-"""Blow up a detection box for a closer look: crop around the box, then 4x super-resolution.
+"""Blow up a detection box for a closer look: crop to the box, then 4x super-resolution.
 
 The model is Real-ESRGAN's compact general model (realesr-general-x4v3, BSD-3-Clause), exported to ONNX at image
 build time (tools/export_sr.py) and run on the CPU with onnxruntime: ~1 s for a 160 px crop on nas01. Super-resolution
@@ -45,10 +45,20 @@ def box_crop(im: Image.Image, bbox: list[float], pad: float = 0.35) -> Image.Ima
     return im.crop((l, t, r, b))
 
 
+PAD = 0.0               # zoom shows just what is in the box, so the two views can be compared
+
+
+def crop(jpeg: bytes, bbox: list[float]) -> bytes:
+    """The box's own recorded pixels, unscaled: the honest side of the side-by-side view."""
+    buf = io.BytesIO()
+    box_crop(Image.open(io.BytesIO(jpeg)).convert("RGB"), bbox, PAD).save(buf, "JPEG", quality=95)
+    return buf.getvalue()
+
+
 def zoom(jpeg: bytes, bbox: list[float]) -> tuple[bytes, str]:
     """JPEG of the box region at 4x, and the method used ("Real-ESRGAN x4" or "Lanczos x4")."""
     import numpy as np
-    c = box_crop(Image.open(io.BytesIO(jpeg)).convert("RGB"), bbox)
+    c = box_crop(Image.open(io.BytesIO(jpeg)).convert("RGB"), bbox, PAD)
     if max(c.size) > MAX_IN:
         s = MAX_IN / max(c.size)
         c = c.resize((max(1, round(c.width * s)), max(1, round(c.height * s))), Image.LANCZOS)

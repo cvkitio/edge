@@ -322,7 +322,7 @@ class Console:
         self.http: aiohttp.ClientSession | None = None
         self.counts = Counts(cfg.sites)
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
-        self.zooms: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+        self.zooms: OrderedDict[str, tuple[bytes, str, bytes]] = OrderedDict()   # (super-res, method, box)
         self.clip_cache: OrderedDict[str, bytes] = OrderedDict()
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
@@ -563,7 +563,7 @@ class Console:
             raise LookupError(err or "empty reply")
         return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
 
-    async def zoom(self, eid: str) -> tuple[bytes, str] | None:
+    async def zoom(self, eid: str) -> tuple[bytes, str, bytes] | None:
         if eid in self.zooms:
             self.zooms.move_to_end(eid)
             return self.zooms[eid]
@@ -583,7 +583,9 @@ class Console:
             bbox = claim_bbox
         if not jpeg or not bbox:
             return None
-        res = await asyncio.get_running_loop().run_in_executor(None, superres.zoom, jpeg, bbox)
+        loop = asyncio.get_running_loop()
+        sr, how = await loop.run_in_executor(None, superres.zoom, jpeg, bbox)
+        res = (sr, how, await loop.run_in_executor(None, superres.crop, jpeg, bbox))
         self.zooms[eid] = res
         while len(self.zooms) > 64:
             self.zooms.popitem(last=False)
@@ -1157,8 +1159,10 @@ class Console:
                 raise web.HTTPBadRequest(text=str(ex)) from None
             if res is None:
                 raise web.HTTPNotFound(text="snapshot no longer kept")
-            return web.Response(body=res[0], content_type="image/jpeg",
-                                headers={"Cache-Control": "private, max-age=86400", "X-Zoom-Method": res[1]})
+            box = req.query.get("view") == "box"         # the recorded pixels, for the side-by-side view
+            return web.Response(body=res[2] if box else res[0], content_type="image/jpeg",
+                                headers={"Cache-Control": "private, max-age=86400",
+                                         "X-Zoom-Method": "Recorded pixels" if box else res[1]})
 
         @r.get("/api/analytics")
         async def analytics(req):
