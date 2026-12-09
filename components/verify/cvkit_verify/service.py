@@ -85,6 +85,12 @@ def load(path: str) -> Config:
     return cfg
 
 
+def verdict_of(v: vision.Verdict) -> dict:
+    """The model's answer as it goes on events.verified.* and alerts."""
+    return {"real": v.real, "label": v.label, "people": v.people, "others": v.others, "confidence": v.confidence,
+            "description": v.description}
+
+
 class Verifier:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -338,7 +344,7 @@ class Verifier:
             out = self.verified_doc(group, rep, rep, None, "hailo", "cloud off")
             out["cost"] = round(v.cost, 6)
             out["shadow"] = {"ok": v.ok, "real": v.real if v.ok else None, "label": v.label, "confidence": v.confidence,
-                             "description": v.description, "model": v.model, "cost": round(v.cost, 6),
+                             "description": v.description, "others": v.others, "model": v.model, "cost": round(v.cost, 6),
                              "latency_s": round(v.seconds, 2), "error": v.error}
             await js.publish(f"events.verified.{rep['site']}.{rep['camera']}", json.dumps(out).encode(),
                              headers={"Nats-Msg-Id": f"{rep['event_id']}:shadow"})
@@ -349,8 +355,7 @@ class Verifier:
         ok = bool(v and v.ok)
         verdict = None
         if ok:
-            verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                       "description": v.description}
+            verdict = verdict_of(v)
         return {"schema": "cvkit.verified.v1", "event_id": d["event_id"], "site": d["site"],
                 "camera": d["camera"], "edge": d.get("edge"), "ts": d["ts"],
                 "verified_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds"),
@@ -370,8 +375,7 @@ class Verifier:
         label = v.label if (v and v.ok) else vision.FAMILY.get(rep["label"], rep["label"])
         verdict = None
         if v and v.ok:
-            verdict = {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                       "description": v.description}
+            verdict = verdict_of(v)
         for d in docs:
             out = self.verified_doc(group, d, rep, v, status, reason)
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),
@@ -384,9 +388,13 @@ class Verifier:
         conf = (v.confidence if (v and v.ok)
                 else float(rep.get("max_confidence") or rep.get("confidence") or 0) if hailo else 0.0)
         # Hailo-only counts as a decision (rules match on the Tier 1 score), not as "couldn't verify".
-        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified" or hailo)
+        rule = self.alerter.due(rep["camera"], group, label, conf, status == "verified" or hailo,
+                                others=v.others if (v and v.ok) else None)
         if not rule:
             return
+        if label not in rule.labels:
+            # the rule matched on something the model saw elsewhere in the frame (Rule.include_others): name that
+            label = next(f for f in rule.labels if (v.others or {}).get(f))
         cams = sorted({d["camera"] for d in docs})
         shown = [names.label(getattr(self, "names", {}), rep["site"], c) for c in cams]
         title = f"cvkit {rep['site']}: {label} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")

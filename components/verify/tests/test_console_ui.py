@@ -109,7 +109,9 @@ def make_console(**cfg):
         c.index.add(f"events.verified.home.{cam}", {
             "event_id": f"e{i + 1}", "site": "home", "camera": cam, "ts": ts, "real": real, "status": status,
             "claim": {"label": label, "confidence": 0.7, "bbox": [0.1, 0.1, 0.4, 0.6]},
-            "verdict": {"real": real, "label": label, "confidence": 0.9, "description": "test event"} if real is not None else None,
+            "verdict": {"real": real, "label": label, "confidence": 0.9, "description": "test event",
+                        **({"others": {"animal": 2, "kinds": ["2 dogs"]}} if cam == "hik-2386" else {})}
+            if real is not None else None,
             "model": "test/model", "cost": 0.0002, "mode": "hailo" if status == "hailo" else "cloud"})
     c.index.add("alerts.home.hik-2386", {"event_id": "e2", "rule": "person after hours", "sinks": ["app"]})
     c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
@@ -227,6 +229,20 @@ def test_events_list_and_event_dialog(server, page):
     page.wait_for_selector("#dbg-table tr")
     text = page.locator("#dbg-table").inner_text()
     assert "Motion gate opened" in text and "Saw person 0.81" in text and "Clip written" in text
+
+
+def test_event_dialog_shows_what_else_is_in_view(server, page):
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator('.ev[data-id="e2"]').click()
+    page.wait_for_selector("#dlg[open]")
+    kv = page.locator("#d-kv").inner_text()
+    assert "Also in view" in kv and "2 dogs" in kv
+    page.keyboard.press("Escape")
+    page.locator('.ev[data-id="e1"]').click()                              # nothing else in view: no row
+    page.wait_for_selector("#dlg[open]")
+    assert "Also in view" not in page.locator("#d-kv").inner_text()
 
 
 def test_review_mark_saves(server, page):

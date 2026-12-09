@@ -23,6 +23,7 @@ LABELS = ("person", "vehicle", "bicycle", "animal", "none")
 # YOLO/COCO classes -> the families the verifier answers in.
 FAMILY = {"person": "person", "car": "vehicle", "truck": "vehicle", "bus": "vehicle", "motorcycle": "vehicle",
           "bicycle": "bicycle", "dog": "animal", "cat": "animal", "bird": "animal", "horse": "animal"}
+OTHER_FAMILIES = ("person", "vehicle", "bicycle", "animal")   # what "others" counts outside the box
 
 SYSTEM = """You check detections from a security camera's on-device object detector before anyone is alerted.
 
@@ -37,10 +38,16 @@ and score), and a zoomed crop around that box. Decide whether the box really con
   shadows, reflections and screens.
 - "label" is what is mainly inside the box: person, vehicle, bicycle, animal or none.
 - "people" counts the people visible anywhere in the full frame.
+- "others" counts what else is visible anywhere in the FULL frame apart from the object in the box, by family
+  (animal, vehicle, bicycle, person), with "kinds" naming them briefly (e.g. "2 dogs", "1 parked car").
+  Use 0 and an empty list when there is nothing else. "real" and "label" are still about the box only.
+- "description" is one short sentence covering everything notable in the frame, not just the box
+  (e.g. "A person in blue stands by the fence with two dogs").
 
 Return ONLY JSON:
 {"real": true|false, "label": "person|vehicle|bicycle|animal|none", "people": <int>,
- "confidence": <0..1>, "description": "<one short sentence on what is happening>"}"""
+ "others": {"animal": <int>, "vehicle": <int>, "bicycle": <int>, "person": <int>, "kinds": ["<short>", ...]},
+ "confidence": <0..1>, "description": "<one short sentence on everything happening in the frame>"}"""
 
 
 @dataclass
@@ -58,6 +65,8 @@ class Verdict:
     real: bool = False
     label: str = "none"
     people: int = 0
+    # what else is in the full frame outside the box: {"animal": 2, "kinds": ["2 dogs"]}; only non-zero families
+    others: dict = field(default_factory=dict)
     confidence: float = 0.0
     description: str = ""
     cost: float = 0.0           # USD, as charged by OpenRouter
@@ -108,6 +117,42 @@ def messages(jpeg: bytes, claim: Claim) -> list[dict]:
     ]
 
 
+def parse_others(raw) -> dict:
+    """The model's "others" answer, cleaned: non-zero family counts plus up to 8 short kinds. Never raises."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for k, n in raw.items():
+        k = str(k).lower().strip()
+        k = "person" if k == "people" else k if (k in FAMILY or k in OTHER_FAMILIES) else k.removesuffix("s")
+        fam = FAMILY.get(k, k)
+        if fam not in OTHER_FAMILIES or isinstance(n, bool):
+            continue
+        try:
+            n = int(n)
+        except (ValueError, TypeError):
+            continue
+        if n > 0:
+            out[fam] = out.get(fam, 0) + min(n, 99)
+    kinds = raw.get("kinds")
+    if isinstance(kinds, str):
+        kinds = [kinds]
+    if isinstance(kinds, list):
+        kinds = [str(x).strip()[:40] for x in kinds if isinstance(x, (str, int, float)) and str(x).strip()][:8]
+        if kinds:
+            out["kinds"] = kinds
+    return out
+
+
+def others_text(others: dict | None) -> str:
+    """"2 dogs, 1 parked car" from the kinds, else from the counts ("2 animals"); "" when nothing else is there."""
+    if not others:
+        return ""
+    if others.get("kinds"):
+        return ", ".join(others["kinds"])
+    return ", ".join(f"{n} {f}{'s' if n != 1 else ''}" for f, n in others.items() if f in OTHER_FAMILIES)
+
+
 def parse(model: str, text: str) -> Verdict:
     m = re.search(r"\{.*\}", text or "", re.S)
     if not m:
@@ -122,6 +167,7 @@ def parse(model: str, text: str) -> Verdict:
         if isinstance(real, str):
             real = real.strip().lower() in ("true", "yes", "1")
         return Verdict(model, True, real=bool(real), label=label, people=int(d.get("people") or 0),
+                       others=parse_others(d.get("others")),
                        confidence=float(d.get("confidence") or 0), description=str(d.get("description", ""))[:300],
                        raw=text)
     except (ValueError, TypeError) as ex:

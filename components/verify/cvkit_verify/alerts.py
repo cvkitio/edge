@@ -18,6 +18,8 @@ Rules decide which verified detections become alerts (config [[alert]] tables):
   hours = "18:00-06:30"               # local time window, optional (wraps midnight)
   min_confidence = 0.6                # verifier confidence
   cooldown_s = 300                    # per rule and camera group
+  include_others = false              # also match when the model saw a watched family elsewhere in the frame
+                                      # (verdict.others, e.g. dogs beside the person the detector boxed)
 
 The config rules seed NATS KV ``cvkit_verify.rules`` (JSON list) the first time the service starts; after
 that the KV copy is the one in force, and cvkit-console edits it. The service reloads it every minute.
@@ -66,6 +68,7 @@ class Rule:
     cooldown_s: float = 300.0
     unverified: bool = True       # also alert when verification was impossible (budget, API down)
     enabled: bool = True
+    include_others: bool = False  # also match on families the model saw elsewhere in the frame (verified only)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Rule":
@@ -87,7 +90,7 @@ class Rule:
                 raise ValueError("hours must look like 18:00-06:30") from None
         r.min_confidence = min(1.0, max(0.0, float(r.min_confidence)))
         r.cooldown_s = max(0.0, float(r.cooldown_s))
-        r.unverified, r.enabled = bool(r.unverified), bool(r.enabled)
+        r.unverified, r.enabled, r.include_others = bool(r.unverified), bool(r.enabled), bool(r.include_others)
         return r
 
     def to_dict(self) -> dict:
@@ -100,10 +103,13 @@ class Rule:
         t = now.time()
         return a <= t < b if a <= b else (t >= a or t < b)
 
-    def matches(self, camera: str, label: str, confidence: float, verified: bool, now: dt.datetime) -> bool:
+    def matches(self, camera: str, label: str, confidence: float, verified: bool, now: dt.datetime,
+                others: dict | None = None) -> bool:
         if not self.enabled or (not verified and not self.unverified):
             return False
-        return (label in self.labels and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
+        seen = label in self.labels or (self.include_others and verified and bool(others)
+                                        and any((others.get(f) or 0) > 0 for f in self.labels))
+        return (seen and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
                 and (not verified or confidence >= self.min_confidence) and self.in_hours(now))
 
 
@@ -121,10 +127,11 @@ class Alerter:
         self.devices: dict[str, dict] = {}    # KV cvkit_push key -> {"token", "platform", "name", ...}
         self.gone: set[str] = set()           # device keys FCM called unregistered; the service deletes them
 
-    def due(self, camera: str, group: str, label: str, confidence: float, verified: bool) -> Rule | None:
+    def due(self, camera: str, group: str, label: str, confidence: float, verified: bool,
+            others: dict | None = None) -> Rule | None:
         now = dt.datetime.now(self.tz)
         for r in self.rules:
-            if r.matches(camera, label, confidence, verified, now):
+            if r.matches(camera, label, confidence, verified, now, others):
                 k = (r.name, group)
                 if time.time() - self.last.get(k, 0) < r.cooldown_s:
                     return None

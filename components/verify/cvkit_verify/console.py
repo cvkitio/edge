@@ -190,7 +190,9 @@ class Index:
             if (site and d.get("site") != site) or (camera and d.get("camera") != camera):
                 continue
             lab = (d.get("verdict") or {}).get("label") or (d.get("claim") or {}).get("label", "")
-            if label and label not in (lab, (d.get("claim") or {}).get("label")):
+            # a label also finds events where the model saw that family elsewhere in the frame (verdict.others)
+            if label and label not in (lab, (d.get("claim") or {}).get("label")) \
+                    and not ((d.get("verdict") or {}).get("others") or {}).get(label):
                 continue
             st = state_of(d, eid in self.alerts)
             if status and status != st and not (status == "real" and st == "alert"):
