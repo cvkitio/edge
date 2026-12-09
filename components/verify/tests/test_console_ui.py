@@ -426,3 +426,12 @@ def test_owner_ui_shows_change_controls(server, page):
     page.goto(url + "/#rules")
     page.wait_for_selector("section#rules:not([hidden])")
     assert page.locator("#rule-save").is_visible() and not page.locator("#role-badge").is_visible()
+
+
+def test_api_urls_are_relative_so_the_console_works_under_a_path():
+    # The demo is served at https://<host>/cvkit-demo/ behind a strip-prefix proxy: an absolute "/api/..." would
+    # escape the prefix and hit the proxy host instead of the console.
+    import re
+    from pathlib import Path
+    html = (Path(__file__).parents[1] / "cvkit_verify" / "console.html").read_text()
+    assert not re.findall(r"[\"'`]/api/", html)
