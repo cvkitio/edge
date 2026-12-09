@@ -267,6 +267,8 @@ body.kiosk main { max-width: none; padding: 6px; }
 .draw-layer[hidden] { display: none; }
 .draw-box { position: absolute; border: 2px solid #3fb6ff; background: rgba(63,182,255,.15); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
 .draw-box[hidden] { display: none; }
+#d-frame-crop { width: auto; max-height: 64px; max-width: 96px; background: none; }
+#d-frame-crop[hidden] { display: none; }
 .draw-hint { position: absolute; left: 8px; top: 8px; background: rgba(10,12,16,.75); color: #fff; font-size: 12.5px; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
 .suppressed { font-size: 13px; background: var(--surface-2); border-radius: 8px; padding: 6px 10px; }
 </style>
@@ -534,6 +536,7 @@ body.kiosk main { max-width: none; padding: 6px; }
           <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
           <span class="ptime" id="p-time"></span><span class="sp"></span>
           <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
+          <button id="p-subj" class="owner-only" title="Pause on the frame that shows them best, then drag a box round the person or vehicle to save it as a known subject (b)">Box this frame</button>
         </div>
       </div>
     </div>
@@ -564,7 +567,8 @@ body.kiosk main { max-width: none; padding: 6px; }
             <select id="d-subj-kind" aria-label="Kind"><option value="">kind</option><option>person</option><option>animal</option><option>vehicle</option><option>bicycle</option></select></div>
           <input id="d-subj-desc" placeholder="Describe them (optional): black labrador, red collar" maxlength="200" style="width:100%;margin-top:6px" aria-label="Description">
           <div class="row" style="margin-top:6px"><button class="btn" id="d-draw-go" type="button">Draw a box on the picture</button>
-            <span class="muted" id="d-draw-note" style="font-size:12.5px">Uses the detector's box unless you draw one.</span></div>
+            <span class="muted" id="d-draw-note" style="font-size:12.5px">Uses the detector's box unless you draw one, or box a frame of the clip.</span>
+            <img id="d-frame-crop" alt="Your box from the clip" hidden style="max-height:64px;max-width:96px;border-radius:4px;border:1px solid var(--line, #8884)"></div>
           <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:14px"><input type="checkbox" id="d-subj-ignore" style="margin-top:3px">
             <span>Don't alert for this one (a regular: my car, a neighbour's car, staff)</span></label>
           <div class="row" style="margin-top:6px"><button class="btn" id="d-subj-save">Save as known subject</button></div>
@@ -836,9 +840,16 @@ async function loadSubjectNames(site) {
 }
 // draw a box on the snapshot (fractions of the picture, so the server crops the stored full-size snapshot)
 let DRAWN = null, dragFrom = null;
+// or a box on a paused frame of the clip ("Box this frame"): cut out here at the clip's resolution, sent as the picture
+let FRAMECROP = null;   // {b64, frame_s, when}
+function clearFrameCrop() {
+  FRAMECROP = null; const im = $("#d-frame-crop");
+  if (im.src.startsWith("blob:")) URL.revokeObjectURL(im.src);
+  im.removeAttribute("src"); im.hidden = true;
+}
 function stopDraw(clear) {
   $("#d-draw").hidden = true; $("#d-draw-go").textContent = DRAWN && !clear ? "Draw again" : "Draw a box on the picture";
-  if (clear) { DRAWN = null; $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Uses the detector's box unless you draw one."; }
+  if (clear) { DRAWN = null; $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Uses the detector's box unless you draw one, or box a frame of the clip."; clearFrameCrop(); }
   if (!$("#d-img").hidden && !DRAWN) $("#d-clip").hidden = false;   // the play button would sit on the box
 }
 function placeBox(b) {
@@ -853,7 +864,7 @@ function ptr(ev) {
 }
 const boxOf = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
 $("#d-draw-go").onclick = () => {
-  showSnapshot(); $("#d-clip").hidden = true; $("#d-draw").hidden = false;
+  clearFrameCrop(); showSnapshot(); $("#d-clip").hidden = true; $("#d-draw").hidden = false;
   $("#d-img").scrollIntoView({block: "nearest"});   // the button sits below the picture on a phone, beside it on a desk
   $("#d-draw-note").textContent = "Drag on the picture around the person or vehicle.";
 };
@@ -872,7 +883,8 @@ $("#d-subj-save").onclick = async () => {
   const body = {name};
   if ($("#d-subj-kind").value) body.kind = $("#d-subj-kind").value;
   if ($("#d-subj-desc").value.trim()) body.description = $("#d-subj-desc").value.trim();
-  if (DRAWN) body.bbox = DRAWN;
+  if (FRAMECROP) { body.crop_b64 = FRAMECROP.b64; body.frame_s = FRAMECROP.frame_s; }
+  else if (DRAWN) body.bbox = DRAWN;
   const known = SUBJ.find(s => s.name.toLowerCase() === name.toLowerCase());
   if ($("#d-subj-ignore").checked || !known) body.ignore = $("#d-subj-ignore").checked;   // unticked leaves a known one as it was
   try {
@@ -1053,7 +1065,7 @@ function playerUpdate(i) {
       " ": () => v.paused ? v.play().catch(() => {}) : v.pause(), "k": () => v.paused ? v.play().catch(() => {}) : v.pause(),
       ",": () => pstep(-1), ".": () => pstep(1), "ArrowLeft": () => ev.shiftKey ? pseekT(v.currentTime - 1) : pstep(-1),
       "ArrowRight": () => ev.shiftKey ? pseekT(v.currentTime + 1) : pstep(1), "[": () => pkey(-1), "]": () => pkey(1),
-      "Home": () => pgo(0), "End": () => pgo(1e9), "e": () => $("#p-ev").click(), "z": () => $("#p-zoom").click(),
+      "Home": () => pgo(0), "End": () => pgo(1e9), "e": () => $("#p-ev").click(), "z": () => $("#p-zoom").click(), "b": () => $("#p-subj").click(),
       "Escape": () => { if (!$("#p-sel").hidden) { $("#p-sel").hidden = true; return true; } return false; },
     }[k];
     if (!act) return;
@@ -1063,7 +1075,12 @@ function playerUpdate(i) {
   });
   // zoom a region: pause, drag a box on the picture, cut those camera pixels out, then super-resolve them
   const sel = $("#p-sel"), box = sel.querySelector(".box"); let s0 = null;
-  $("#p-zoom").onclick = () => { v.pause(); box.hidden = true; sel.hidden = false; };
+  let selFor = "zoom";   // what the box on the paused frame is for: "zoom" (super-resolution) or "subject"
+  $("#p-zoom").onclick = () => { v.pause(); selFor = "zoom"; box.hidden = true; sel.hidden = false; };
+  $("#p-subj").onclick = () => {
+    v.pause(); selFor = "subject"; box.hidden = true; sel.hidden = false;
+    $("#d-draw-note").textContent = "Drag a box round them on this frame (step with , and . first if another frame is better).";
+  };
   const rel = ev => { const r = sel.getBoundingClientRect(); return [Math.max(0, Math.min(r.width, ev.clientX - r.left)), Math.max(0, Math.min(r.height, ev.clientY - r.top))]; };
   sel.addEventListener("pointerdown", ev => { s0 = rel(ev); sel.setPointerCapture(ev.pointerId); Object.assign(box.style, {left: s0[0] + "px", top: s0[1] + "px", width: 0, height: 0}); box.hidden = false; });
   sel.addEventListener("pointermove", ev => {
@@ -1076,9 +1093,27 @@ function playerUpdate(i) {
     const L = Math.round(Math.min(x, a[0]) * sx), T = Math.round(Math.min(y, a[1]) * sy);
     const W = Math.round(Math.abs(x - a[0]) * sx), H = Math.round(Math.abs(y - a[1]) * sy);
     if (W < 8 || H < 8) { box.hidden = true; return; }     // a click, not a box
-    sel.hidden = true; zoomRegion(L, T, W, H);
+    sel.hidden = true;
+    if (selFor === "subject") frameSubject(L, T, W, H); else zoomRegion(L, T, W, H);
   });
 })();
+// "Box this frame": the box (plus a small margin) cut from the paused frame, kept for "Save as known subject"
+async function frameSubject(L, T, W, H) {
+  const v = pv(), i = P.times ? Math.max(0, pidx(v.currentTime)) : -1, t = i >= 0 ? P.times[i] : v.currentTime;
+  const mx = Math.round(W * 0.04), my = Math.round(H * 0.04);
+  const x0 = Math.max(0, L - mx), y0 = Math.max(0, T - my), x1 = Math.min(v.videoWidth, L + W + mx), y1 = Math.min(v.videoHeight, T + H + my);
+  const c = document.createElement("canvas"); c.width = x1 - x0; c.height = y1 - y0;
+  c.getContext("2d").drawImage(v, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+  const blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.92));
+  const b64 = await new Promise(res => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.readAsDataURL(blob); });
+  DRAWN = null; $("#d-draw-box").hidden = true; clearFrameCrop();
+  FRAMECROP = {b64, frame_s: Math.round(t * 1000) / 1000, when: pclock(t)};
+  const im = $("#d-frame-crop"); im.src = URL.createObjectURL(blob); im.hidden = false;
+  $("#d-draw-go").textContent = "Draw on the still instead";
+  $("#d-draw-note").textContent = `Your box from the clip at ${FRAMECROP.when}` + (i >= 0 ? ` (frame ${i + 1})` : "") +
+    ` (${x1 - x0}×${y1 - y0} px) is used for the picture. Box another frame later to add more pictures.`;
+  $("#d-subj").scrollIntoView({block: "nearest"}); $("#d-subj").focus({preventScroll: true});
+}
 async function zoomRegion(L, T, W, H) {
   const v = pv(), id = P.id, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
   const c = document.createElement("canvas"); c.width = W; c.height = H;
