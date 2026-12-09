@@ -29,13 +29,19 @@ spec:
     metadata:
       labels: {app: neolink}
     spec:
-      # discovery = "local" finds the camera by UDP broadcast on its LAN, which a pod network does not
-      # carry. With an `address = "192.168.1.x"` per camera in neolink.toml you can drop hostNetwork.
+      # A battery camera is reached over UDP and always needs its `uid`. discovery = "local" broadcasts on
+      # the node's own LAN (needs hostNetwork, and only reaches a camera on that same network segment) and
+      # also unicasts to `address`, if set. With `address = "<camera IP>"` in neolink.toml the pod network
+      # is enough, also for a camera on a routed VLAN: then drop hostNetwork (and dnsPolicy).
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       containers:
         - name: neolink
-          image: quantumentangledandy/neolink:latest
+          # 0.6.3-rc.3 (the :latest tag, January 2025): idle_disconnect needs 0.6.3; v0.6.2 lacks it
+          image: quantumentangledandy/neolink@sha256:4eebf499c20f8de740d8c32163f665e41fd0f342be3b1174828b3b8bd7def59d
+          env:
+            # the image runs `neolink rtsp` by default, which ignores [mqtt]: motion alerts need mqtt-rtsp
+            - {name: NEO_LINK_MODE, value: mqtt-rtsp}
           ports: [{name: rtsp, containerPort: 8554}]
           volumeMounts:
             - {name: config, mountPath: /etc/neolink.toml, subPath: neolink.toml, readOnly: true}

@@ -505,8 +505,16 @@ Limits we know of:
   schedule when the battery is low.
 - **Not yet tested on a real battery camera.** The wake loop, the MQTT listener and the console were
   tested against a looping file and a test MQTT broker, not against an Argus behind Neolink.
-- **Unverified Neolink details:** the RTSP path (`/<name>/subStream`; Neolink logs the paths it serves at
-  startup) and the energy figures above.
+- **Neolink details checked in its source (0.6.3-rc.3):** it serves `/<name>/subStream` (also `/<name>/sub`);
+  its Docker image runs `neolink rtsp` unless `NEO_LINK_MODE=mqtt-rtsp` is set, and `rtsp` alone publishes
+  nothing over MQTT (the examples set it); it publishes `status/motion` retained, so cvkit ignores retained
+  messages (otherwise every reconnect would replay an old "on" and wake the camera); and a battery camera is
+  found over UDP only by its `uid`, by broadcast on the local segment and by unicast to `address` if set.
+  Set `address` when the camera is on another VLAN or the bridge runs on a pod network: broadcasts don't
+  cross either.
+- **The camera login is the device's own** (usually `admin` and the password set in the app), not the
+  Reolink cloud account's email and password.
+- **Unverified:** the energy figures above.
 
 Sources:
 [1] https://reolink.com/product/argus-3-pro/ ·

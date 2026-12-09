@@ -319,10 +319,12 @@ def test_subscriber_against_a_tiny_broker():
             seen["subscribe"] = (head, body)
             writer.write(b"\x90\x03" + body[:2] + b"\x00")         # SUBACK
 
-            def publish(topic, payload, qos=0):
+            def publish(topic, payload, qos=0, retain=False):
                 t = topic.encode()
                 var = struct.pack("!H", len(t)) + t + (b"\x00\x07" if qos else b"")
-                writer.write(bytes([0x30 | (qos << 1)]) + wake._remaining(len(var) + len(payload)) + var + payload)
+                writer.write(bytes([0x30 | (qos << 1) | int(retain)]) + wake._remaining(len(var) + len(payload))
+                             + var + payload)
+            publish("neolink/gate/status/motion", b"on", retain=True)   # replayed state on subscribe: ignored
             publish("neolink/gate/status/motion", b"on")
             publish("neolink/gate/status/motion", b"off", qos=1)
             await writer.drain()

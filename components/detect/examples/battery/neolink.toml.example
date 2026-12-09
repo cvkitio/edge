@@ -23,10 +23,15 @@ port = 1883
 
 [[cameras]]
 name = "gate"                         # must match motion_topic neolink/<name>/status/motion in detect.toml
-username = "admin"                    # the camera's own login (Reolink app)
+# The camera's own device login (usually user "admin" and the password set for the camera in the app),
+# not your Reolink cloud account (an email address): that one does not open the camera.
+username = "admin"
 password = "CHANGE-ME-camera-password"
-uid = "0123456789ABCDEF"              # printed on the camera and shown in the Reolink app
+uid = "0123456789ABCDEF"              # required for battery cameras (UDP); on the label and in the app's device info
+# address = "192.168.1.50"            # optional: also send the UDP discovery straight to this IP (no
+                                      # broadcast needed, so it works across VLANs and from a pod network)
 discovery = "local"                   # find it on the LAN by UID; "relay" goes via Reolink's servers
+push_notifications = false            # don't register with Reolink's push service
 idle_disconnect = true                # drop the camera 30 s after the last RTSP client leaves, so it sleeps
 permitted_users = ["cvkit"]
 

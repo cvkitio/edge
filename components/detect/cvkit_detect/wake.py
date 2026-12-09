@@ -285,6 +285,12 @@ class MQTTSubscriber:
                     payload = body[2 + tlen + (2 if qos else 0):]
                     if qos == 1:                 # a broker may still send QoS 1: acknowledge it
                         writer.write(b"\x40\x02" + body[2 + tlen:4 + tlen])
+                    if head & 0x01:
+                        # retained: an old state replayed on (re)connect, not a new alert. Neolink publishes
+                        # status/motion with retain, so acting on it would wake the camera at every start
+                        # and every broker reconnect (and a stale "on" stays retained after a disconnect).
+                        log.debug("mqtt: ignoring retained %s", topic)
+                        continue
                     try:
                         self.on_message(topic, payload)
                     except Exception:  # noqa: BLE001

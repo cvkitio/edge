@@ -9,9 +9,12 @@
 # of theirs is copied into, linked into or shipped with cvkit. Pin the tags you have tested.
 services:
   neolink:
-    image: quantumentangledandy/neolink:latest
+    # 0.6.3-rc.3 (the :latest tag, January 2025): idle_disconnect needs 0.6.3; v0.6.2 lacks it
+    image: quantumentangledandy/neolink@sha256:4eebf499c20f8de740d8c32163f665e41fd0f342be3b1174828b3b8bd7def59d
     restart: unless-stopped
     network_mode: host          # UID discovery ("local") broadcasts on the LAN; RTSP on 127.0.0.1:8554
+    environment:
+      NEO_LINK_MODE: mqtt-rtsp  # the image's default `rtsp` mode ignores [mqtt], so no motion alerts
     volumes:
       - ./neolink.toml:/etc/neolink.toml:ro
 
