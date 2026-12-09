@@ -177,7 +177,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.command == "discover":
         from . import discover as d
         sys.argv = ["cvkit discover"] + [x for c in a.cidr for x in ("--cidr", c)] + (["--no-onvif"] if a.no_onvif else [])
-        d.main()
+        # --user / --password-stdin, else $CAMERA_USER / $CAMERA_PASS (discover() reads those when given None)
+        pw = sys.stdin.readline().rstrip("\r\n") if a.password_stdin else None
+        d.main(user=a.user or None, pw=pw)
     elif a.command == "demo":
         p = home.data_dir() / "demo.toml"
         p.parent.mkdir(parents=True, exist_ok=True)

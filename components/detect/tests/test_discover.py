@@ -37,23 +37,40 @@ def test_sdp_codec():
 
 
 def _fake_rtsp(user, pw):
-    """A one-path RTSP server that demands Digest auth."""
+    """A one-path RTSP server that demands Digest auth like Hikvision and Dahua cameras do: each TCP
+    connection gets its own nonce, and an answer is only accepted on the connection that was challenged."""
     srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(4)
     port = srv.getsockname()[1]
 
-    def serve():
-        for _ in range(2):
-            c, _ = srv.accept()
-            req = c.recv(4096).decode()
-            uri = req.split()[1]
-            auth = [l for l in req.split("\r\n") if l.lower().startswith("authorization:")]
-            chal = 'Digest realm="cam", nonce="abc123"'
-            if auth and auth[0].split(":", 1)[1].strip() == _digest(user, pw, "DESCRIBE", uri, chal):
-                c.sendall(f"RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: {len(SDP)}\r\n\r\n{SDP}".encode())
-            else:
-                c.sendall(f"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: {chal}\r\n\r\n".encode())
+    def conn(c, n):
+        chal = f'Digest realm="cam", nonce="nonce{n}"'
+        c.settimeout(2)
+        try:
+            while True:
+                req = c.recv(4096).decode()
+                if not req:
+                    return
+                uri = req.split()[1]
+                auth = [l for l in req.split("\r\n") if l.lower().startswith("authorization:")]
+                if auth and auth[0].split(":", 1)[1].strip() == _digest(user, pw, "DESCRIBE", uri, chal):
+                    c.sendall(f"RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: {len(SDP)}\r\n\r\n{SDP}".encode())
+                else:
+                    c.sendall(f"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: {chal}\r\n\r\n".encode())
+        except OSError:
+            return
+        finally:
             c.close()
-        srv.close()
+
+    def serve():
+        srv.settimeout(3)
+        n = 0
+        try:
+            while True:
+                c, _ = srv.accept()
+                n += 1
+                threading.Thread(target=conn, args=(c, n), daemon=True).start()
+        except OSError:
+            srv.close()
 
     threading.Thread(target=serve, daemon=True).start()
     return port
