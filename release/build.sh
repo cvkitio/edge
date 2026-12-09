@@ -29,15 +29,16 @@ declare -A RESULT
 for t in "${TARGETS[@]}"; do
   start=$(date +%s)
   if [ "$t" = macos ]; then
-    "$REPO/release/targets/macos.sh" > >(tee "$LOGS/$t.txt") 2>&1 && RESULT[$t]=pass || RESULT[$t]=FAIL
+    bash "$REPO/release/targets/macos.sh" > >(tee "$LOGS/$t.txt") 2>&1 && RESULT[$t]=pass || RESULT[$t]=FAIL
   else
-    "$REPO/release/targets/$t.sh" "$STAGE" > >(tee "$LOGS/$t.txt") 2>&1 && RESULT[$t]=pass || RESULT[$t]=FAIL
+    bash "$REPO/release/targets/$t.sh" "$STAGE" > >(tee "$LOGS/$t.txt") 2>&1 && RESULT[$t]=pass || RESULT[$t]=FAIL
   fi
   RESULT[$t]="${RESULT[$t]} ($(( ($(date +%s) - start) / 60 )) min)"
 done
 
 say "checksums"
-( cd "$OUT" && rm -f SHA256SUMS && sha256sum -- *.tar.gz *.zip *.deb compose.yaml 2>/dev/null > SHA256SUMS; cat SHA256SUMS )
+( cd "$OUT" && rm -f SHA256SUMS && shopt -s nullglob && files=(*.tar.gz *.zip *.deb compose.yam[l]) &&
+  if [ ${#files[@]} -gt 0 ]; then sha256sum -- "${files[@]}" > SHA256SUMS; cat SHA256SUMS; fi )
 say "summary"
 for t in "${TARGETS[@]}"; do printf '  %-8s %s\n' "$t" "${RESULT[$t]}"; done
 ls -la "$OUT"
@@ -49,6 +50,6 @@ if [ "$DRAFT" = 1 ]; then
     || gh release create "v$VERSION" -R cvkitio/edge --draft --target "$(git -C "$REPO" rev-parse HEAD)" \
          --title "cvkit-detect $VERSION (draft)" --notes-file "$REPO/release/RELEASE_NOTES.md"
   # gh never pushes a tag for a draft: the tag is created only when someone publishes it.
-  (cd "$OUT" && gh release upload "v$VERSION" -R cvkitio/edge --clobber -- *.tar.gz *.zip *.deb compose.yaml SHA256SUMS)
+  (cd "$OUT" && shopt -s nullglob && gh release upload "v$VERSION" -R cvkitio/edge --clobber -- *.tar.gz *.zip *.deb compose.yam[l] SHA256SUMS)
 fi
 for t in "${TARGETS[@]}"; do [[ ${RESULT[$t]} == pass* ]] || exit 1; done
