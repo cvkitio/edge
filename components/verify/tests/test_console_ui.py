@@ -125,6 +125,10 @@ def make_console(**cfg):
         {"kind": "stream", "where": "hub", "name": "DETECT", "bytes": 2e9, "limit": 8e9, "pct": 25.0,
          "max_age_s": 30 * 86400, "growth_bps": 1000.0, "levels_off": 4e9}]}
     now = time.time()
+    c.note_seen({"site": "home", "edge": "pi", "_received": now - 5,      # a camera streaming now
+                 "cameras": {"tapo-parking": {"state": "playing", "fps": 9.8}}})
+    c.note_seen({"site": "home", "edge": "pi", "_received": now - 3600,   # one last heard from an hour ago
+                 "cameras": {"hik-2386": {"state": "playing", "fps": 10.0}}})
     if not CLIP["mp4"]:
         CLIP.update(mp4=make_clip(now - 121.5), start=now - 121.5)       # event e2 is 1.5 s into it
     for i, (cam, label, real, status) in enumerate([("tapo-parking", "car", True, "verified"),
@@ -303,11 +307,20 @@ def test_rules_storage_health_tabs_render(server, page):
     _, url = server
     page.goto(url + "/")
     page.wait_for_selector(".ev")
-    for tab, sel in (("rules", "#rule-list"), ("storage", "#st-table"), ("health", "#h-cams")):
+    for tab, sel in (("rules", "#rule-list"), ("health", "#h-cams")):
         page.click(f'nav button[data-tab="{tab}"]')
         page.wait_for_selector(f"section#{tab}:not([hidden])")
         page.wait_for_timeout(300)
         assert page.locator(sel).count() == 1
+    assert page.locator('nav button[data-tab="storage"]').count() == 0    # storage lives in Health now
+    page.wait_for_function("document.querySelector('#st-table').textContent.includes('DETECT')")
+    page.wait_for_function("document.querySelector('#h-seen').textContent.includes('Parking area')")
+    seen = page.locator("#h-seen").inner_text()
+    assert "streaming" in seen and "no heartbeat" in seen                 # a live camera and one gone quiet
+    assert seen.index("no heartbeat") < seen.index("streaming")          # problems first
+    assert "1 of 2 streaming" in page.locator("#h-seen-sum").inner_text()
+    page.goto(url + "/#storage")                                          # old links land on Health
+    page.wait_for_selector("section#health:not([hidden])")
 
 
 def test_phone_width_has_no_horizontal_scroll(server, page):
@@ -420,7 +433,8 @@ def test_viewer_sees_events_but_no_review_zoom_or_change_controls(demo_server, p
     page.click('nav button[data-tab="rules"]')
     page.wait_for_selector("section#rules:not([hidden])")
     assert not page.locator("#rule-save").is_visible() and "read-only" in page.locator("#rules-ro").inner_text()
-    page.click('nav button[data-tab="storage"]')
+    page.click('nav button[data-tab="health"]')
+    page.wait_for_selector("section#health:not([hidden])")
     assert not page.locator("#st-refresh").is_visible()
     assert not c.kv.puts and not c.names_kv.puts
 
