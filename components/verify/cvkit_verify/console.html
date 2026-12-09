@@ -296,7 +296,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <select id="f-status" aria-label="Verdict">
         <option value="">Every verdict</option><option value="alert">Alerted</option>
         <option value="real">Real (incl. alerted)</option><option value="rejected">Rejected by the model</option>
-        <option value="unverified">Unverified</option><option value="hailo">Hailo only (cloud off)</option>
+        <option value="unverified">Unverified</option><option value="hailo">Edge only (cloud off)</option>
         <option value="edge">Detected (not checked)</option>
       </select>
       <select id="f-label" aria-label="Label">
@@ -349,7 +349,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <div class="muted" style="font-size:13.5px" id="c-explain"></div>
       <div class="row">
         <label class="row" style="gap:6px;font-size:14px">While off, still check <input id="c-pct" type="number" min="0" max="100" step="1"
-          style="width:70px"> % of detections with the model, only to measure the Hailo (it never changes an alert)</label>
+          style="width:70px"> % of detections with the model, only to measure the edge detector (it never changes an alert)</label>
         <button class="btn primary owner-only" id="c-save">Save</button><span class="muted" id="c-msg" style="font-size:13px"></span>
       </div>
     </div>
@@ -360,7 +360,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <span class="muted" id="a-note"></span>
       <span class="legend" style="margin:0 0 0 auto"><span><i style="background:var(--c-kept)"></i>Kept</span>
         <span><i style="background:var(--c-rejected)"></i>Rejected</span><span><i style="background:var(--c-unverified)"></i>Not checked</span>
-        <span><i style="background:var(--c-hailo)"></i>Hailo only</span></span>
+        <span><i style="background:var(--c-hailo)"></i>Edge only</span></span>
     </div>
     <div class="stats" id="a-stats"></div>
     <div class="stack">
@@ -371,11 +371,11 @@ body.kiosk main { max-width: none; padding: 6px; }
       <div class="stats" id="a-cost-stats" style="margin:0"></div>
       <div class="chart" id="a-cost"></div>
       <p class="muted" style="font-size:13px;margin:0" id="a-cost-note"></p>
-      <h2 style="margin:6px 0 0">Hailo alone vs with the cloud</h2>
+      <h2 style="margin:6px 0 0">Edge detector alone vs with the cloud</h2>
       <div class="card scroll"><table class="cmp" id="a-cmp"></table></div>
       <div class="card scroll"><table class="cmp" id="a-cmp-labels"></table></div>
       <p class="muted" style="font-size:13px;margin:0">With the cloud on, every detection the model checks also tells you how often the
-        Hailo alone would have been right: that's the "Hailo right" figure, and it's what you'd get with the cloud off. With the cloud off,
+        edge detector alone would have been right: that's the "Edge right" figure, and it's what you'd get with the cloud off. With the cloud off,
         it comes from the sample checks and your Correct / False alarm marks. Mark a few dozen events in each mode before trusting a
         difference; the ± range is a 95% interval.</p>
       <h2 style="margin:6px 0 0">By camera</h2>
@@ -383,7 +383,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <h2 style="margin:6px 0 0">Funnel by camera</h2>
       <div class="card scroll"><table id="a-funnel"></table></div>
       <p class="muted" style="font-size:13px;margin:0">Motion: times the Tier 0 gate opened (frame sizes only, nothing decoded).
-        Detections: objects YOLO on the Hailo tracked long enough to report. Each detection then goes to the cloud model, which
+        Detections: objects the edge detector (YOLO on a Hailo, or ONNX on the CPU) tracked long enough to report. Each detection then goes to the cloud model, which
         keeps it (real) or rejects it; unverified means the model couldn't be asked. Reviews are your Correct / False alarm marks.</p>
     </div>
   </section>
@@ -391,7 +391,7 @@ body.kiosk main { max-width: none; padding: 6px; }
   <section id="rules" hidden>
     <div class="banner" style="margin-bottom:12px">A verified detection raises an alert (Telegram/ntfy/webhook) when a rule
       matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.
-      With cloud verification off (Analytics tab), rules match the Hailo's label and its score stands in for the confidence.
+      With cloud verification off (Analytics tab), rules match the edge detector's label and its score stands in for the confidence.
       <span id="rules-ro" hidden><br>This console is <span id="rules-ro-kind">review-only</span>: you can see the rules but not change them.</span></div>
     <div class="card assist owner-only" id="rule-assist">
       <label for="assist-text" style="font-weight:600">Describe a rule in your own words</label>
@@ -660,7 +660,7 @@ $("#site").onchange = () => {
 tabs.forEach(b => b.onclick = () => show(b.dataset.tab));
 
 // ---- events
-const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified", hailo: "Hailo only", edge: "Detected"};
+const STATE = {alert: "Alerted", real: "Real", rejected: "Rejected", unverified: "Unverified", hailo: "Edge only", edge: "Edge only"};
 const MARK = {false_alarm: "False alarm", correct: "Correct"};
 let lastId = null, rows = {};
 function filters() {
@@ -774,7 +774,7 @@ function openEvent(id) {
   $("#d-suppressed").textContent = suppressedText(e); $("#d-suppressed").hidden = !e.suppressed;
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
-      : e.status === "hailo" ? `${e.reason === "cloud credit used up" ? "cloud credit used up" : "cloud off"}: the Hailo decided` : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
+      : e.status === "hailo" ? `${e.reason === "cloud credit used up" ? "cloud credit used up" : "cloud off"}: the edge detector decided` : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
     ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
       `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
     ["Recognised as", v.subject || ""], ["What it is", v.detail || ""],
@@ -1422,7 +1422,7 @@ async function loadGuard() {
 
 // ---- analytics
 const SERIES = [["real", "Kept by the model", "--c-kept"], ["rejected", "Rejected by the model", "--c-rejected"],
-  ["unverified", "Not checked", "--c-unverified"], ["hailo_only", "Hailo only (cloud off)", "--c-hailo"]];
+  ["unverified", "Not checked", "--c-unverified"], ["hailo_only", "Edge only (cloud off)", "--c-hailo"]];
 const usd = v => v == null ? "–" : v === 0 ? "$0" : v < 0.01 ? "$" + v.toFixed(4) : v < 10 ? "$" + v.toFixed(2) : "$" + Math.round(v).toLocaleString();
 // share k/n with a 95% Wilson interval, as "83% ±6 (n=120)"
 function share(k, n) {
@@ -1483,7 +1483,7 @@ async function loadAnalytics() {
   const d = await api("api/analytics?" + p);
   const sum = k => d.total[k].reduce((a, b) => a + b, 0);
   const f = Object.values(d.funnel), fsum = k => f.reduce((a, x) => a + x[k], 0);
-  const stats = [["Motion (gate openings)", sum("motion")], ["Detections (Hailo)", sum("hailo")], ["Kept by the model", sum("real")],
+  const stats = [["Motion (gate openings)", sum("motion")], ["Detections (edge)", sum("hailo")], ["Kept by the model", sum("real")],
     ["Rejected by the model", sum("rejected")], ["Alerts", sum("alerts")], ["Marked false alarm", fsum("false_alarm")]];
   $("#a-stats").innerHTML = stats.map(([l, n]) => `<div class="stat"><div class="n">${n.toLocaleString()}</div><div class="l">${esc(l)}</div></div>`).join("");
   const where = $("#a-camera").value || (SITE() ? "site " + SITE() : "all sites");
@@ -1496,7 +1496,7 @@ async function loadAnalytics() {
     const data = {...d.seen}; if (rest.length) data.other = d.buckets.map((_, i) => rest.reduce((a, k) => a + d.seen[k][i], 0));
     const series = [...known.map(k => [k, `${k[0].toUpperCase() + k.slice(1)} (${tot(k).toLocaleString()})`, SEEN_C[k]]),
       ...(rest.length ? [["other", `Other (${rest.reduce((a, k) => a + tot(k), 0).toLocaleString()})`, "--c-rejected"]] : [])];
-    bars($("#a-seen"), `What was seen, ${where}: detections the model kept (or the Hailo's call with the cloud off), by what was there`, d.buckets, bucket, data, series);
+    bars($("#a-seen"), `What was seen, ${where}: detections the model kept (or the edge detector's call with the cloud off), by what was there`, d.buckets, bucket, data, series);
   } else $("#a-seen").innerHTML = "";
   bars($("#a-motion"), `Motion gate openings (Tier 0), ${where}`, d.buckets, bucket, d.total, [["motion", "Gate openings", "--c-motion"]], {h: 160, legend: false});
   const cams = Object.entries(d.cameras);
@@ -1506,7 +1506,7 @@ async function loadAnalytics() {
     bars(el, camNameAny(cam), d.buckets, bucket, s, SERIES, {w: 380, h: 170, max: cmax, legend: false}); }
   const pct = (a, b) => b ? Math.round(100 * a / b) + "%" : "–";
   $("#a-funnel").innerHTML = `<tr><th>Camera</th><th class="num">Motion</th><th class="num">Detections</th><th class="num">Kept</th>
-    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Hailo only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
+    <th class="num">Rejected</th><th class="num">Not checked</th><th class="num">Edge only</th><th class="num">Kept %</th><th class="num">Alerts</th><th class="num">Correct</th><th class="num">False alarm</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
     Object.entries(d.funnel).map(([c, x]) => `<tr><td>${esc(camNameAny(c))}</td><td class="num">${x.motion.toLocaleString()}</td><td class="num">${x.hailo.toLocaleString()}</td>
       <td class="num">${x.real}</td><td class="num">${x.rejected}</td><td class="num">${x.unverified}</td><td class="num">${x.hailo_only}</td><td class="num">${pct(x.real, x.real + x.rejected)}</td>
       <td class="num">${x.alerts}</td><td class="num">${x.correct}</td><td class="num">${x.false_alarm}</td><td class="num">${usd(x.cost)}</td>
@@ -1521,10 +1521,10 @@ async function loadAnalytics() {
     ". " + c.note + ". With the cloud off, the only spend is the sample checks.";
   const E = d.effectiveness, cl = E.cloud, ha = E.hailo, g = (o, k) => o[k] || 0;
   const marked = (k, n) => n ? share(k, n) : `<span class="muted">no marks yet</span>`;
-  $("#a-cmp").innerHTML = `<tr><th></th><th class="num">Cloud on</th><th class="num">Cloud off (Hailo only)</th></tr>
+  $("#a-cmp").innerHTML = `<tr><th></th><th class="num">Cloud on</th><th class="num">Cloud off (edge only)</th></tr>
     <tr><td>Detections</td><td class="num">${g(cl, "events").toLocaleString()}</td><td class="num">${g(ha, "events").toLocaleString()}</td></tr>
     <tr><td>Alerts sent</td><td class="num">${g(cl, "alerts").toLocaleString()}</td><td class="num">${g(ha, "alerts").toLocaleString()}</td></tr>
-    <tr><td>Hailo right, by the model<br><span class="muted" style="font-size:12.5px">real ÷ checked (cloud off: sample checks)</span></td>
+    <tr><td>Edge right, by the model<br><span class="muted" style="font-size:12.5px">real ÷ checked (cloud off: sample checks)</span></td>
       <td class="num">${share(g(cl, "real"), g(cl, "checked"))}</td><td class="num">${share(g(ha, "shadow_real"), g(ha, "shadow"))}</td></tr>
     <tr><td>Right, by your marks<br><span class="muted" style="font-size:12.5px">correct ÷ marked, on what was kept or alerted</span></td>
       <td class="num">${marked(g(cl, "real_correct"), g(cl, "real_correct") + g(cl, "real_false_alarm"))}</td>
@@ -1534,12 +1534,12 @@ async function loadAnalytics() {
     <tr><td>Not checked (budget, API down)</td><td class="num">${g(cl, "unverified").toLocaleString()}</td><td class="num muted">n/a</td></tr>
     <tr><td>Cost</td><td class="num">${usd(g(cl, "cost"))}</td><td class="num">${usd(g(ha, "cost"))}</td></tr>`;
   const labs = E.labels.filter(x => x.events);
-  $("#a-cmp-labels").innerHTML = `<tr><th>Hailo label</th><th>Mode</th><th class="num">Detections</th><th class="num">Hailo right, by the model</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
+  $("#a-cmp-labels").innerHTML = `<tr><th>Edge label</th><th>Mode</th><th class="num">Detections</th><th class="num">Edge right, by the model</th><th class="num">Cost</th><th class="num">Per detection</th></tr>` +
     (labs.length ? labs.map(x => `<tr><td>${esc(x.label)}</td><td>${x.mode === "cloud" ? "cloud on" : "cloud off (sampled)"}</td>
       <td class="num">${x.events.toLocaleString()}</td><td class="num">${share(x.real || 0, x.checked || 0)}</td>
       <td class="num">${usd(x.cost || 0)}</td><td class="num">${x.mode === "cloud" ? usd((x.cost || 0) / x.events) : "–"}</td></tr>`).join("")
       : `<tr><td colspan="6" class="muted">No detections in this range.</td></tr>`);
-  $("#a-note").textContent = Object.keys(d.labels).length ? "Hailo labels: " + Object.entries(d.labels).slice(0, 6).map(([k, v]) => `${k} ${v.toLocaleString()}`).join(", ") : "";
+  $("#a-note").textContent = Object.keys(d.labels).length ? "Edge labels: " + Object.entries(d.labels).slice(0, 6).map(([k, v]) => `${k} ${v.toLocaleString()}`).join(", ") : "";
 }
 ["a-range", "a-camera"].forEach(id => $("#" + id).onchange = loadAnalytics);
 
@@ -1547,10 +1547,10 @@ async function loadAnalytics() {
 let CLOUD = null;
 function drawCloud() {
   const c = CLOUD, on = $("#c-on").checked;
-  $("#c-on-l").textContent = on ? "Cloud verification is on" : "Cloud verification is off: Hailo only";
+  $("#c-on-l").textContent = on ? "Cloud verification is on" : "Cloud verification is off: edge detection only";
   $("#c-explain").textContent = on
-    ? "Every Hailo detection is checked by the cloud vision model before it can alert; rejected ones are dropped. Costs money per check (capped per day)."
-    : "Hailo detections alert on their own (rules match on the Hailo's label and score), so expect more false alarms and no spend. Compare the two modes below.";
+    ? "Every edge detection is checked by the cloud vision model before it can alert; rejected ones are dropped. Costs money per check (capped per day)."
+    : "Edge detections alert on their own (rules match on the edge detector's label and score), so expect more false alarms and no spend. Compare the two modes below.";
   $("#c-pct").disabled = on;
   const a = c.applied;
   const pending = a && (a.enabled !== c.enabled || a.sample_pct !== c.sample_pct);
@@ -1565,7 +1565,7 @@ async function loadCloud() {
 $("#c-on").onchange = drawCloud;
 $("#c-save").onclick = async () => {
   const on = $("#c-on").checked;
-  if (!on && !confirm("Turn cloud verification off? Hailo detections will alert without a check, so expect more false alarms.")) return;
+  if (!on && !confirm("Turn cloud verification off? Edge detections will alert without a check, so expect more false alarms.")) return;
   try {
     const r = await api("api/cloud", {method: "PUT", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({enabled: on, sample_pct: +$("#c-pct").value || 0})});
@@ -1604,7 +1604,7 @@ function ruleCard(r, i) {
       Also alert when the model couldn't check (budget used, API down)</label>
       <label><input type="checkbox" data-k="include_others" ${r.include_others ? "checked" : ""}>
       Also alert when the model sees these elsewhere in the frame (e.g. dogs beside a person)</label></div>
-    ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on Hailo-only or unchecked events.</div>` : ""}
+    ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on edge-only or unchecked events.</div>` : ""}
     ${r.watch_for ? `<div class="model-note">Alerts when it arrives: not again while the camera keeps seeing it (a parked van), only after it's been gone for the time above.</div>` : ""}`;
   el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
   return el;

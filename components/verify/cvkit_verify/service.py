@@ -461,9 +461,9 @@ class Verifier:
             # "Delivery: white van with green markings, Parking": the rule says what it means, the model what it saw
             title = f"{rule.name}: {(v.detail or v.description or matched[0]).rstrip('.')}, {', '.join(shown)}"
         else:
-            title = f"cvkit {rep['site']}: {what} on {', '.join(shown)}" + {"verified": "", "hailo": " (Hailo only)"}.get(status, " (unverified)")
+            title = f"cvkit {rep['site']}: {what} on {', '.join(shown)}" + {"verified": "", "hailo": " (edge only)"}.get(status, " (unverified)")
         text = (v.description if (v and v.ok) else
-                f"Hailo saw {rep['label']} ({conf:.0%})" if hailo else f"Tier 1 saw {rep['label']} ({reason})")
+                f"Edge detector saw {rep['label']} ({conf:.0%})" if hailo else f"Tier 1 saw {rep['label']} ({reason})")
         local = dt.datetime.fromisoformat(rep["ts"]).astimezone(self.alerter.tz).strftime("%H:%M:%S")
         text = f"{local} {text}"
         alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": rep["site"], "cameras": cams, "camera_names": shown,

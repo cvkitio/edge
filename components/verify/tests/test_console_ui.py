@@ -308,7 +308,7 @@ def test_analytics_cloud_switch_and_cost(server, page):
     page.wait_for_selector("#a-stats .stat")
     page.wait_for_selector("#a-cost-stats .stat")
     assert "Per detection" in page.locator("#a-cost-stats").inner_text()
-    assert "Hailo right" in page.locator("#a-cmp").inner_text()
+    assert "Edge right" in page.locator("#a-cmp").inner_text()
     page.wait_for_function("document.querySelector('#c-status').textContent.length > 0")
     page.uncheck("#c-on")
     page.fill("#c-pct", "10")
@@ -375,7 +375,7 @@ def test_reviewer_sees_events_of_its_site_only_and_can_mark(site_server, page):
     page.wait_for_selector(".ev")
     assert page.locator(".ev").count() == 2                               # the other site's event isn't shown
     assert page.locator("#role-badge").is_visible()
-    assert "Detected" in page.locator("#ev-grid").inner_text()
+    assert "Edge only" in page.locator("#ev-grid").inner_text()
     page.locator(".ev", has_text="Parking area").click()
     page.wait_for_selector("#dlg[open]")
     assert "edge detector only" in page.locator("#d-kv").inner_text()
