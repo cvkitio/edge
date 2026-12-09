@@ -89,6 +89,8 @@ RUN case "$TARGETARCH" in amd64) S=$NATS_SHA256_amd64;; arm64) S=$NATS_SHA256_ar
 
 # ---- runtime --------------------------------------------------------------------------------------------
 FROM ${DEBIAN}
+LABEL org.opencontainers.image.source="https://github.com/cvkitio/edge" \
+      org.opencontainers.image.description="cvkit-detect: camera object detection to NATS JetStream"
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 CVKIT_EMD_INSPECTOR=/opt/cvkit/lib/libemd_inspector.so \
     GST_PLUGIN_PATH=/opt/cvkit/gst/lib/gstreamer-1.0:/opt/cvkit/gst/plugins
 RUN apt-get update && apt-get install -y --no-install-recommends \

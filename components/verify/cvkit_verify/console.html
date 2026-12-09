@@ -164,16 +164,111 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 #d-clip-note { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; font-size: 13px; color: #fff;
   background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
 #d-clip-note:empty { display: none; }
-.zoom-dlg { width: auto; max-width: min(1000px, calc(100vw - 24px)); }
-.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; justify-items: center; }
-.zoom #d-zoom-note { font-size: 13px; max-width: 70ch; justify-self: stretch; }
-.zoom img { max-width: 100%; max-height: calc(100vh - 160px); object-fit: contain; image-rendering: auto; border-radius: 8px; background: #000; }
+.vwrap { position: relative; }
+.pbar { background: #111418; color: #e8eaee; padding: 6px 8px 8px; display: grid; gap: 6px; user-select: none; }
+.ptrack { position: relative; height: 22px; cursor: pointer; touch-action: none; }
+.ptrack .rail { position: absolute; left: 0; right: 0; top: 9px; height: 4px; border-radius: 2px; background: #3a4048; }
+.ptrack .fill { position: absolute; left: 0; top: 9px; height: 4px; border-radius: 2px; background: var(--accent); }
+.ptrack .tick { position: absolute; top: 6px; width: 1px; height: 10px; background: #6b7380; }
+.ptrack .ev { position: absolute; top: 2px; width: 3px; height: 18px; margin-left: -1px; border-radius: 2px; background: #ff5a4f; }
+.ptrack .head { position: absolute; top: 3px; width: 12px; height: 16px; margin-left: -6px; border-radius: 4px; background: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.ptrack .hover { position: absolute; bottom: 24px; transform: translateX(-50%); background: #fff; color: #111; font: 500 12px "IBM Plex Mono", monospace; padding: 2px 6px; border-radius: 4px; white-space: nowrap; pointer-events: none; }
+.prow { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.prow button, .prow select { background: #232830; color: #e8eaee; border: 1px solid #3a4048; border-radius: 6px; height: 30px; min-width: 32px; padding: 0 8px; font: 500 13px system-ui, sans-serif; cursor: pointer; }
+.prow button:hover { background: #2e353f; } .prow button:focus-visible, .prow select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.prow .ptime { font: 500 12.5px "IBM Plex Mono", monospace; color: #cfd4db; padding: 0 6px; white-space: nowrap; }
+.prow .sp { flex: 1; }
+.jog { position: relative; width: 150px; height: 30px; border-radius: 6px; cursor: ew-resize; touch-action: none; border: 1px solid #3a4048;
+  background: repeating-linear-gradient(90deg, #2a3038 0 5px, #1a1e24 5px 10px); background-position-x: var(--jog, 0px); }
+.jog::after { content: "jog"; position: absolute; inset: 0; display: grid; place-items: center; font: 600 10.5px system-ui; letter-spacing: .12em; text-transform: uppercase; color: #9aa1ad; pointer-events: none; }
+.psel { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.psel .box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.45); outline: 1px solid #000; }
+.psel .hint { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.7); color: #fff; font-size: 13px; padding: 4px 8px; border-radius: 6px; pointer-events: none; }
+.zoom-dlg { width: min(1100px, calc(100vw - 24px)); max-width: none; }
+.zoom { display: grid; gap: 10px; padding: 48px 16px 16px; }
+.zoom #d-zoom-note { font-size: 13px; max-width: 80ch; }
+.zoom .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.zoom .pair[hidden] { display: none; }
+.zoom figure { margin: 0; display: grid; gap: 6px; min-width: 0; }
+.zoom figcaption { font-size: 13px; color: var(--ink-2); } .zoom figcaption b { color: var(--ink); font-weight: 600; }
+.zoom img { width: 100%; max-height: calc(100vh - 200px); object-fit: contain; border-radius: 8px; background: #000; }
+.zoom #d-zoom-box { image-rendering: pixelated; }
+@media (max-width: 640px) { .zoom .pair { grid-template-columns: 1fr; } }
 .dbg td { padding: 6px 8px; font-size: 13.5px; } .dbg td.when { white-space: nowrap; font-family: "IBM Plex Mono", monospace; color: var(--ink-3); }
 .dbg .k { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
 .dbg .k.event { background: var(--good-bg); color: var(--good); } .dbg .k.track { background: var(--warn-bg); color: var(--warn); }
 .dbg .k.gate { background: var(--info-bg); color: var(--accent); }
 #dbg-dlg { width: min(900px, 96vw); }
 .big-live { width: 100%; display: block; background: #000; }
+.adm-form { padding: 14px; display: grid; gap: 12px; }
+.adm-form .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.adm-form label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.adm-form .hint { font-size: 12px; color: var(--ink-3); }
+.adm-form .checks { display: flex; gap: 12px; flex-wrap: wrap; }
+.adm-form .checks label { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 14px; }
+.gen { display: grid; gap: 10px; }
+.gen .blk { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.gen .blk-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px;
+  background: var(--surface-2); font-size: 13px; font-weight: 600; }
+.gen pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.45 "IBM Plex Mono", ui-monospace, monospace;
+  white-space: pre; background: var(--surface); }
+.adm-form [hidden], nav button[hidden], #signout[hidden] { display: none !important; }
+.lab-ed td { background: var(--surface-2); }
+.lab-ed .checks { display: flex; gap: 10px 14px; flex-wrap: wrap; margin: 6px 0; }
+.lab-ed .checks label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+.chip { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); margin: 1px 2px 1px 0; }
+.confirm-row td { background: var(--warn-bg); }
+/* ---- guard view: every camera on one screen, latest event first */
+#guard .gbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+#guard .gclock { margin-left: auto; font: 500 20px "IBM Plex Mono", ui-monospace, monospace; }
+.gwall { display: grid; gap: 6px; grid-auto-flow: dense; }
+.gtile { position: relative; background: #000; border-radius: 6px; overflow: hidden; aspect-ratio: 16/9; cursor: zoom-in;
+  outline: 2px solid transparent; transition: outline-color .3s; }
+.gtile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.gtile .none { position: absolute; inset: 0; display: grid; place-items: center; color: #9aa1ad; font-size: 13px; text-align: center; padding: 8px; }
+.gtile .glabel { position: absolute; left: 0; right: 0; top: 0; display: flex; gap: 8px; align-items: center; padding: 4px 8px;
+  background: linear-gradient(rgba(0,0,0,.72), rgba(0,0,0,0)); color: #fff; font-size: 13px; text-shadow: 0 1px 2px #000; }
+.gtile .glabel .gname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gtile .glabel .gsite { opacity: .75; font-size: 12px; }
+.gtile .gtime { position: absolute; right: 6px; bottom: 6px; font: 11.5px "IBM Plex Mono", ui-monospace, monospace; color: #fff;
+  background: rgba(0,0,0,.55); padding: 1px 6px; border-radius: 5px; }
+.gtile .gev { position: absolute; left: 6px; bottom: 6px; font-size: 12.5px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55);
+  padding: 2px 7px; border-radius: 5px; }
+.gtile.hot { outline-color: #ff4d3d; }
+.gtile.hot .gev { background: #d4352a; }
+.gtile.big { grid-column: span 2; grid-row: span 2; }
+.gtile.gnew { animation: gnew 1.2s ease-out; } @keyframes gnew { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
+body.kiosk header { display: none; }
+body.kiosk main { max-width: none; padding: 6px; }
+#guard:fullscreen { background: #000; padding: 6px; overflow: auto; }
+#guard:fullscreen .gbar { color: #e8eaee; }
+
+.site-cams { display: flex; gap: 4px; flex-wrap: wrap; }
+.subtabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line, #ddd); margin: 0 0 14px; }
+.subtabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; font: inherit;
+  color: var(--ink-2); cursor: pointer; margin-bottom: -1px; }
+.subtabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent, #1168bd); font-weight: 600; }
+.adm-panel > h2:first-child { margin-top: 0; }
+.subj { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.subj .refs { display: flex; gap: 6px; flex-wrap: wrap; }
+.subj .refs figure { margin: 0; position: relative; }
+.subj .refs img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; display: block; background: var(--surface-2); }
+.subj .refs button { position: absolute; top: 2px; right: 2px; padding: 0 6px; font-size: 12px; line-height: 18px; }
+.tags { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; margin: 4px 0; }
+.tag { display: inline-flex; gap: 4px; align-items: center; font-size: 12.5px; padding: 1px 4px 1px 8px; border-radius: 999px; background: var(--surface-2); }
+.tag button { border: 0; background: none; cursor: pointer; color: var(--ink-2); font-size: 13px; padding: 0 3px; }
+.tag.subject { background: var(--accent-bg, #e3eefb); }
+.assist { display: grid; gap: 8px; margin-bottom: 14px; }
+.assist textarea { width: 100%; }
+.rule .model-note { font-size: 12.5px; color: var(--ink-2); }
+.pill.quiet { background: var(--surface-2); color: var(--ink-2); }
+/* drawing a box around a regular on the event's snapshot */
+.draw-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.draw-layer[hidden] { display: none; }
+.draw-box { position: absolute; border: 2px solid #3fb6ff; background: rgba(63,182,255,.15); box-shadow: 0 0 0 1px rgba(0,0,0,.5); pointer-events: none; }
+.draw-box[hidden] { display: none; }
+.draw-hint { position: absolute; left: 8px; top: 8px; background: rgba(10,12,16,.75); color: #fff; font-size: 12.5px; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
+.suppressed { font-size: 13px; background: var(--surface-2); border-radius: 8px; padding: 6px 10px; }
 </style>
 </head>
 <body>
@@ -183,12 +278,15 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
       <button role="tab" data-tab="cameras">Cameras</button>
+      <button role="tab" data-tab="guard" title="Every camera on one screen, latest event first">Guard</button>
       <button role="tab" data-tab="analytics">Analytics</button>
       <button role="tab" data-tab="rules">Watch rules</button>
-      <button role="tab" data-tab="storage">Storage</button>
       <button role="tab" data-tab="health">Health</button>
+      <button role="tab" data-tab="admin" class="owner-only" hidden>Admin</button>
     </nav>
     <select id="site" class="site-pick" aria-label="Site"><option value="">All sites</option></select>
+    <form method="post" action="auth/logout" id="signout" class="row" hidden style="gap:8px;margin:0">
+      <span class="muted" id="who" style="font-size:13px"></span><button class="btn" style="padding:4px 10px;font-size:13px">Sign out</button></form>
   </div>
 </header>
 <main>
@@ -209,6 +307,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
         <option value="">Reviewed or not</option><option value="none">Not reviewed</option>
         <option value="false_alarm">Marked false alarm</option><option value="correct">Marked correct</option>
       </select>
+      <input id="f-tag" type="search" aria-label="Tag or name" placeholder="Tag, name or kind" style="width:150px">
       <input id="f-day" type="date" aria-label="Day">
       <span class="muted" id="ev-count"></span> <span class="muted" id="ev-live" style="font-size:13px"></span>
     </div>
@@ -220,6 +319,25 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <div class="filters"><span class="muted" id="cam-note">Stills refresh every 5 s while this tab is open. They're decoded on the edge
       box only when someone is looking.</span></div>
     <div class="cams" id="cam-grid"></div>
+  </section>
+
+  <section id="guard" hidden>
+    <div class="gbar">
+      <button class="btn primary" id="g-full">Full screen</button>
+      <label class="muted" style="font-size:13px">Show
+        <select id="g-mode" aria-label="Show"><option value="cams">Every camera, live</option><option value="events">The latest events</option></select></label>
+      <label class="muted" style="font-size:13px" id="g-n-wrap" hidden>How many
+        <select id="g-n" aria-label="How many events"><option>12</option><option selected>24</option><option>48</option></select></label>
+      <label class="muted" style="font-size:13px">Events that count
+        <select id="g-which" aria-label="Events that count"><option value="notrejected">Real or detected (not rejected)</option>
+          <option value="real">Real and alerted only</option><option value="alert">Alerts only</option><option value="all">Every detection</option></select></label>
+      <label class="muted" style="font-size:13px">Highlight for
+        <select id="g-hot" aria-label="Highlight for"><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select></label>
+      <label class="muted" style="font-size:13px"><input type="checkbox" id="g-big" checked> Enlarge the latest</label>
+      <span class="muted" id="g-note" style="font-size:13px"></span>
+      <span class="gclock" id="g-clock"></span>
+    </div>
+    <div class="gwall" id="g-wall"></div>
   </section>
 
   <section id="analytics" hidden>
@@ -247,6 +365,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <div class="stats" id="a-stats"></div>
     <div class="stack">
       <div class="chart" id="a-main"></div>
+      <div class="chart" id="a-seen"></div>
       <div class="chart" id="a-motion"></div>
       <h2 style="margin:6px 0 0">Cloud cost</h2>
       <div class="stats" id="a-cost-stats" style="margin:0"></div>
@@ -274,6 +393,14 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       matches it. The first matching rule wins; cooldown is per rule and camera group. cvkit-verify picks up changes within a minute.
       With cloud verification off (Analytics tab), rules match the edge detector's label and its score stands in for the confidence.
       <span id="rules-ro" hidden><br>This console is <span id="rules-ro-kind">review-only</span>: you can see the rules but not change them.</span></div>
+    <div class="card assist owner-only" id="rule-assist">
+      <label for="assist-text" style="font-weight:600">Describe a rule in your own words</label>
+      <textarea id="assist-text" rows="2" placeholder="e.g. Alert me when there's a possum or a forest raven on the back deck after dark, but not for our dogs Bella and Max"></textarea>
+      <div class="row"><button class="btn" id="assist-go">Draft the rules</button>
+        <span class="muted" id="assist-msg" style="font-size:13px"></span></div>
+      <div class="muted" style="font-size:12.5px">A language model turns this into rule edits below. Nothing is saved until you check them and press
+        Save rules. AI assistants can make the same changes over MCP at <code>/api/mcp</code>.</div>
+    </div>
     <div class="stack" id="rule-list"></div>
     <div class="row" style="margin-top:12px">
       <button class="btn owner-only" id="rule-add">Add rule</button>
@@ -282,7 +409,23 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     </div>
   </section>
 
-  <section id="storage" hidden>
+  <section id="health" hidden>
+    <h2>Cameras</h2>
+    <p class="muted" id="h-seen-sum"></p>
+    <div class="card scroll"><table id="h-seen"></table></div>
+    <div id="h-leafs-wrap"><h2>Edge links</h2>
+    <div class="card scroll"><table id="h-leafs"></table></div></div>
+    <h2>Detection queue</h2>
+    <p class="muted">Cameras waiting for a detector keep their frames and are checked in turn, a little late. Frames are
+      skipped only when a camera's backlog fills (20 s by default): that is the "skipped" column.</p>
+    <div class="card scroll"><table id="h-queue"></table></div>
+    <h2>emd agents</h2>
+    <div class="card scroll"><table id="h-agents"></table></div>
+    <h2>Events per camera</h2>
+    <div class="card scroll"><table id="h-cams"></table></div>
+    <details style="margin-top:10px"><summary class="muted" id="h-stale-sum"></summary>
+      <div class="card scroll" style="margin-top:8px"><table id="h-stale"></table></div></details>
+    <h2>Storage</h2>
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
       <span class="muted" id="st-checked"></span>
       <button class="btn reviewer-up" id="st-refresh">Check now</button>
@@ -291,17 +434,79 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <p class="muted" style="font-size:13px">Streams drop their oldest data at their age or size limit, so they level off rather
       than fill up: "levels off at" is the growth rate times the age limit. Clip folders and disks don't, so they show days left.
       Anything over <span id="st-warn"></span>% sends one alert a day.</p>
+
   </section>
 
-  <section id="health" hidden>
-    <div id="h-leafs-wrap"><h2>Edge links</h2>
-    <div class="card scroll"><table id="h-leafs"></table></div></div>
-    <h2>emd agents</h2>
-    <div class="card scroll"><table id="h-agents"></table></div>
-    <h2>Cameras (edge detector)</h2>
-    <div class="card scroll"><table id="h-cams"></table></div>
-    <details style="margin-top:10px"><summary class="muted" id="h-stale-sum"></summary>
-      <div class="card scroll" style="margin-top:8px"><table id="h-stale"></table></div></details>
+  <section id="admin" hidden>
+    <div class="subtabs" role="tablist" aria-label="Admin sections">
+      <button role="tab" data-adm="sites" aria-selected="true">Sites</button>
+      <button role="tab" data-adm="labels" aria-selected="false">Detection labels</button>
+      <button role="tab" data-adm="subjects" aria-selected="false">Known subjects</button>
+      <button role="tab" data-adm="add" aria-selected="false">Add a site</button>
+    </div>
+    <div class="adm-panel" id="adm-p-sites">
+    <h2>Sites</h2>
+    <p class="muted" id="adm-note" style="font-size:13px;margin:-4px 0 10px"></p>
+    <div class="card scroll"><table id="adm-sites"></table></div>
+    </div>
+    <div class="adm-panel" id="adm-p-labels" hidden>
+    <h2>Detection labels</h2>
+    <p class="muted" style="font-size:13px;margin:-4px 0 10px">What counts as a detection, for a whole site or one camera. The edge box
+      applies a change within seconds, without a restart. A camera uses its own list, else its site's, else the edge box's detect.toml.</p>
+    <div class="row" style="margin-bottom:10px"><label class="row" style="gap:6px">Site <select id="lab-site" aria-label="Site for labels"></select></label>
+      <span class="muted" id="lab-msg" style="font-size:13px"></span></div>
+    <div class="card scroll"><table id="lab-table"></table></div>
+    <p class="muted" style="font-size:13px">The edge detector knows broad classes (person, dog, cat, bird...). For anything finer, a
+      forest raven, a possum, one particular dog, keep the broad class here and say what you mean in a watch rule's
+      <em>Only when it is</em>, or tag examples under Known subjects.</p>
+    </div>
+    <div class="adm-panel" id="adm-p-subjects" hidden>
+    <h2>Known subjects</h2>
+    <p class="muted" style="font-size:13px;margin:-4px 0 10px">People, pets and vehicles that belong at a site. Open an event, then
+      <strong>This is...</strong> to name what's in the box: its picture is kept here, and the cloud check compares new detections
+      against these pictures, so events say who it was and rules can alert on a named subject or on anyone or anything unknown.
+      Up to 4 pictures each; pictures from different cameras and times of day work best.</p>
+    <div class="row" style="margin-bottom:10px"><label class="row" style="gap:6px">Site <select id="subj-site" aria-label="Site for known subjects"></select></label>
+      <span class="muted" id="subj-msg" style="font-size:13px"></span></div>
+    <div class="stack" id="subj-list"></div>
+    </div>
+    <div class="adm-panel" id="adm-p-add" hidden>
+    <h2>Add a site</h2>
+    <form class="card adm-form" id="adm-form" autocomplete="off">
+      <div class="banner">Fill this in to get the new site's files, ready to copy. <strong>Add to the hub</strong> then does the hub's
+        side: it sources the site's events into the hub's <code id="adm-stream">DETECT</code> stream and adds the site to this list.
+        The edge box itself you set up by hand: docs/deployment/adding-a-site.md walks through it.</div>
+      <div class="fields">
+        <label>Site name<input name="name" required pattern="[A-Za-z0-9_-]{1,64}" placeholder="site-b">
+          <span class="hint">Letters, digits, - and _. It becomes part of the NATS subjects.</span></label>
+        <label>How it connects<select name="mode">
+          <option value="leaf">Its own box, linked to the hub (option b)</option>
+          <option value="beside">Beside the hub's detector (option a)</option></select>
+          <span class="hint">Option a only when the hub can reach the site's cameras.</span></label>
+        <label class="leaf-only">JetStream domain<input name="domain" pattern="[A-Za-z0-9_-]{1,64}" placeholder="same as the name"></label>
+        <label>Edge box name<input name="edge" pattern="[A-Za-z0-9_-]{1,64}" placeholder="site-b-edge"></label>
+        <label class="leaf-only">Hub leaf address<input name="hub" placeholder="hub.example:7422">
+          <span class="hint">Host and port the edge box dials. No password: that goes in leaf.env.</span></label>
+        <label class="beside-only" hidden>Hub NATS URL<input name="hub_nats" placeholder="nats://cvkit-detect-nats.cvkit-detect:4222"></label>
+        <label>Model<select name="backend"><option value="onnx">YOLOX-tiny on the CPU (Docker)</option>
+          <option value="hailo">Hailo (Pi 5 + AI HAT)</option></select></label>
+        <label>Docker image<input name="image"></label>
+      </div>
+      <div class="fields">
+        <label>Camera subnets<input name="cidrs" placeholder="10.0.20.0/24">
+          <span class="hint">Scanned at every start for Hikvision and Axis cameras. Separate several with commas.</span></label>
+        <label>Or a camera list<textarea name="cameras" rows="3" placeholder="gate rtsp://${CAMERA_USER}:${CAMERA_PASS}@10.0.20.11/Streaming/Channels/102"></textarea>
+          <span class="hint">One per line: name, then URL. Keep the login as ${CAMERA_USER}:${CAMERA_PASS}.</span></label>
+      </div>
+      <div><div style="font-size:13px;color:var(--ink-2);margin-bottom:4px">What to detect</div><div class="checks" id="adm-labels"></div></div>
+      <div class="row">
+        <button class="btn" type="button" id="adm-preview">Show the files</button>
+        <button class="btn primary" type="button" id="adm-add">Add to the hub</button>
+        <span class="muted" id="adm-msg" style="font-size:13px"></span>
+      </div>
+    </form>
+    <div class="gen" id="adm-gen" style="margin-top:12px"></div>
+    </div>
   </section>
 </main>
 
@@ -310,14 +515,33 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <div class="detail">
     <div class="media">
       <img id="d-img" alt="">
+      <div class="draw-layer" id="d-draw" hidden aria-label="Drag a box around the person or vehicle"><span class="draw-hint">Drag a box around them</span></div>
+      <div class="draw-box" id="d-draw-box" hidden></div>
       <button class="play" id="d-clip" aria-label="Play the clip" title="Play the clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>
-      <video id="d-video" controls playsinline hidden></video>
-      <div class="muted" id="d-clip-note"></div>
+      <div class="vwrap"><video id="d-video" playsinline hidden></video>
+      <div class="psel" id="p-sel" hidden><div class="hint">Drag a box around what you want to look at. Esc to cancel.</div><div class="box" hidden></div></div>
+      <div class="muted" id="d-clip-note"></div></div>
+      <div class="pbar" id="pbar" hidden>
+        <div class="ptrack" id="p-track" role="slider" tabindex="0" aria-label="Position in the clip"><div class="rail"></div><div class="fill"></div><div class="head"></div></div>
+        <div class="prow">
+          <button id="p-play" title="Play / pause (space)" aria-label="Play or pause">&#9654;</button>
+          <button id="p-kback" title="Previous keyframe ([)" aria-label="Previous keyframe">&#9198;</button>
+          <button id="p-fback" title="Back one frame (comma or left arrow)" aria-label="Back one frame">&#9664;|</button>
+          <button id="p-ffwd" title="Forward one frame (full stop or right arrow)" aria-label="Forward one frame">|&#9654;</button>
+          <button id="p-kfwd" title="Next keyframe (])" aria-label="Next keyframe">&#9197;</button>
+          <div class="jog" id="p-jog" title="Drag left or right to move frame by frame (or scroll over the video)" role="slider" aria-label="Jog"></div>
+          <select id="p-rate" title="Playback speed" aria-label="Playback speed"><option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+          <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
+          <span class="ptime" id="p-time"></span><span class="sp"></span>
+          <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
+        </div>
+      </div>
     </div>
     <div class="side">
       <div class="row" id="d-pills"></div>
       <div class="when" id="d-when"></div>
       <div id="d-desc"></div>
+      <div class="suppressed" id="d-suppressed" hidden></div>
       <dl class="kv" id="d-kv"></dl>
       <div class="row"><button class="btn reviewer-up" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
@@ -329,6 +553,23 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
           <button class="btn" data-mark="">Clear</button>
         </div>
         <textarea id="d-note" rows="2" placeholder="Note (optional)" style="width:100%;margin-top:8px"></textarea>
+        <div class="muted" style="font-size:13px;margin:8px 0 2px">Tags</div>
+        <div class="tags" id="d-tags"></div>
+        <div class="row"><input id="d-tag" placeholder="Add a tag: staff, delivery, forest raven..." maxlength="40" style="flex:1;min-width:160px" aria-label="Add a tag">
+          <button class="btn" id="d-tag-add">Add</button></div>
+        <div class="owner-only" style="margin-top:10px">
+          <div class="muted" style="font-size:13px;margin-bottom:4px">This is... <span style="font-size:12px">(keeps the box as a picture of a known subject;
+            an existing name adds another picture, e.g. at night)</span></div>
+          <div class="row"><input id="d-subj" list="subj-names" placeholder="Name: Sam, Bella, the red ute" maxlength="60" style="flex:1;min-width:140px" aria-label="Known subject name">
+            <select id="d-subj-kind" aria-label="Kind"><option value="">kind</option><option>person</option><option>animal</option><option>vehicle</option><option>bicycle</option></select></div>
+          <input id="d-subj-desc" placeholder="Describe them (optional): black labrador, red collar" maxlength="200" style="width:100%;margin-top:6px" aria-label="Description">
+          <div class="row" style="margin-top:6px"><button class="btn" id="d-draw-go" type="button">Draw a box on the picture</button>
+            <span class="muted" id="d-draw-note" style="font-size:12.5px">Uses the detector's box unless you draw one.</span></div>
+          <label style="display:flex;gap:6px;align-items:flex-start;margin-top:6px;font-size:14px"><input type="checkbox" id="d-subj-ignore" style="margin-top:3px">
+            <span>Don't alert for this one (a regular: my car, a neighbour's car, staff)</span></label>
+          <div class="row" style="margin-top:6px"><button class="btn" id="d-subj-save">Save as known subject</button></div>
+          <datalist id="subj-names"></datalist>
+        </div>
         <div class="muted" id="d-saved" style="font-size:13px"></div>
         <div class="muted" style="font-size:12.5px;margin-top:6px">Marks are kept with the event: filter on them here, see the false-alarm
           rate per camera under Analytics, and use them to tune rules and the monthly model benchmark.</div>
@@ -341,7 +582,12 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <button class="btn close" id="zoom-close" aria-label="Close">Close</button>
   <div class="zoom">
     <div class="muted" id="d-zoom-note"></div>
-    <img id="d-zoom-img" alt="Enlarged detection box" hidden>
+    <div class="pair" id="d-zoom-pair" hidden>
+      <figure><img id="d-zoom-box" alt="The detection box as the camera recorded it">
+        <figcaption><b>As recorded.</b> The camera's own pixels inside the box, just made bigger.</figcaption></figure>
+      <figure><img id="d-zoom-img" alt="The detection box after super-resolution">
+        <figcaption id="d-zoom-sr-cap"><b>Super-resolution.</b></figcaption></figure>
+    </div>
   </div>
 </div></dialog>
 
@@ -367,7 +613,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let TZ = "Australia/Hobart";
 // what this console lets you do (GET /api/me): role owner | reviewer | viewer (read-only); cloud = cvkit-verify runs here
-let ME = {role: "owner", cloud: true, leafs: true, events_from: "verified"};
+let ME = {role: "owner", cloud: true, leafs: true, events_from: "verified", admin: false};
 const RO = () => ME.role !== "owner";
 const fmtTime = iso => iso ? new Date(iso).toLocaleString("en-AU", {timeZone: TZ, day: "numeric", month: "short",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}) : "";
@@ -376,6 +622,7 @@ const ago = iso => { if (!iso) return "never"; const s = (Date.now() - new Date(
   return s < 90 ? Math.round(s) + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
 async function api(path, opts) {
   const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = "auth/login?next=" + encodeURIComponent(location.hash); throw new Error("signed out"); }
   if (!r.ok) throw new Error(await r.text() || r.statusText);
   return r.status === 204 ? null : r.json();
 }
@@ -388,8 +635,9 @@ function show(tab) {
   try { localStorage.setItem("cvkit-tab", tab); } catch (e) {}
   history.replaceState(null, "", "#" + tab);
   if (tab !== "cameras") stopCams();
+  if (tab !== "guard") stopGuard();
   if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
-  ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
+  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, health: loadHealth, admin: loadAdmin})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
@@ -420,6 +668,7 @@ function filters() {
   if (SITE()) p.set("site", SITE());
   for (const [k, id] of [["camera", "f-camera"], ["status", "f-status"], ["label", "f-label"], ["review", "f-review"]])
     if ($("#" + id).value) p.set(k, $("#" + id).value);
+  if ($("#f-tag").value.trim()) p.set("tag", $("#f-tag").value.trim());
   const day = $("#f-day").value;
   if (day) { p.set("since", new Date(day + "T00:00:00").toISOString()); p.set("until", new Date(day + "T23:59:59.999").toISOString()); }
   return p;
@@ -435,11 +684,32 @@ function card(e) {
       <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
         <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>
         ${e.review && e.review.mark ? `<span class="pill mark">${MARK[e.review.mark]}</span>` : ""}</div>
+      ${whoTags(e)}
       <div class="desc">${esc((e.verdict && e.verdict.description) || e.reason || "")}</div>
     </div>`;
   el.onclick = () => openEvent(e.event_id);
   el.onkeydown = ev => { if (ev.key === "Enter") openEvent(e.event_id); };
   return el;
+}
+// who or what the model recognised, plus the event's tags
+function whoTags(e) {
+  const v = e.verdict || {}, tags = (e.review && e.review.tags) || [];
+  const bits = [];
+  if (v.subject) bits.push(`<span class="tag subject" title="Recognised known subject">${esc(v.subject)}</span>`);
+  else if (v.detail) bits.push(`<span class="tag" title="What the model saw">${esc(v.detail)}</span>`);
+  if (e.suppressed && e.suppressed.by !== "cooldown") bits.push(`<span class="chip" title="${esc(suppressedText(e))}">not alerted</span>`);
+  tags.filter(x => x !== v.subject).forEach(x => bits.push(`<span class="chip">${esc(x)}</span>`));
+  return bits.length ? `<div class="tags">${bits.join("")}</div>` : "";
+}
+// why a real detection that matched a rule didn't alert (cvkit-verify's "suppressed")
+function suppressedText(e) {
+  const s = e.suppressed; if (!s) return "";
+  if (s.by === "subject") return `Matched: ${s.subject}, not alerted. ${s.subject} is a known subject set to "don't alert". ` +
+    `"Matched" means the vision model thinks it probably is ${s.subject}, from your pictures: it is not face or number-plate recognition.`;
+  if (s.by === "seen") return `Not alerted: "${s.rule}" already matched on this camera ${Math.round(s.since_s / 60)} min before ` +
+    `(still there, e.g. a parked van). It alerts again once the camera hasn't matched it for the rule's quiet time.`;
+  if (s.by === "cooldown") return `Not alerted: "${s.rule}" alerted for this camera group recently (cooldown).`;
+  return "";
 }
 async function loadEvents(reset) {
   if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
@@ -483,22 +753,34 @@ function startEventsLive() { clearInterval(evTimer); evTimer = setInterval(pollE
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollEvents(); });
 ["f-camera", "f-status", "f-label", "f-review", "f-day"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
 $("#ev-more").onclick = () => loadEvents(false);
+let tagTimer = null;
+$("#f-tag").oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => loadEvents(true), 350); };
 
+function alsoInView(o) {  // verdict.others: what the model saw elsewhere in the frame, e.g. "2 dogs"
+  if (!o) return "";
+  if (Array.isArray(o.kinds) && o.kinds.length) return o.kinds.join(", ");
+  return FAMILIES.filter(f => o[f] > 0).map(f => `${o[f]} ${f === "person" ? (o[f] === 1 ? "person" : "people") : f + (o[f] === 1 ? "" : "s")}`).join(", ");
+}
 let current = null;
 function openEvent(id) {
   const e = rows[id]; current = e;
   $("#d-img").src = "api/snapshot/" + encodeURIComponent(id);
   const v = e.verdict || {};
   $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
-    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "");
+    (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "") +
+    (e.suppressed && e.suppressed.by === "subject" ? `<span class="pill quiet">not alerted: ${esc(e.suppressed.subject)}</span>` : "");
   $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera_name || e.camera}`;
   $("#d-desc").textContent = v.description || e.reason || "";
+  $("#d-suppressed").textContent = suppressedText(e); $("#d-suppressed").hidden = !e.suppressed;
   const kv = [["Site", e.site], ["Tier 1 claim", `${e.claim.label} ${e.claim.confidence != null ? Math.round(e.claim.confidence * 100) + "%" : ""}`],
     ["Model verdict", e.real != null ? `${v.real ? "real" : "not real"}: ${v.label} (${Math.round((v.confidence || 0) * 100)}%)`
       : e.status === "hailo" ? `${e.reason === "cloud credit used up" ? "cloud credit used up" : "cloud off"}: the edge detector decided` : e.status === "edge" ? "not checked (edge detector only)" : "not checked"],
     ["Sample check", e.shadow ? (e.shadow.real == null ? "failed: " + (e.shadow.error || "") :
       `${e.shadow.real ? "real" : "not real"}: ${e.shadow.label} (${Math.round((e.shadow.confidence || 0) * 100)}%), ${e.shadow.description || ""}`) : ""],
-    ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
+    ["Recognised as", v.subject || ""], ["What it is", v.detail || ""],
+    ["Watch list", v.matches && v.matches.length ? "saw " + v.matches.join("; ") : v.checks ? "none of the rules' phrases" : ""],
+    ["Rule checks", v.checks ? Object.entries(v.checks).map(([k, x]) => `${k}: ${x ? "yes" : "no"}`).join(", ") : ""],
+    ["People", v.people], ["Also in view", alsoInView(v.others)], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
@@ -506,6 +788,9 @@ function openEvent(id) {
   showSnapshot(); $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
   $("#d-saved").textContent = e.review && e.review.mark ? `Marked ${MARK[e.review.mark].toLowerCase()} ${ago(e.review.at)}` : "";
+  drawTags(); $("#d-tag").value = ""; $("#d-subj").value = v.subject || ""; $("#d-subj-desc").value = ""; $("#d-subj-kind").value = "";
+  $("#d-subj-ignore").checked = false; stopDraw(true);
+  if (ME.role === "owner") loadSubjectNames(e.site);
   $("#dlg").showModal();
 }
 document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
@@ -519,34 +804,131 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
     if (old) old.replaceWith(card(current));
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 });
+// ---- tags and known subjects on an event
+function curTags() { return (current.review && current.review.tags) || []; }
+function drawTags() {
+  const ro = ME.role === "viewer";
+  $("#d-tags").innerHTML = curTags().map((x, i) => `<span class="tag">${esc(x)}${ro ? "" : `<button data-untag="${i}" aria-label="Remove tag ${esc(x)}">×</button>`}</span>`).join("")
+    || `<span class="muted" style="font-size:13px">none</span>`;
+  document.querySelectorAll("[data-untag]").forEach(b => b.onclick = () => saveTags(curTags().filter((_, i) => i !== +b.dataset.untag)));
+}
+async function saveTags(tags) {
+  const id = current.event_id, rv = current.review || {};
+  try {
+    const doc = await api(`api/events/${encodeURIComponent(id)}/review`, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({mark: rv.mark || "", note: $("#d-note").value, tags})});
+    current.review = doc && doc.at ? doc : null; drawTags(); $("#d-saved").textContent = "Tags saved";
+    const old = document.querySelector(`.ev[data-id="${CSS.escape(id)}"]`); if (old) old.replaceWith(card(current));
+  } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
+}
+function addTag() {
+  const x = $("#d-tag").value.trim().replace(/\s+/g, " ");
+  if (!x) return;
+  $("#d-tag").value = "";
+  if (!curTags().some(t => t.toLowerCase() === x.toLowerCase())) saveTags([...curTags(), x]);
+}
+$("#d-tag-add").onclick = addTag;
+$("#d-tag").onkeydown = ev => { if (ev.key === "Enter") { ev.preventDefault(); addTag(); } };
+let SUBJ = [];
+async function loadSubjectNames(site) {
+  try { SUBJ = (await api("api/subjects?site=" + encodeURIComponent(site))).subjects; } catch (e) { SUBJ = []; }
+  $("#subj-names").innerHTML = SUBJ.map(s => `<option value="${esc(s.name)}">${esc(s.kind)}${s.description ? ": " + esc(s.description) : ""}${s.ignore ? " (no alerts)" : ""}</option>`).join("");
+}
+// draw a box on the snapshot (fractions of the picture, so the server crops the stored full-size snapshot)
+let DRAWN = null, dragFrom = null;
+function stopDraw(clear) {
+  $("#d-draw").hidden = true; $("#d-draw-go").textContent = DRAWN && !clear ? "Draw again" : "Draw a box on the picture";
+  if (clear) { DRAWN = null; $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Uses the detector's box unless you draw one."; }
+  if (!$("#d-img").hidden && !DRAWN) $("#d-clip").hidden = false;   // the play button would sit on the box
+}
+function placeBox(b) {
+  const img = $("#d-img"), el = $("#d-draw-box");
+  Object.assign(el.style, {left: img.offsetLeft + b[0] * img.clientWidth + "px", top: img.offsetTop + b[1] * img.clientHeight + "px",
+    width: (b[2] - b[0]) * img.clientWidth + "px", height: (b[3] - b[1]) * img.clientHeight + "px"});
+  el.hidden = false;
+}
+function ptr(ev) {
+  const r = $("#d-img").getBoundingClientRect();
+  return [Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height))];
+}
+const boxOf = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+$("#d-draw-go").onclick = () => {
+  showSnapshot(); $("#d-clip").hidden = true; $("#d-draw").hidden = false;
+  $("#d-img").scrollIntoView({block: "nearest"});   // the button sits below the picture on a phone, beside it on a desk
+  $("#d-draw-note").textContent = "Drag on the picture around the person or vehicle.";
+};
+$("#d-draw").onpointerdown = ev => { ev.preventDefault(); $("#d-draw").setPointerCapture(ev.pointerId); dragFrom = ptr(ev); placeBox(boxOf(dragFrom, dragFrom)); };
+$("#d-draw").onpointermove = ev => { if (dragFrom) placeBox(boxOf(dragFrom, ptr(ev))); };
+$("#d-draw").onpointerup = ev => {
+  if (!dragFrom) return;
+  const b = boxOf(dragFrom, ptr(ev)); dragFrom = null;
+  if (b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01) { $("#d-draw-box").hidden = true; $("#d-draw-note").textContent = "Too small: drag around the whole of them."; return; }
+  DRAWN = b.map(x => Math.round(x * 10000) / 10000); placeBox(DRAWN); stopDraw(false);
+  $("#d-draw-note").textContent = "Your box is used for the picture.";
+};
+$("#d-subj-save").onclick = async () => {
+  const name = $("#d-subj").value.trim();
+  if (!name) { $("#d-saved").textContent = "Give the subject a name."; return; }
+  const body = {name};
+  if ($("#d-subj-kind").value) body.kind = $("#d-subj-kind").value;
+  if ($("#d-subj-desc").value.trim()) body.description = $("#d-subj-desc").value.trim();
+  if (DRAWN) body.bbox = DRAWN;
+  const known = SUBJ.find(s => s.name.toLowerCase() === name.toLowerCase());
+  if ($("#d-subj-ignore").checked || !known) body.ignore = $("#d-subj-ignore").checked;   // unticked leaves a known one as it was
+  try {
+    const d = await api(`api/events/${encodeURIComponent(current.event_id)}/subject`, {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    current.review = d.review; drawTags();
+    $("#d-saved").textContent = `Saved as ${d.subject.name} (${d.subject.refs.length} picture${d.subject.refs.length > 1 ? "s" : ""}). New detections are compared with it` +
+      (d.subject.ignore ? `; it won't alert when the model thinks it's ${d.subject.name}.` : ".");
+    stopDraw(true); loadSubjectNames(current.site);
+  } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
+};
 // the clip plays in the snapshot's place; showSnapshot puts the still back
 function showSnapshot() {
   const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
-  $("#d-img").hidden = false; $("#d-clip").hidden = false;
+  $("#d-img").hidden = false; $("#d-clip").hidden = false; playerReset();
 }
 const zoomDlg = $("#d-zoomed");
 function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
 $("#zoom-close").onclick = closeZoom;
-zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
+// a dialog closes from its backdrop only when the press started there too: a drag that ends past the edge of
+// the picture, jog or timeline must not count as a click on the backdrop
+function backdropClose(dlg, close) {
+  let downOn = null;
+  dlg.addEventListener("pointerdown", ev => { downOn = ev.target; });
+  dlg.addEventListener("click", ev => { if (ev.target === dlg && downOn === dlg) close(); downOn = null; });
+}
+// after a drag, swallow the click the browser fires on whatever is under the pointer when it is let go
+function eatNextClick() {
+  const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
+  window.addEventListener("click", eat, {capture: true, once: true});
+  setTimeout(() => window.removeEventListener("click", eat, {capture: true}), 300);
+}
+backdropClose(zoomDlg, closeZoom);
 $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
-  $("#d-zoom-img").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
+  $("#d-zoom-pair").hidden = true; $("#d-zoom-note").textContent = "Enlarging the detection box…";
   if (!zoomDlg.open) zoomDlg.showModal();
-  try {
+  const get = async q => {
     const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
     let r;
-    try { r = await fetch(`api/snapshot/${encodeURIComponent(id)}/zoom`, {signal: ctl.signal}); }
+    try { r = await fetch(`api/snapshot/${encodeURIComponent(id)}/zoom${q}`, {signal: ctl.signal}); }
     catch (e) { throw new Error(e.name === "AbortError" ? "took longer than 30 s; try again" : e.message); }
     finally { clearTimeout(timer); }
     if (!r.ok) throw new Error(await r.text());
-    const blob = await r.blob();
+    return [await r.blob(), r.headers.get("X-Zoom-Method") || "Enlarged"];
+  };
+  const show = (img, blob) => { if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(blob); };
+  try {
+    const [sr, how] = await get("");          // runs the model; the server caches both views
+    const [box] = await get("?view=box");
     if (current.event_id !== id) return;
-    const img = $("#d-zoom-img");
-    if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
-    img.src = URL.createObjectURL(blob); img.hidden = false;
-    $("#d-zoom-note").textContent = `${r.headers.get("X-Zoom-Method") || "Enlarged"} of the detection box. Super-resolution ` +
-      "makes it easier to look at, but it fills in plausible detail: don't treat fine detail as evidence.";
+    show($("#d-zoom-img"), sr); show($("#d-zoom-box"), box);
+    $("#d-zoom-sr-cap").innerHTML = `<b>Super-resolution</b> (${esc(how)}). Easier to look at, but it fills in plausible detail.`;
+    $("#d-zoom-pair").hidden = false;
+    $("#d-zoom-note").textContent = "Only what is inside the detection box. Not always better: if the two disagree, trust the left one.";
   } catch (err) { if (current.event_id === id) $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };
@@ -563,15 +945,171 @@ $("#d-clip").onclick = () => {
   };
   $("#d-img").hidden = true; $("#d-clip").hidden = true;
   v.src = `api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
+  playerOpen(id);
 };
+// ---- clip player: frame-accurate seek, jog, zoom a region of a paused frame
+// Clip frames are stamped with their real arrival times (unevenly spaced), so stepping uses the clip's own frame
+// table from api/events/<id>/clip/frames rather than a fixed 1/fps; without it, steps fall back to 0.1 s.
+const P = {id: null, times: null, keys: [], start: null, ev: null, drag: false};
+const pv = () => $("#d-video");
+function playerReset() {
+  Object.assign(P, {id: null, times: null, keys: [], start: null, ev: null, drag: false});
+  $("#pbar").hidden = true; $("#p-sel").hidden = true;
+  $("#p-track").querySelectorAll(".tick,.ev,.hover").forEach(e => e.remove());
+}
+async function playerOpen(id) {
+  playerReset(); P.id = id; $("#pbar").hidden = false; $("#p-rate").value = "1"; pv().playbackRate = 1;
+  playerUpdate();
+  try {
+    const r = await fetch(`api/events/${encodeURIComponent(id)}/clip/frames`);
+    if (!r.ok || P.id !== id) return;
+    const f = await r.json();
+    if (P.id !== id) return;
+    P.times = f.times && f.times.length ? f.times : null; P.keys = f.keys || []; P.start = f.start;
+    const t = current && current.ts ? new Date(current.ts).getTime() / 1000 : null;
+    if (t && P.start) P.ev = t - P.start;
+    playerMarks(); playerUpdate();
+  } catch (e) { /* stepping falls back to 0.1 s */ }
+}
+const pdur = () => { const v = pv(); return isFinite(v.duration) && v.duration > 0 ? v.duration : (P.times ? P.times[P.times.length - 1] + 0.1 : 0); };
+function pidx(t) {          // the frame on screen at time t: the last one that starts at or before t
+  const a = P.times; if (!a) return -1;
+  let lo = 0, hi = a.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (a[m] <= t + 0.004) lo = m; else hi = m - 1; }
+  return lo;
+}
+function pgo(i) {
+  const v = pv(), a = P.times; v.pause();
+  if (!a) { v.currentTime = Math.max(0, Math.min(pdur(), v.currentTime + i * 0.1)); return; }
+  i = Math.max(0, Math.min(a.length - 1, i));
+  const next = i + 1 < a.length ? a[i + 1] : a[i] + 0.1;
+  v.currentTime = Math.min(a[i] + 0.003, (a[i] + next) / 2);   // just inside the frame, so the browser shows that one
+  playerUpdate(i);
+}
+const pstep = n => { const a = P.times; if (!a) return pgo(n); pgo(pidx(pv().currentTime) + n); };
+function pkey(dir) {
+  const a = P.times; if (!a || !P.keys.length) return pv().currentTime += dir;
+  const i = pidx(pv().currentTime);
+  const k = dir > 0 ? P.keys.find(x => x > i) : [...P.keys].reverse().find(x => x < i);
+  if (k !== undefined) pgo(k);
+}
+function pseekT(t) { const v = pv(); t = Math.max(0, Math.min(pdur(), t)); if (P.times) pgo(pidx(t)); else v.currentTime = t; }
+const pclock = s => P.start ? new Date((P.start + s) * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) + "." + Math.floor(((P.start + s) % 1) * 10) : s.toFixed(2) + " s";
+function playerMarks() {
+  const tr = $("#p-track"), d = pdur(); if (!d) return;
+  tr.querySelectorAll(".tick,.ev").forEach(e => e.remove());
+  if (P.times) for (const k of P.keys) { const e = document.createElement("div"); e.className = "tick"; e.style.left = (P.times[k] / d * 100) + "%"; tr.insertBefore(e, tr.querySelector(".head")); }
+  if (P.ev !== null && P.ev >= 0 && P.ev <= d) { const e = document.createElement("div"); e.className = "ev"; e.title = "Detection"; e.style.left = (P.ev / d * 100) + "%"; tr.insertBefore(e, tr.querySelector(".head")); }
+}
+function playerUpdate(i) {
+  const v = pv(), d = pdur(), t = v.currentTime || 0, pct = d ? Math.min(100, t / d * 100) : 0;
+  $("#p-track .fill").style.width = pct + "%"; $("#p-track .head").style.left = pct + "%";
+  $("#p-track").setAttribute("aria-valuetext", pclock(t));
+  if (i === undefined) i = pidx(t);
+  const ft = P.times && i >= 0 ? P.times[i] : t;
+  $("#p-time").textContent = pclock(ft) + (P.times ? `  ·  frame ${i + 1}/${P.times.length}` + (P.keys.includes(i) ? " (key)" : "") : "") +
+    (P.ev !== null ? `  ·  ${ft - P.ev >= 0 ? "+" : "−"}${Math.abs(ft - P.ev).toFixed(1)} s from detection` : "");
+  $("#p-play").innerHTML = v.paused ? "&#9654;" : "&#10074;&#10074;";
+}
+(() => {
+  const v = pv();
+  ["timeupdate", "seeked", "play", "pause", "loadedmetadata", "durationchange"].forEach(n => v.addEventListener(n, () => { if (P.id) { playerUpdate(); if (n !== "timeupdate" && n !== "seeked") playerMarks(); } }));
+  if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) {
+    const tick = (now, m) => { if (P.id) playerUpdate(pidx(m.mediaTime)); v.requestVideoFrameCallback(tick); };
+    v.requestVideoFrameCallback(tick);
+  }
+  v.addEventListener("click", () => { if (!$("#p-sel").hidden) return; v.paused ? v.play().catch(() => {}) : v.pause(); });
+  v.addEventListener("wheel", ev => { if (!P.id) return; ev.preventDefault(); pstep(ev.deltaY > 0 || ev.deltaX > 0 ? 1 : -1); }, {passive: false});
+  $("#p-play").onclick = () => v.paused ? v.play().catch(() => {}) : v.pause();
+  $("#p-fback").onclick = () => pstep(-1); $("#p-ffwd").onclick = () => pstep(1);
+  $("#p-kback").onclick = () => pkey(-1); $("#p-kfwd").onclick = () => pkey(1);
+  $("#p-rate").onchange = e => { v.playbackRate = +e.target.value; };
+  $("#p-ev").onclick = () => { if (P.ev !== null) pseekT(P.ev); };
+  // the track: click or drag to any frame; hover shows the time there
+  const tr = $("#p-track"), at = ev => { const r = tr.getBoundingClientRect(); return Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)) * pdur(); };
+  tr.addEventListener("pointerdown", ev => { P.drag = true; tr.setPointerCapture(ev.pointerId); v.pause(); pseekT(at(ev)); });
+  tr.addEventListener("pointermove", ev => {
+    let h = tr.querySelector(".hover"); if (!h) { h = document.createElement("div"); h.className = "hover"; tr.appendChild(h); }
+    const t = at(ev); h.textContent = pclock(t); h.style.left = (t / (pdur() || 1) * 100) + "%";
+    if (P.drag) pseekT(t);
+  });
+  tr.addEventListener("pointerleave", () => { const h = tr.querySelector(".hover"); if (h) h.remove(); });
+  tr.addEventListener("pointerup", () => { if (P.drag) eatNextClick(); P.drag = false; });
+  tr.addEventListener("keydown", ev => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); ev.stopPropagation(); pstep(ev.key === "ArrowRight" ? 1 : -1); } });
+  // the jog strip: every 8 px of drag is one frame, either way; the ridges move with it
+  const jog = $("#p-jog"); let jx = null, jacc = 0, joff = 0;
+  jog.addEventListener("pointerdown", ev => { jx = ev.clientX; jacc = 0; jog.setPointerCapture(ev.pointerId); v.pause(); });
+  jog.addEventListener("pointermove", ev => {
+    if (jx === null) return;
+    const dx = ev.clientX - jx; jx = ev.clientX; jacc += dx; joff += dx; jog.style.setProperty("--jog", joff + "px");
+    while (Math.abs(jacc) >= 8) { pstep(jacc > 0 ? 1 : -1); jacc -= Math.sign(jacc) * 8; }
+  });
+  jog.addEventListener("pointerup", () => { if (jx !== null) eatNextClick(); jx = null; });
+  jog.addEventListener("wheel", ev => { ev.preventDefault(); pstep(ev.deltaY > 0 ? 1 : -1); }, {passive: false});
+  // keys while the clip is showing
+  $("#dlg").addEventListener("keydown", ev => {
+    if (!P.id || $("#pbar").hidden || /^(INPUT|TEXTAREA|SELECT)$/.test(ev.target.tagName) || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const k = ev.key, act = {
+      " ": () => v.paused ? v.play().catch(() => {}) : v.pause(), "k": () => v.paused ? v.play().catch(() => {}) : v.pause(),
+      ",": () => pstep(-1), ".": () => pstep(1), "ArrowLeft": () => ev.shiftKey ? pseekT(v.currentTime - 1) : pstep(-1),
+      "ArrowRight": () => ev.shiftKey ? pseekT(v.currentTime + 1) : pstep(1), "[": () => pkey(-1), "]": () => pkey(1),
+      "Home": () => pgo(0), "End": () => pgo(1e9), "e": () => $("#p-ev").click(), "z": () => $("#p-zoom").click(),
+      "Escape": () => { if (!$("#p-sel").hidden) { $("#p-sel").hidden = true; return true; } return false; },
+    }[k];
+    if (!act) return;
+    if (k === "Escape") { if (act()) ev.preventDefault(); return; }
+    if (ev.target.tagName === "BUTTON" && k === " ") return;
+    ev.preventDefault(); act();
+  });
+  // zoom a region: pause, drag a box on the picture, cut those camera pixels out, then super-resolve them
+  const sel = $("#p-sel"), box = sel.querySelector(".box"); let s0 = null;
+  $("#p-zoom").onclick = () => { v.pause(); box.hidden = true; sel.hidden = false; };
+  const rel = ev => { const r = sel.getBoundingClientRect(); return [Math.max(0, Math.min(r.width, ev.clientX - r.left)), Math.max(0, Math.min(r.height, ev.clientY - r.top))]; };
+  sel.addEventListener("pointerdown", ev => { s0 = rel(ev); sel.setPointerCapture(ev.pointerId); Object.assign(box.style, {left: s0[0] + "px", top: s0[1] + "px", width: 0, height: 0}); box.hidden = false; });
+  sel.addEventListener("pointermove", ev => {
+    if (!s0) return; const [x, y] = rel(ev);
+    Object.assign(box.style, {left: Math.min(x, s0[0]) + "px", top: Math.min(y, s0[1]) + "px", width: Math.abs(x - s0[0]) + "px", height: Math.abs(y - s0[1]) + "px"});
+  });
+  sel.addEventListener("pointerup", ev => {
+    if (!s0) return; const [x, y] = rel(ev), a = s0; s0 = null; eatNextClick();
+    const r = sel.getBoundingClientRect(), sx = v.videoWidth / r.width, sy = v.videoHeight / r.height;
+    const L = Math.round(Math.min(x, a[0]) * sx), T = Math.round(Math.min(y, a[1]) * sy);
+    const W = Math.round(Math.abs(x - a[0]) * sx), H = Math.round(Math.abs(y - a[1]) * sy);
+    if (W < 8 || H < 8) { box.hidden = true; return; }     // a click, not a box
+    sel.hidden = true; zoomRegion(L, T, W, H);
+  });
+})();
+async function zoomRegion(L, T, W, H) {
+  const v = pv(), id = P.id, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  c.getContext("2d").drawImage(v, L, T, W, H, 0, 0, W, H);
+  const crop = await new Promise(res => c.toBlob(res, "image/jpeg", 0.95));
+  const set = (img, blob) => { if (img.src.startsWith("blob:")) URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(blob); };
+  set($("#d-zoom-box"), crop); set($("#d-zoom-img"), crop);
+  $("#d-zoom-pair").hidden = false;
+  $("#d-zoom-sr-cap").innerHTML = "<b>Super-resolution</b>: working…";
+  $("#d-zoom-note").textContent = `Frame at ${when}, region ${W}×${H} camera pixels.` + (Math.max(W, H) > 320 ? " The model takes at most 320 px, so this was shrunk first: drag a smaller box for more detail." : "");
+  if (!zoomDlg.open) zoomDlg.showModal();
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const r = await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
+    if (!r.ok) throw new Error(await r.text());
+    if (P.id !== id) return;
+    set($("#d-zoom-img"), await r.blob());
+    $("#d-zoom-sr-cap").innerHTML = `<b>Super-resolution</b> (${esc(r.headers.get("X-Zoom-Method") || "x4")}). Easier to look at, but it fills in plausible detail.`;
+  } catch (e) {
+    $("#d-zoom-sr-cap").innerHTML = "<b>Super-resolution</b> failed: " + esc(e.name === "AbortError" ? "took longer than 45 s" : e.message);
+  } finally { clearTimeout(timer); }
+}
+
 $("#d-debug").onclick = () => {
   const t = new Date(current.ts).getTime() / 1000;
   if (Date.now() / 1000 - t > 900) { $("#d-clip-note").textContent = "The edge keeps the detail for 15 minutes; this event is older. Use the clip instead."; return; }
   openDebug(current.site, current.camera, current.camera_name, t - 120);
 };
 $("#dlg-close").onclick = () => $("#dlg").close();
-$("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
-$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
+backdropClose($("#dlg"), () => $("#dlg").close());
+$("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); stopDraw(true); });
 
 // ---- what happened (edge debug timeline)
 let DBG = null;
@@ -617,7 +1155,7 @@ function openDebug(site, camera, name, since) {
 }
 $("#dbg-range").onchange = loadDebug; $("#dbg-refresh").onclick = loadDebug;
 $("#dbg-close").onclick = () => $("#dbg-dlg").close();
-$("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").close(); };
+backdropClose($("#dbg-dlg"), () => $("#dbg-dlg").close());
 
 // ---- cameras
 let camTimer = null, liveTimer = null;
@@ -705,7 +1243,182 @@ function openLive(c) {
 }
 $("#live-close").onclick = () => $("#live-dlg").close();
 $("#live-dlg").onclose = () => clearInterval(liveTimer);
-$("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg").close(); };
+backdropClose($("#live-dlg"), () => $("#live-dlg").close());
+
+// ---- guard view (issue #22): live wall of every camera, the one with the latest event first
+const G = {cams: [], tiles: new Map(), evTiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
+const G_COUNTS = {notrejected: s => s !== "rejected", real: s => s === "real" || s === "alert", alert: s => s === "alert", all: () => true};
+for (const id of ["g-mode", "g-n", "g-which", "g-hot", "g-big"]) {
+  const el = $("#" + id);
+  try { const v = localStorage.getItem("cvkit-" + id); if (v != null) { if (el.type === "checkbox") el.checked = v === "1"; else el.value = v; } } catch (e) {}
+  el.onchange = () => {
+    try { localStorage.setItem("cvkit-" + id, el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value); } catch (e) {}
+    G.order = ""; G.lastEv.clear();
+    if (id === "g-mode" || id === "g-n") { $("#g-wall").replaceChildren(); G.tiles.clear(); G.evTiles.clear(); }
+    guardRefresh();
+  };
+}
+const guardEvMode = () => $("#g-mode").value === "events";
+function guardRefresh() { $("#g-n-wrap").hidden = !guardEvMode(); return guardEvMode() ? guardEvents() : guardCams(); }
+// events mode: a wall of the latest events' snapshots (box drawn), newest first; click one to open it
+async function guardEvents() {
+  let d;
+  const p = new URLSearchParams({limit: 200}); if (SITE()) p.set("site", SITE());
+  try { d = await api("api/events?" + p); }
+  catch (err) { $("#g-note").textContent = "Reconnecting… " + err.message; return; }
+  $("#g-note").textContent = "";
+  const counts = G_COUNTS[$("#g-which").value] || G_COUNTS.notrejected, n = +$("#g-n").value;
+  const evs = d.events.filter(e => counts(e.state)).sort((a, b) => (b.ts || "").localeCompare(a.ts || "")).slice(0, n);
+  const ids = evs.map(e => e.event_id).join(",");
+  const wall = $("#g-wall"), first = !wall.children.length;
+  if (ids !== G.order) {
+    G.order = ids;
+    const tiles = evs.map(e => {
+      let t = G.evTiles.get(e.event_id);
+      if (!t) {
+        t = document.createElement("div"); t.className = "gtile" + (first ? "" : " gnew"); t.dataset.ts = e.ts;
+        const lab = (e.verdict && e.verdict.label && e.verdict.label !== "none") ? e.verdict.label : e.claim.label;
+        t.innerHTML = `<img alt="" src="api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 960 : 560}">
+          <div class="glabel"><span class="gname"></span><span class="gsite"></span></div>
+          <span class="gev"></span><span class="gtime">${esc(fmtTime(e.ts))}</span>`;
+        $(".gname", t).textContent = e.camera_name || camName(e.site, e.camera);
+        $(".gsite", t).textContent = FACETS.sites.length > 1 && !SITE() ? e.site : "";
+        t.dataset.label = lab + (e.state === "alert" ? " · alert" : e.state === "rejected" ? " · rejected" : "");
+        t.onclick = () => { rows[e.event_id] = e; openEvent(e.event_id); };
+        G.evTiles.set(e.event_id, t);
+      }
+      return t;
+    });
+    for (const k of [...G.evTiles.keys()]) if (!evs.some(e => e.event_id === k)) G.evTiles.delete(k);
+    wall.replaceChildren(...tiles);
+    wall.querySelectorAll(".big").forEach(t => t.classList.remove("big"));
+    if ($("#g-big").checked && tiles.length > 4 && evs[0] && Date.now() - new Date(evs[0].ts).getTime() < +$("#g-hot").value * 1000)
+      tiles[0].classList.add("big");
+    guardLayout();
+  }
+  guardMarks();
+}
+function stopGuard() {
+  G.timers.forEach(clearInterval); G.timers = [];
+  if (G.lock) { G.lock.release().catch(() => {}); G.lock = null; }
+}
+async function guardWake() {   // keep a wall screen awake while the guard view is showing
+  if (document.visibilityState !== "visible" || $("#guard").hidden || G.lock || !navigator.wakeLock) return;
+  try { G.lock = await navigator.wakeLock.request("screen"); G.lock.onrelease = () => { G.lock = null; }; } catch (e) {}
+}
+document.addEventListener("visibilitychange", guardWake);
+$("#g-full").onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if ($("#guard").requestFullscreen) $("#guard").requestFullscreen().catch(() => {});
+};
+document.addEventListener("fullscreenchange", () => {
+  $("#g-full").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen"; guardLayout();
+});
+window.addEventListener("resize", () => { if (!$("#guard").hidden) guardLayout(); });
+function guardLayout() {
+  const wall = $("#g-wall"), n = Math.max(1, wall.children.length + (wall.querySelector(".big") ? 3 : 0));
+  const W = wall.clientWidth || innerWidth, H = Math.max(200, innerHeight - wall.getBoundingClientRect().top - 12);
+  let best = 1, bestH = 0;   // the column count that fits every tile on screen at the largest size
+  for (let c = 1; c <= n; c++) {
+    const w = (W - 6 * (c - 1)) / c, rows = Math.ceil(n / c), h = Math.min(w * 9 / 16, (H - 6 * (rows - 1)) / rows);
+    if (h > bestH + 0.5) { bestH = h; best = c; }
+  }
+  wall.style.gridTemplateColumns = `repeat(${best}, minmax(0, 1fr))`;
+}
+async function guardStill(tile, c, w) {
+  try {
+    const r = await fetch(liveUrl(c, w), {cache: "no-store"});
+    if (!r.ok) throw new Error((await r.text()) || r.statusText);
+    const url = URL.createObjectURL(await r.blob());
+    let img = $("img", tile);
+    if (!img) { img = document.createElement("img"); img.alt = ""; tile.prepend(img); const n = $(".none", tile); if (n) n.remove(); }
+    const old = img.src; img.src = url; if (old.startsWith("blob:")) URL.revokeObjectURL(old);
+    const ts = +r.headers.get("X-Frame-Ts");
+    $(".gtime", tile).textContent = ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+  } catch (err) {
+    if (!$("img", tile) && !$(".none", tile)) tile.insertAdjacentHTML("afterbegin", `<div class="none">No picture: ${esc(err.message)}</div>`);
+  }
+}
+function guardTile(c) {
+  const key = c.site + "/" + c.camera;
+  let t = G.tiles.get(key);
+  if (!t) {
+    t = document.createElement("div"); t.className = "gtile"; t.dataset.key = key;
+    t.innerHTML = `<div class="none">Loading…</div><div class="glabel"><span class="gname"></span><span class="gsite"></span></div>
+      <span class="gev" hidden></span><span class="gtime"></span>`;
+    t.onclick = () => openLive(c);
+    G.tiles.set(key, t);
+  }
+  $(".gname", t).textContent = c.name || camName(c.site, c.camera);
+  $(".gsite", t).textContent = FACETS.sites.length > 1 && !SITE() ? c.site : "";
+  return t;
+}
+function guardMarks() {   // highlight and "x ago" on each tile, every second
+  const hot = +$("#g-hot").value * 1000, now = Date.now();
+  $("#g-clock").textContent = new Date().toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false});
+  for (const t of G.evTiles.values()) {
+    if (!t.isConnected) continue;
+    t.classList.toggle("hot", now - new Date(t.dataset.ts).getTime() < hot);
+    $(".gev", t).textContent = `${t.dataset.label} ${ago(t.dataset.ts)}`;
+  }
+  for (const [key, t] of G.tiles) {
+    if (!t.isConnected) continue;
+    const ev = G.lastEv.get(key), age = ev ? now - new Date(ev.ts).getTime() : Infinity;
+    t.classList.toggle("hot", age < hot);
+    const tag = $(".gev", t);
+    tag.hidden = !ev || age > 3600e3;
+    if (ev) tag.textContent = `${ev.label} ${ago(ev.ts)}`;
+  }
+}
+async function guardCams() {
+  let d;
+  try { d = await api("api/cameras" + (SITE() ? "?site=" + encodeURIComponent(SITE()) : "")); }
+  catch (err) { $("#g-note").textContent = "Reconnecting… " + err.message; return; }
+  $("#g-note").textContent = "";
+  const counts = G_COUNTS[$("#g-which").value] || G_COUNTS.notrejected;
+  for (const c of d.cameras) {
+    const ev = c.last_event, key = c.site + "/" + c.camera, prev = G.lastEv.get(key);
+    if (ev && counts(ev.state) && (!prev || ev.ts > prev.ts)) G.lastEv.set(key, ev);
+  }
+  G.cams = d.cameras.filter(c => c.live);
+  const ts = c => (G.lastEv.get(c.site + "/" + c.camera) || {}).ts || "";
+  const sorted = [...G.cams].sort((a, b) => ts(b).localeCompare(ts(a)) ||
+    (a.name || a.camera).localeCompare(b.name || b.camera, undefined, {numeric: true}));
+  const order = sorted.map(c => c.site + "/" + c.camera).join(","), now = Date.now();
+  if (order !== G.order && (now >= G.reorderAt || !G.order)) {   // debounce: reorder at most every 5 s
+    G.order = order; G.reorderAt = now + 5000;
+    const wall = $("#g-wall"), first = new Map([...G.tiles].map(([k, t]) => [k, t.getBoundingClientRect()]));
+    wall.replaceChildren(...sorted.map(guardTile));
+    wall.querySelectorAll(".big").forEach(t => t.classList.remove("big"));
+    const top = sorted[0] && G.lastEv.get(sorted[0].site + "/" + sorted[0].camera);
+    if ($("#g-big").checked && top && now - new Date(top.ts).getTime() < +$("#g-hot").value * 1000 && sorted.length > 4)
+      wall.firstElementChild.classList.add("big");
+    guardLayout();
+    for (const [k, t] of G.tiles) {   // slide tiles from where they were (FLIP)
+      const a = first.get(k); if (!a || !a.width || !t.isConnected) continue;
+      const b = t.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
+      if (dx || dy) t.animate([{transform: `translate(${dx}px,${dy}px)`}, {transform: "none"}], {duration: 350, easing: "ease-out"});
+    }
+  } else sorted.forEach(guardTile);
+  guardMarks();
+}
+function guardTick(fast) {   // stills: highlighted tiles every 1.5 s, the rest every 4 s
+  if (document.visibilityState !== "visible" || guardEvMode()) return;
+  for (const c of G.cams) {
+    const t = G.tiles.get(c.site + "/" + c.camera);
+    if (!t || !t.isConnected || t.dataset.busy || (fast && !t.classList.contains("hot"))) continue;
+    t.dataset.busy = 1;
+    guardStill(t, c, Math.min(960, Math.round(t.clientWidth * devicePixelRatio))).finally(() => { delete t.dataset.busy; });
+  }
+}
+async function loadGuard() {
+  stopGuard();
+  G.order = "";
+  await guardRefresh();
+  guardTick(false); guardWake();
+  G.timers.push(setInterval(guardRefresh, 5000), setInterval(() => guardTick(false), 4000),
+                setInterval(() => guardTick(true), 1500), setInterval(guardMarks, 1000));
+}
 
 // ---- analytics
 const SERIES = [["real", "Kept by the model", "--c-kept"], ["rejected", "Rejected by the model", "--c-rejected"],
@@ -775,6 +1488,16 @@ async function loadAnalytics() {
   $("#a-stats").innerHTML = stats.map(([l, n]) => `<div class="stat"><div class="n">${n.toLocaleString()}</div><div class="l">${esc(l)}</div></div>`).join("");
   const where = $("#a-camera").value || (SITE() ? "site " + SITE() : "all sites");
   bars($("#a-main"), `Detections over time, ${where}, split by what the cloud model decided`, d.buckets, bucket, d.total, SERIES);
+  const SEEN_C = {person: "--c-kept", vehicle: "--c-hailo", bicycle: "--c-motion", animal: "--c-unverified"};
+  const seenKeys = Object.keys(d.seen || {});
+  if (seenKeys.length) {
+    const tot = k => d.seen[k].reduce((a, b) => a + b, 0);
+    const known = ["person", "vehicle", "bicycle", "animal"].filter(k => seenKeys.includes(k)), rest = seenKeys.filter(k => !known.includes(k));
+    const data = {...d.seen}; if (rest.length) data.other = d.buckets.map((_, i) => rest.reduce((a, k) => a + d.seen[k][i], 0));
+    const series = [...known.map(k => [k, `${k[0].toUpperCase() + k.slice(1)} (${tot(k).toLocaleString()})`, SEEN_C[k]]),
+      ...(rest.length ? [["other", `Other (${rest.reduce((a, k) => a + tot(k), 0).toLocaleString()})`, "--c-rejected"]] : [])];
+    bars($("#a-seen"), `What was seen, ${where}: detections the model kept (or the edge detector's call with the cloud off), by what was there`, d.buckets, bucket, data, series);
+  } else $("#a-seen").innerHTML = "";
   bars($("#a-motion"), `Motion gate openings (Tier 0), ${where}`, d.buckets, bucket, d.total, [["motion", "Gate openings", "--c-motion"]], {h: 160, legend: false});
   const cams = Object.entries(d.cameras);
   const cmax = niceMax(Math.max(1, ...cams.flatMap(([, s]) => d.buckets.map((_, i) => SERIES.reduce((a, [k]) => a + s[k][i], 0)))));
@@ -870,8 +1593,19 @@ function ruleCard(r, i) {
       <label>Minimum model confidence<input type="number" min="0" max="1" step="0.05" data-k="min_confidence" value="${r.min_confidence}"></label>
       <label>Cooldown (minutes)<input type="number" min="0" step="1" data-k="cooldown" value="${Math.round(r.cooldown_s / 60)}"></label>
     </div>
-    <div class="checks"><label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
-      Also alert when the model couldn't check (budget used, API down)</label></div>`;
+    <div class="fields">
+      <label>Watch for, described (optional, checked by the vision model)<input data-k="watch_for" maxlength="200" value="${esc(r.watch_for || "")}" placeholder="a delivery van or courier, a possum, someone in hi-vis"></label>
+      <label>Alert again once it's been gone for (minutes, with Watch for)<input type="number" min="0" step="1" data-k="rearm" value="${Math.round((r.rearm_s ?? 1800) / 60)}"></label>
+      <label>Only these known subjects (comma separated)<input data-k="subjects" list="subj-all" value="${esc((r.subjects || []).join(", "))}" placeholder="Bella, Max"></label>
+    </div>
+    <div class="checks"><label><input type="checkbox" data-k="unknown_only" ${r.unknown_only ? "checked" : ""}>
+      Only when it isn't a known subject (a stranger, someone else's dog)</label>
+      <label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
+      Also alert when the model couldn't check (budget used, API down)</label>
+      <label><input type="checkbox" data-k="include_others" ${r.include_others ? "checked" : ""}>
+      Also alert when the model sees these elsewhere in the frame (e.g. dogs beside a person)</label></div>
+    ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on edge-only or unchecked events.</div>` : ""}
+    ${r.watch_for ? `<div class="model-note">Alerts when it arrives: not again while the camera keeps seeing it (a parked van), only after it's been gone for the time above.</div>` : ""}`;
   el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
   return el;
 }
@@ -883,7 +1617,9 @@ function collect() {
       labels: FAMILIES.filter(f => el.querySelector(`[data-label="${f}"]`).checked),
       cameras: g("cameras").value.split(",").map(s => s.trim()).filter(Boolean),
       hours: from && to ? `${from}-${to}` : "", min_confidence: parseFloat(g("min_confidence").value || "0"),
-      cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked};
+      cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked,
+      watch_for: g("watch_for").value.trim(), rearm_s: 60 * parseFloat(g("rearm").value || "0"), subjects: g("subjects").value.split(",").map(s => s.trim()).filter(Boolean),
+      unknown_only: g("unknown_only").checked, include_others: g("include_others").checked};
   });
 }
 function drawRules() {
@@ -892,17 +1628,36 @@ function drawRules() {
     const dl = document.createElement("datalist"); dl.id = "cam-list"; document.body.appendChild(dl);
   }
   $("#cam-list").innerHTML = ["*", ...cameras].map(c => `<option value="${esc(c)}">`).join("");
+  if (!document.getElementById("subj-all")) {
+    const dl = document.createElement("datalist"); dl.id = "subj-all"; document.body.appendChild(dl);
+  }
+  $("#subj-all").innerHTML = [...new Set(ruleSubjects.map(s => s.name))].map(n => `<option value="${esc(n)}">`).join("");
   rules.forEach((r, i) => list.appendChild(ruleCard(r, i)));
   if (RO()) list.querySelectorAll("input").forEach(i => { i.disabled = true; });
   if (!rules.length) list.innerHTML = `<div class="card empty">No rules: nothing will alert.</div>`;
 }
+let ruleSubjects = [];
 async function loadRules() {
-  const [d, f] = await Promise.all([api("api/rules"), api("api/facets")]);
-  rules = d.rules; revision = d.revision; cameras = f.cameras; drawRules();
+  const [d, f, s] = await Promise.all([api("api/rules"), api("api/facets"),
+    ME.role === "viewer" ? Promise.resolve({subjects: []}) : api("api/subjects").catch(() => ({subjects: []}))]);
+  rules = d.rules; revision = d.revision; cameras = f.cameras; ruleSubjects = s.subjects; drawRules();
   $("#rule-msg").textContent = "";
 }
+$("#assist-go").onclick = async () => {
+  const text = $("#assist-text").value.trim();
+  if (!text) { $("#assist-msg").textContent = "Say what you want to be alerted about."; return; }
+  collect();
+  $("#assist-go").disabled = true; $("#assist-msg").textContent = "Asking the model...";
+  try {
+    const d = await api("api/rules/draft", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({text, rules})});
+    $("#assist-msg").textContent = (d.reply || "") + (d.changes.length ? ` (${d.changes.join("; ")}). Not saved yet: check the rules below, then Save rules.` : " Nothing changed.");
+    if (d.changes.length) { rules = d.rules; drawRules(); $("#rule-msg").textContent = "Unsaved changes from the description."; }
+  } catch (err) { $("#assist-msg").textContent = "Couldn't draft: " + err.message; }
+  finally { $("#assist-go").disabled = false; }
+};
 $("#rule-add").onclick = () => { collect(); rules.push({name: "new rule " + (rules.length + 1), labels: ["person"], cameras: ["*"],
-  hours: "", min_confidence: 0.6, cooldown_s: 300, unverified: true, enabled: true}); drawRules(); };
+  hours: "", min_confidence: 0.6, cooldown_s: 300, rearm_s: 1800, unverified: true, enabled: true}); drawRules(); };
 $("#rule-save").onclick = async () => {
   collect();
   try {
@@ -937,7 +1692,22 @@ $("#st-refresh").onclick = () => loadStorage(true, true);
 
 // ---- health
 async function loadHealth() {
+  loadStorage().catch(err => { $("#st-table").innerHTML = `<tr><td class="muted">Storage: ${esc(err.message)}</td></tr>`; });
   const d = await api("api/health");
+  const seen = d.seen || [], order = {"no heartbeat": 0, "no frames": 1, "stopped": 1, "reconnecting": 2, "unknown": 3, "streaming": 9};
+  seen.sort((a, b) => ((order[a.status] ?? 4) - (order[b.status] ?? 4)) || a.site.localeCompare(b.site) ||
+    (a.name || a.camera).localeCompare(b.name || b.camera, undefined, {numeric: true}));
+  const bad = seen.filter(c => c.status !== "streaming");
+  $("#h-seen-sum").textContent = seen.length ? `${seen.length - bad.length} of ${seen.length} streaming now` +
+    (bad.length ? `; ${bad.length} not: ${bad.slice(0, 6).map(c => c.name || c.camera).join(", ")}${bad.length > 6 ? "…" : ""}` : "") +
+    ". \"Last seen\" is the last time the edge box was receiving its video." : "No edge box has reported its cameras yet.";
+  const at = s => s ? new Date(s * 1000).toISOString() : null;
+  $("#h-seen").innerHTML = `<tr><th>Site</th><th>Camera</th><th>Status</th><th>Last seen</th><th>Last event</th><th>Edge box</th><th class="num">fps</th></tr>` +
+    seen.map(c => `<tr><td>${esc(c.site)}</td><td>${esc(c.name || c.camera)}${c.name && c.name !== c.camera ? ` <span class="muted" style="font-size:12px">${esc(c.camera)}</span>` : ""}</td>
+      <td><span class="pill ${c.status === "streaming" ? "real" : c.status === "reconnecting" ? "unverified" : "alert"}">${esc(c.status)}</span>${c.error && c.status !== "streaming" ? ` <span class="muted" style="font-size:12px">${esc(c.error).slice(0, 80)}</span>` : ""}</td>
+      <td title="${c.last_ok ? esc(fmtTime(at(c.last_ok))) : ""}">${c.last_ok ? (c.status === "streaming" ? "now" : esc(ago(at(c.last_ok)))) : `<span class="muted">never</span>`}</td>
+      <td title="${c.last_event ? esc(fmtTime(c.last_event)) : ""}">${c.last_event ? esc(ago(c.last_event)) : `<span class="muted">–</span>`}</td>
+      <td>${esc(c.edge)}</td><td class="num">${c.status === "streaming" && c.fps != null ? c.fps : ""}</td></tr>`).join("");
   $("#h-leafs-wrap").hidden = d.leafs == null;
   $("#h-leafs").innerHTML = `<tr><th>Edge box</th><th>Address</th><th class="num">Round trip</th><th class="num">Messages in</th><th class="num">Data in</th></tr>` +
     (!d.leafs ? "" : d.leafs.length ? d.leafs.map(l => l.error ? `<tr><td colspan="5"><span class="pill unverified">monitor unreachable</span></td></tr>` :
@@ -953,29 +1723,257 @@ async function loadHealth() {
   $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
   $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
   $("#h-stale-sum").parentElement.hidden = !stale.length;
+  const qs = d.queues || [];
+  $("#h-queue").innerHTML = `<tr><th>Site</th><th>Edge box</th><th class="num">Detectors busy</th><th class="num">Cameras queued</th>
+      <th class="num">Longest wait</th><th class="num">Frames queued</th><th class="num">Skipped</th><th>Behind</th></tr>` +
+    (qs.map(q => `<tr><td>${esc(q.site)}</td><td>${esc(q.edge)}${q.age_s > 120 ? ` <span class="pill unverified">no heartbeat ${Math.round(q.age_s / 60)} min</span>` : ""}</td>
+       <td class="num">${q.busy ?? "?"}/${q.slots ?? "?"}</td>
+       <td class="num"><span class="pill ${q.waiting ? "unverified" : "real"}">${q.waiting}</span></td>
+       <td class="num">${q.waiting ? `${q.oldest_wait_s} s` : "–"}</td>
+       <td class="num">${(q.backlog_frames || 0).toLocaleString()}</td>
+       <td class="num">${q.dropped == null ? `<span class="muted" title="this edge box predates the queue">n/a</span>`
+         : `<span class="pill ${q.dropped ? "alert" : "real"}">${q.dropped.toLocaleString()}</span>`}</td>
+       <td>${q.behind.map(b => `${esc(camName(q.site, b.camera))} <span class="muted">${b.s} s</span>`).join(", ") || `<span class="muted">none</span>`}</td></tr>`).join("")
+      || `<tr><td colspan="8" class="muted">No detector heartbeat yet.</td></tr>`);
   $("#h-agents").innerHTML = `<tr><th>Edge box</th><th>Cameras</th><th class="num">Motion events</th></tr>` +
     (d.agents.map(a => a.error ? `<tr><td>${esc(a.edge)}</td><td colspan="2"><span class="pill unverified">unreachable</span> <span class="muted">${esc(a.error)}</span></td></tr>` :
       `<tr><td>${esc(a.edge)}</td><td><span class="pill ${a.connected === a.total ? "real" : a.connected ? "unverified" : "alert"}">${a.connected}/${a.total} connected</span></td>
        <td class="num">${a.motion_events.toLocaleString()}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None configured.</td></tr>`);
 }
 
+// ---- admin (owner only): sites
+let ADM = null, admConfirm = null;
+const F = n => $("#adm-form").elements.namedItem(n);
+const pill = (cls, text) => `<span class="pill ${cls}">${esc(text)}</span>`;
+const LEAF = {up: ["real", "linked"], down: ["alert", "down"], unknown: ["unverified", "unknown"], local: ["", "on the hub"]};
+function admSiteRow(s) {
+  const [lc, lt] = LEAF[s.leaf] || ["", s.leaf];
+  const src = s.source || {};
+  const leafTip = s.domain ? `domain ${s.domain}` + (src.lag != null ? `, ${src.lag} behind` : "") + (src.active_s != null ? `, heard ${Math.round(src.active_s)} s ago` : "") + (src.error ? `, ${src.error}` : "") : "on the hub's own NATS";
+  const cams = s.cameras.length ? `<div class="site-cams">${s.cameras.map(c => `<span class="pill ${c.state === "playing" ? "real" : c.state === "no heartbeat" ? "unverified" : "alert"}" title="${esc(c.camera + " on " + c.edge + (c.last_error ? ": " + c.last_error : ""))}">${esc(c.name || c.camera)} ${esc(c.state || "?")}</span>`).join("")}</div>`
+    : `<span class="muted">no heartbeat yet</span>`;
+  const from = {config: "config file", admin: "added here" + (s.by ? " by " + s.by : ""), seen: "not on the list"}[s.from];
+  const btn = s.removable ? `<button class="btn" data-rm="${esc(s.name)}" style="padding:2px 8px;font-size:12.5px">Remove</button>` : "";
+  let html = `<tr><td><strong>${esc(s.name)}</strong><div class="muted" style="font-size:12px">${esc(from)}</div></td>
+    <td>${s.edges.map(esc).join("<br>") || `<span class="muted">none yet</span>`}</td>
+    <td title="${esc(leafTip)}">${lc || lt ? pill(lc, lt) : ""}${s.domain ? `<div class="muted" style="font-size:12px">${esc(s.domain)}</div>` : ""}</td>
+    <td>${cams}</td><td title="${esc(fmtTime(s.last_event))}">${esc(ago(s.last_event))}</td><td>${btn}</td></tr>`;
+  if (admConfirm === s.name) {
+    html += `<tr class="confirm-row"><td colspan="6"><div class="row">Remove <strong>${esc(s.name)}</strong> from the site list?
+      ${s.domain ? `<label class="row" style="gap:6px"><input type="checkbox" id="adm-rm-src" checked> also stop copying its events into ${esc(ADM.detect_stream)} (events already there stay)</label>` : ""}
+      <button class="btn primary" id="adm-rm-yes">Remove</button><button class="btn" id="adm-rm-no">Cancel</button>
+      <span class="muted" style="font-size:13px">The edge box keeps running until you stop it there.</span></div></td></tr>`;
+  }
+  return html;
+}
+function drawAdmin() {
+  $("#adm-stream").textContent = ADM.detect_stream;
+  $("#adm-note").textContent = (ADM.leafs_from === "monitor" ? "Leaf links from the hub's NATS monitor. " : "Leaf links inferred from when " + ADM.detect_stream + " last heard from each site (no NATS monitor configured). ")
+    + (ADM.detect_exists ? "" : ADM.detect_stream + " doesn't exist yet: adding a linked site creates it.");
+  $("#adm-sites").innerHTML = `<tr><th>Site</th><th>Edge boxes</th><th>Leaf link</th><th>Cameras</th><th>Last event</th><th></th></tr>` +
+    (ADM.sites.map(admSiteRow).join("") || `<tr><td colspan="6" class="muted">No sites yet.</td></tr>`);
+  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { admConfirm = b.dataset.rm; drawAdmin(); });
+  if ($("#adm-rm-no")) $("#adm-rm-no").onclick = () => { admConfirm = null; drawAdmin(); };
+  if ($("#adm-rm-yes")) $("#adm-rm-yes").onclick = async () => {
+    const name = admConfirm, src = $("#adm-rm-src") ? $("#adm-rm-src").checked : false;
+    try {
+      await api("api/admin/sites/" + encodeURIComponent(name) + "?source=" + (src ? 1 : 0), {method: "DELETE"});
+      admConfirm = null; $("#adm-msg").textContent = `Removed ${name}.`; loadAdmin(); refreshSites();
+    } catch (err) { $("#adm-msg").textContent = "Not removed: " + err.message; }
+  };
+}
+let admTab = "sites";
+try { admTab = localStorage.getItem("cvkit-adm") || admTab; } catch (e) {}
+function showAdm(name) {
+  admTab = name;
+  document.querySelectorAll(".subtabs [data-adm]").forEach(b => b.setAttribute("aria-selected", b.dataset.adm === name));
+  document.querySelectorAll("#admin .adm-panel").forEach(p => p.hidden = p.id !== "adm-p-" + name);
+  try { localStorage.setItem("cvkit-adm", name); } catch (e) {}
+  if (name === "subjects") loadSubjects();
+}
+document.querySelectorAll(".subtabs [data-adm]").forEach(b => b.onclick = () => showAdm(b.dataset.adm));
+async function loadAdmin() {
+  showAdm(admTab);
+  ADM = await api("api/admin/sites");
+  const f = $("#adm-form");
+  if (!f.dataset.ready) {
+    F("hub").value = ADM.defaults.hub; F("hub_nats").value = ADM.defaults.hub_nats; F("image").value = ADM.defaults.image;
+    $("#adm-labels").innerHTML = ADM.defaults.all_labels.map(l => `<label><input type="checkbox" data-label="${esc(l)}" ${ADM.defaults.labels.includes(l) ? "checked" : ""}> ${esc(l)}</label>`).join("");
+    f.dataset.ready = "1";
+  }
+  drawAdmin();
+  const cur = $("#lab-site").value, names = ADM.sites.map(s => s.name);
+  $("#lab-site").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+  if (names.includes(cur)) $("#lab-site").value = cur; else if (SITE() && names.includes(SITE())) $("#lab-site").value = SITE();
+  loadLabels();
+  const sc = $("#subj-site").value;
+  $("#subj-site").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+  if (names.includes(sc)) $("#subj-site").value = sc; else if (SITE() && names.includes(SITE())) $("#subj-site").value = SITE();
+  if (admTab === "subjects") loadSubjects();
+}
+// known subjects (KV cvkit_subjects)
+async function loadSubjects() {
+  const site = $("#subj-site").value;
+  if (!site) { $("#subj-list").innerHTML = `<div class="card empty">No sites yet.</div>`; return; }
+  const d = await api("api/subjects?site=" + encodeURIComponent(site));
+  const list = $("#subj-list");
+  if (!d.subjects.length) { list.innerHTML = `<div class="card empty">No known subjects at ${esc(site)} yet. Open an event and use <strong>This is...</strong></div>`; return; }
+  list.innerHTML = d.subjects.map(s => `<div class="card subj" data-slug="${esc(s.slug)}">
+    <div class="row" style="justify-content:space-between"><span><strong>${esc(s.name)}</strong>${s.ignore ? ` <span class="pill quiet">no alerts</span>` : ""}</span>
+      <span class="row" style="gap:6px"><select data-f="kind" aria-label="Kind">${d.kinds.map(k => `<option ${k === s.kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
+      <button class="btn" data-del-subj>Delete</button></span></div>
+    <input data-f="description" value="${esc(s.description || "")}" placeholder="Description the model reads: black labrador, red collar" maxlength="200" aria-label="Description">
+    <label class="row" style="gap:6px;font-size:14px"><input type="checkbox" data-f="ignore" ${s.ignore ? "checked" : ""}> Don't alert for this one
+      <span class="muted" style="font-size:12.5px">(unless a rule names it; the model's "probably", not face recognition)</span></label>
+    <div class="refs">${s.refs.map((r, i) => `<figure><img loading="lazy" alt="${esc(s.name)} picture ${i + 1}" title="${esc(fmtTime(r.at))}"
+      src="api/subjects/${encodeURIComponent(site)}/${encodeURIComponent(s.slug)}/ref/${i}?t=${encodeURIComponent(r.at || "")}">
+      <button class="btn" data-del-ref="${i}" aria-label="Forget this picture">×</button></figure>`).join("")
+      || `<span class="muted" style="font-size:13px">no pictures: tag an event to add one</span>`}</div>
+    <div class="row"><button class="btn primary" data-save-subj>Save</button>
+      <button class="btn" data-find-subj>Show its events</button></div></div>`).join("");
+  const base = slug => `api/subjects/${encodeURIComponent(site)}/${encodeURIComponent(slug)}`;
+  list.querySelectorAll(".subj").forEach(el => {
+    const slug = el.dataset.slug, name = el.querySelector("strong").textContent;
+    el.querySelector("[data-save-subj]").onclick = async () => {
+      try { await api(base(slug), {method: "PUT", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({kind: el.querySelector('[data-f="kind"]').value, description: el.querySelector('[data-f="description"]').value,
+          ignore: el.querySelector('[data-f="ignore"]').checked})});
+        $("#subj-msg").textContent = `Saved ${name}.`; } catch (err) { $("#subj-msg").textContent = "Not saved: " + err.message; }
+    };
+    el.querySelector("[data-del-subj]").onclick = async () => {
+      if (el.dataset.confirm !== "1") { el.dataset.confirm = "1"; el.querySelector("[data-del-subj]").textContent = "Delete: sure?"; return; }
+      try { await api(base(slug), {method: "DELETE"}); $("#subj-msg").textContent = `Deleted ${name}.`; loadSubjects(); }
+      catch (err) { $("#subj-msg").textContent = "Not deleted: " + err.message; }
+    };
+    el.querySelectorAll("[data-del-ref]").forEach(b => b.onclick = async () => {
+      try { await api(base(slug) + "?ref=" + b.dataset.delRef, {method: "DELETE"}); loadSubjects(); }
+      catch (err) { $("#subj-msg").textContent = "Not removed: " + err.message; }
+    });
+    el.querySelector("[data-find-subj]").onclick = () => { $("#f-tag").value = name; show("events"); };
+  });
+}
+$("#subj-site").onchange = () => loadSubjects();
+// detection labels (KV cvkit_labels on the site's own NATS)
+let LAB = null, labEdit = null;
+const chips = l => l ? l.map(x => `<span class="chip">${esc(x)}</span>`).join("") : `<span class="muted">not reported</span>`;
+const FROM = {camera: "own list", site: "the site's list", config: "detect.toml"};
+function labRow(kind, name, own, eff, rep, pending) {
+  const k = kind === "site" ? "" : name;
+  const src = kind === "site" ? (own ? "own list" : "detect.toml") : FROM[(eff || {}).from] || "";
+  const labels = kind === "site" ? (own ? own.labels : (LAB.default || {}).labels) : (eff || {}).labels;
+  const mc = kind === "site" ? (own && own.min_confidence != null ? own.min_confidence : (LAB.default || {}).min_confidence) : (eff || {}).min_confidence;
+  let html = `<tr><td><strong>${kind === "site" ? "Whole site" : esc(name)}</strong>${kind === "site" ? `<div class="muted" style="font-size:12px">every camera without its own list</div>` : ""}</td>
+    <td>${chips(labels)}</td><td class="num">${mc != null ? mc : ""}</td>
+    <td>${esc(src)}${pending ? ` <span class="pill unverified" title="The edge box last reported ${esc((rep.labels || []).join(", "))}">applying</span>` : ""}</td>
+    <td><button class="btn" data-lab="${esc(k)}" style="padding:2px 8px;font-size:12.5px">${own ? "Edit" : "Set own list"}</button></td></tr>`;
+  if (labEdit === k) {
+    const cur = new Set(own ? own.labels : labels || []);
+    const box = c => `<label><input type="checkbox" data-c="${esc(c)}" ${cur.has(c) ? "checked" : ""}> ${esc(c)}</label>`;
+    html += `<tr class="lab-ed"><td colspan="5"><div class="checks">${LAB.common.map(box).join("")}</div>
+      <details><summary class="muted" style="font-size:13px">More classes</summary><div class="checks">${LAB.classes.filter(c => !LAB.common.includes(c)).map(box).join("")}</div></details>
+      <div class="row" style="margin-top:8px"><label class="row" style="gap:6px;font-size:13px">Min confidence <input id="lab-mc" type="number" min="0" max="1" step="0.05" style="width:80px" value="${own && own.min_confidence != null ? own.min_confidence : ""}" placeholder="${mc != null ? mc : "0.5"}"></label>
+      <button class="btn primary" id="lab-save">Save</button>
+      ${own ? `<button class="btn" id="lab-inherit">${kind === "site" ? "Use detect.toml's list" : "Use the site's list"}</button>` : ""}
+      <button class="btn" id="lab-cancel">Cancel</button></div></td></tr>`;
+  }
+  return html;
+}
+function drawLabels() {
+  const head = `<tr><th>Applies to</th><th>Labels</th><th class="num">Min confidence</th><th>From</th><th></th></tr>`;
+  $("#lab-table").innerHTML = head + labRow("site", LAB.site, LAB.site_entry, null, null, false) +
+    LAB.cameras.map(c => labRow("camera", c.camera, c.override, c.effective, c.reported || {}, c.pending)).join("");
+  $("#lab-msg").textContent = LAB.unreachable || (LAB.edge_reports_labels ? "" : "This site's edge box doesn't report its labels yet (older cvkit-detect): lists are saved, and apply once it's updated.");
+  document.querySelectorAll("[data-lab]").forEach(b => b.onclick = () => { labEdit = b.dataset.lab; drawLabels(); });
+  const save = async (labels) => {
+    const cam = labEdit, row = cam ? LAB.cameras.find(c => c.camera === cam) : null;
+    const revision = cam ? row.revision : LAB.site_revision;
+    const mc = $("#lab-mc") ? $("#lab-mc").value : "";
+    try {
+      await api(`api/admin/labels/${encodeURIComponent(LAB.site)}` + (cam ? "/" + encodeURIComponent(cam) : ""), {method: "PUT",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({labels, min_confidence: mc === "" ? null : mc, revision})});
+      labEdit = null; await loadLabels(); $("#lab-msg").textContent = "Saved. The edge box applies it within seconds.";
+    } catch (err) { $("#lab-msg").textContent = "Not saved: " + err.message; }
+  };
+  if ($("#lab-save")) $("#lab-save").onclick = () => {
+    const l = [...document.querySelectorAll(".lab-ed [data-c]:checked")].map(i => i.dataset.c);
+    if (!l.length) { $("#lab-msg").textContent = "Pick at least one class."; return; }
+    save(l);
+  };
+  if ($("#lab-inherit")) $("#lab-inherit").onclick = () => save(null);
+  if ($("#lab-cancel")) $("#lab-cancel").onclick = () => { labEdit = null; drawLabels(); };
+}
+async function loadLabels() {
+  const site = $("#lab-site").value;
+  if (!site) { $("#lab-table").innerHTML = `<tr><td class="muted">No sites yet.</td></tr>`; return; }
+  LAB = await api("api/admin/labels/" + encodeURIComponent(site)); drawLabels();
+}
+$("#lab-site").onchange = () => { labEdit = null; loadLabels(); };
+function admBody() {
+  const f = $("#adm-form");
+  return {name: F("name").value.trim(), mode: F("mode").value, domain: F("domain").value.trim(), edge: F("edge").value.trim(),
+    hub: F("hub").value.trim(), hub_nats: F("hub_nats").value.trim(), backend: F("backend").value, image: F("image").value.trim(),
+    cidrs: F("cidrs").value, cameras: F("cameras").value,
+    labels: [...document.querySelectorAll("#adm-labels input:checked")].map(i => i.dataset.label)};
+}
+function drawGen(g, added) {
+  const blk = (title, text) => `<div class="blk"><div class="blk-h"><span>${esc(title)}</span><button class="btn" type="button" data-copy style="padding:2px 8px;font-size:12px">Copy</button></div><pre>${esc(text)}</pre></div>`;
+  $("#adm-gen").innerHTML = (added ? `<div class="banner good">${esc(added)}</div>` : "") +
+    `<div class="banner">1. Make the secret files &nbsp; 2. Put the files in place &nbsp; 3. Run it &nbsp; 4. Check it ${added ? "" : "&nbsp; 5. Add to the hub (the button above)"}</div>` +
+    blk("1. Secrets (1Password to mode-600 files)", g.secrets) +
+    g.files.map(x => blk(`2. ${x.path}`, x.text)).join("") +
+    blk("3. Run", g.run) + blk("4. Check", g.verify) + blk("Hub side", g.hub);
+  document.querySelectorAll("#adm-gen [data-copy]").forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.closest(".blk").querySelector("pre").textContent); b.textContent = "Copied"; }
+    catch (e) { b.textContent = "Select and copy"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 2000);
+  });
+}
+F("mode").onchange = e => {
+  const leaf = e.target.value === "leaf";
+  document.querySelectorAll("#adm-form .leaf-only").forEach(x => x.hidden = !leaf);
+  document.querySelectorAll("#adm-form .beside-only").forEach(x => x.hidden = leaf);
+};
+$("#adm-preview").onclick = async () => {
+  try { drawGen(await api("api/admin/sites/preview", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(admBody())})); $("#adm-msg").textContent = ""; }
+  catch (err) { $("#adm-msg").textContent = err.message; }
+};
+$("#adm-add").onclick = async () => {
+  $("#adm-add").disabled = true; $("#adm-msg").textContent = "Adding...";
+  try {
+    const g = await api("api/admin/sites", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(admBody())});
+    drawGen(g, `${g.site} is on the site list. ${ADM.detect_stream}: ${g.stream}. It shows in the table once its edge box sends a heartbeat.`);
+    $("#adm-msg").textContent = ""; loadAdmin(); refreshSites();
+  } catch (err) { $("#adm-msg").textContent = "Not added: " + err.message; }
+  finally { $("#adm-add").disabled = false; }
+};
+function fillSites(f) {
+  const cur = SITE();
+  $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
+  $("#site").hidden = f.sites.length < 2;   // a picker with one site in it has nothing to pick
+  if (f.sites.includes(cur)) $("#site").value = cur;
+}
+async function refreshSites() { try { FACETS = await api("api/facets"); fillSites(FACETS); fillCameraSelects(); } catch (e) {} }
+
 api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   document.body.classList.toggle("ro", RO());
   document.body.classList.toggle("viewer", ME.role === "viewer");
   if (ME.role === "viewer") { $("#role-badge").textContent = "read only"; $("#rules-ro-kind").textContent = "read-only"; }
   $("#role-badge").hidden = !RO();
+  document.querySelector('nav button[data-tab="admin"]').hidden = !ME.admin;
+  if (ME.auth === "oidc") { $("#signout").hidden = false; $("#who").textContent = ME.user || ""; }
   $("#rules-ro").hidden = !RO();
   return api("api/facets");
 }).then(f => {
   TZ = f.tz || TZ; FACETS = f;
-  $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
-  $("#site").hidden = f.sites.length < 2 && !f.sites.length;
+  fillSites(f);
   let st = ""; try { st = localStorage.getItem("cvkit-site") || ""; } catch (e) {}
   if (f.sites.includes(st)) $("#site").value = st;
   fillCameraSelects();
 }).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "cameras", "analytics", "rules", "storage", "health"].includes(h)) t = h;
+  const h = location.hash.slice(1); if (["events", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h === "storage" ? "health" : h;
+  if (h === "kiosk") { document.body.classList.add("kiosk"); t = "guard"; }   // unattended wall screen: #kiosk
+  if (t === "admin" && !ME.admin) t = "events";
   show(t);
 });
 </script>
