@@ -592,3 +592,24 @@ def test_a_drag_that_ends_on_the_backdrop_does_not_close_the_dialog(server, page
     page.evaluate("""() => { const d = document.querySelector('#dlg');      // a real backdrop click still closes it
       d.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
     page.wait_for_selector("#dlg:not([open])", state="attached")
+
+
+def test_guard_view_cameras_and_latest_events(server, page):
+    _, url = server
+    page.goto(url + "/#guard")
+    page.wait_for_selector("section#guard:not([hidden])")
+    page.select_option("#g-mode", "cams")
+    page.wait_for_timeout(500)
+    assert page.locator("#g-n-wrap").is_hidden()
+    page.select_option("#g-mode", "events")                               # the latest events instead of live cameras
+    page.wait_for_selector("#g-n-wrap:not([hidden])")
+    page.select_option("#g-which", "all")
+    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length === 4")
+    first = page.locator("#g-wall .gtile").first
+    assert "Parking area" in first.inner_text()                           # newest first (e1, tapo-parking)
+    assert first.locator("img").get_attribute("src").startswith("api/snapshot/e1")
+    page.select_option("#g-which", "real")                                # rejected and Hailo-only drop out
+    page.wait_for_function("document.querySelectorAll('#g-wall .gtile').length === 2")
+    first.click()                                                         # opens the event
+    page.wait_for_selector("#dlg[open]")
+    page.evaluate("localStorage.clear()")

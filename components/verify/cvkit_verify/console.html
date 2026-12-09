@@ -237,6 +237,7 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .gtile.hot { outline-color: #ff4d3d; }
 .gtile.hot .gev { background: #d4352a; }
 .gtile.big { grid-column: span 2; grid-row: span 2; }
+.gtile.gnew { animation: gnew 1.2s ease-out; } @keyframes gnew { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
 body.kiosk header { display: none; }
 body.kiosk main { max-width: none; padding: 6px; }
 #guard:fullscreen { background: #000; padding: 6px; overflow: auto; }
@@ -297,6 +298,10 @@ body.kiosk main { max-width: none; padding: 6px; }
   <section id="guard" hidden>
     <div class="gbar">
       <button class="btn primary" id="g-full">Full screen</button>
+      <label class="muted" style="font-size:13px">Show
+        <select id="g-mode" aria-label="Show"><option value="cams">Every camera, live</option><option value="events">The latest events</option></select></label>
+      <label class="muted" style="font-size:13px" id="g-n-wrap" hidden>How many
+        <select id="g-n" aria-label="How many events"><option>12</option><option selected>24</option><option>48</option></select></label>
       <label class="muted" style="font-size:13px">Events that count
         <select id="g-which" aria-label="Events that count"><option value="notrejected">Real or detected (not rejected)</option>
           <option value="real">Real and alerted only</option><option value="alert">Alerts only</option><option value="all">Every detection</option></select></label>
@@ -1044,15 +1049,57 @@ $("#live-dlg").onclose = () => clearInterval(liveTimer);
 backdropClose($("#live-dlg"), () => $("#live-dlg").close());
 
 // ---- guard view (issue #22): live wall of every camera, the one with the latest event first
-const G = {cams: [], tiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
+const G = {cams: [], tiles: new Map(), evTiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
 const G_COUNTS = {notrejected: s => s !== "rejected", real: s => s === "real" || s === "alert", alert: s => s === "alert", all: () => true};
-for (const id of ["g-which", "g-hot", "g-big"]) {
+for (const id of ["g-mode", "g-n", "g-which", "g-hot", "g-big"]) {
   const el = $("#" + id);
   try { const v = localStorage.getItem("cvkit-" + id); if (v != null) { if (el.type === "checkbox") el.checked = v === "1"; else el.value = v; } } catch (e) {}
   el.onchange = () => {
     try { localStorage.setItem("cvkit-" + id, el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value); } catch (e) {}
-    G.order = ""; G.lastEv.clear(); guardCams();
+    G.order = ""; G.lastEv.clear();
+    if (id === "g-mode" || id === "g-n") { $("#g-wall").replaceChildren(); G.tiles.clear(); G.evTiles.clear(); }
+    guardRefresh();
   };
+}
+const guardEvMode = () => $("#g-mode").value === "events";
+function guardRefresh() { $("#g-n-wrap").hidden = !guardEvMode(); return guardEvMode() ? guardEvents() : guardCams(); }
+// events mode: a wall of the latest events' snapshots (box drawn), newest first; click one to open it
+async function guardEvents() {
+  let d;
+  const p = new URLSearchParams({limit: 200}); if (SITE()) p.set("site", SITE());
+  try { d = await api("api/events?" + p); }
+  catch (err) { $("#g-note").textContent = "Reconnecting… " + err.message; return; }
+  $("#g-note").textContent = "";
+  const counts = G_COUNTS[$("#g-which").value] || G_COUNTS.notrejected, n = +$("#g-n").value;
+  const evs = d.events.filter(e => counts(e.state)).sort((a, b) => (b.ts || "").localeCompare(a.ts || "")).slice(0, n);
+  const ids = evs.map(e => e.event_id).join(",");
+  const wall = $("#g-wall"), first = !wall.children.length;
+  if (ids !== G.order) {
+    G.order = ids;
+    const tiles = evs.map(e => {
+      let t = G.evTiles.get(e.event_id);
+      if (!t) {
+        t = document.createElement("div"); t.className = "gtile" + (first ? "" : " gnew"); t.dataset.ts = e.ts;
+        const lab = (e.verdict && e.verdict.label && e.verdict.label !== "none") ? e.verdict.label : e.claim.label;
+        t.innerHTML = `<img alt="" src="api/snapshot/${encodeURIComponent(e.event_id)}?w=${devicePixelRatio > 1 ? 960 : 560}">
+          <div class="glabel"><span class="gname"></span><span class="gsite"></span></div>
+          <span class="gev"></span><span class="gtime">${esc(fmtTime(e.ts))}</span>`;
+        $(".gname", t).textContent = e.camera_name || camName(e.site, e.camera);
+        $(".gsite", t).textContent = FACETS.sites.length > 1 && !SITE() ? e.site : "";
+        t.dataset.label = lab + (e.state === "alert" ? " · alert" : e.state === "rejected" ? " · rejected" : "");
+        t.onclick = () => { rows[e.event_id] = e; openEvent(e.event_id); };
+        G.evTiles.set(e.event_id, t);
+      }
+      return t;
+    });
+    for (const k of [...G.evTiles.keys()]) if (!evs.some(e => e.event_id === k)) G.evTiles.delete(k);
+    wall.replaceChildren(...tiles);
+    wall.querySelectorAll(".big").forEach(t => t.classList.remove("big"));
+    if ($("#g-big").checked && tiles.length > 4 && evs[0] && Date.now() - new Date(evs[0].ts).getTime() < +$("#g-hot").value * 1000)
+      tiles[0].classList.add("big");
+    guardLayout();
+  }
+  guardMarks();
 }
 function stopGuard() {
   G.timers.forEach(clearInterval); G.timers = [];
@@ -1112,7 +1159,13 @@ function guardTile(c) {
 function guardMarks() {   // highlight and "x ago" on each tile, every second
   const hot = +$("#g-hot").value * 1000, now = Date.now();
   $("#g-clock").textContent = new Date().toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false});
+  for (const t of G.evTiles.values()) {
+    if (!t.isConnected) continue;
+    t.classList.toggle("hot", now - new Date(t.dataset.ts).getTime() < hot);
+    $(".gev", t).textContent = `${t.dataset.label} ${ago(t.dataset.ts)}`;
+  }
   for (const [key, t] of G.tiles) {
+    if (!t.isConnected) continue;
     const ev = G.lastEv.get(key), age = ev ? now - new Date(ev.ts).getTime() : Infinity;
     t.classList.toggle("hot", age < hot);
     const tag = $(".gev", t);
@@ -1153,7 +1206,7 @@ async function guardCams() {
   guardMarks();
 }
 function guardTick(fast) {   // stills: highlighted tiles every 1.5 s, the rest every 4 s
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" || guardEvMode()) return;
   for (const c of G.cams) {
     const t = G.tiles.get(c.site + "/" + c.camera);
     if (!t || !t.isConnected || t.dataset.busy || (fast && !t.classList.contains("hot"))) continue;
@@ -1163,9 +1216,10 @@ function guardTick(fast) {   // stills: highlighted tiles every 1.5 s, the rest 
 }
 async function loadGuard() {
   stopGuard();
-  await guardCams();
+  G.order = "";
+  await guardRefresh();
   guardTick(false); guardWake();
-  G.timers.push(setInterval(guardCams, 5000), setInterval(() => guardTick(false), 4000),
+  G.timers.push(setInterval(guardRefresh, 5000), setInterval(() => guardTick(false), 4000),
                 setInterval(() => guardTick(true), 1500), setInterval(guardMarks, 1000));
 }
 
