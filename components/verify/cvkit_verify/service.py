@@ -90,6 +90,12 @@ def load(path: str) -> Config:
     return cfg
 
 
+def verdict_of(v: vision.Verdict) -> dict:
+    """The model's answer as it goes on events.verified.* and alerts."""
+    return {"real": v.real, "label": v.label, "people": v.people, "others": v.others, "confidence": v.confidence,
+            "description": v.description}
+
+
 class Verifier:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -378,7 +384,7 @@ class Verifier:
             out = self.verified_doc(group, rep, rep, None, "hailo", "cloud off")
             out["cost"] = round(v.cost, 6)
             out["shadow"] = {"ok": v.ok, "real": v.real if v.ok else None, "label": v.label, "confidence": v.confidence,
-                             "description": v.description, "model": v.model, "cost": round(v.cost, 6),
+                             "description": v.description, "others": v.others, "model": v.model, "cost": round(v.cost, 6),
                              "latency_s": round(v.seconds, 2), "error": v.error}
             await js.publish(f"events.verified.{rep['site']}.{rep['camera']}", json.dumps(out).encode(),
                              headers={"Nats-Msg-Id": f"{rep['event_id']}:shadow"})
@@ -390,7 +396,7 @@ class Verifier:
         if not (v and v.ok):
             return None
         return {"real": v.real, "label": v.label, "people": v.people, "confidence": v.confidence,
-                "description": v.description, "detail": v.detail or None, "subject": v.subject,
+                "description": v.description, "others": v.others, "detail": v.detail or None, "subject": v.subject,
                 "checks": v.answers or None, "matches": v.matches or None}
 
     def verified_doc(self, group: str, d: dict, rep: dict, v: vision.Verdict | None, status: str, reason: str,
@@ -429,7 +435,8 @@ class Verifier:
                 rep["camera"], group, label, conf, status == "verified" or hailo,
                 answers=v.answers if (v and v.ok) else None, subject=v.subject if (v and v.ok) else None,
                 checked=status == "verified", site=rep["site"],
-                ignored=subjectlib.ignored(getattr(self, "subjects", []), rep["site"]))
+                ignored=subjectlib.ignored(getattr(self, "subjects", []), rep["site"]),
+                others=v.others if (v and v.ok) else None)
         for d in docs:
             out = self.verified_doc(group, d, rep, v, status, reason, why)
             await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),
@@ -443,6 +450,9 @@ class Verifier:
                 self.stats["suppressed"] += 1
                 log.info("%s %s not alerted: %s", rep["camera"], label, json.dumps(why))
             return
+        if label not in rule.labels:
+            # the rule matched on something the model saw elsewhere in the frame (Rule.include_others): name that
+            label = next(f for f in rule.labels if (v.others or {}).get(f))
         cams = sorted({d["camera"] for d in docs})
         shown = [names.label(getattr(self, "names", {}), rep["site"], c) for c in cams]
         what = (v.subject or v.detail) if (v and v.ok and (v.subject or v.detail)) else label

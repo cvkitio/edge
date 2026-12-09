@@ -18,7 +18,11 @@ Tier 2  only Tier 1 start events    vision model via OpenRouter (nas01)   <- thi
    rest of the group. A rejection covers only the event that was checked: the next one is checked too
    (up to `max_checks_per_group`), so a false box with a high score can't hide a real person.
 3. The model gets the snapshot (with the detector's box drawn on it) and a zoomed crop of the box, and
-   returns `{real, label, people, confidence, description}` (`cvkit_verify/vision.py`).
+   returns `{real, label, people, others, confidence, description}` (`cvkit_verify/vision.py`). `real` and
+   `label` are about the box only; `others` counts what else is in the full frame by family, with short
+   kinds (`{"animal": 2, "kinds": ["2 dogs"]}`), and the description covers the whole frame. The console
+   shows it as "Also in view", its label filter finds those events too, and a rule with
+   `include_others = true` also alerts on them (off by default, so a parked car never alerts by itself).
 4. Every original event is published to `events.verified.<site>.<camera>` (schema `cvkit.verified.v1`,
    with `dedupe_of` pointing at the event that was checked). Both subjects are stored in the hub's
    `VERIFIED` stream.

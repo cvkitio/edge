@@ -756,6 +756,11 @@ $("#ev-more").onclick = () => loadEvents(false);
 let tagTimer = null;
 $("#f-tag").oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => loadEvents(true), 350); };
 
+function alsoInView(o) {  // verdict.others: what the model saw elsewhere in the frame, e.g. "2 dogs"
+  if (!o) return "";
+  if (Array.isArray(o.kinds) && o.kinds.length) return o.kinds.join(", ");
+  return FAMILIES.filter(f => o[f] > 0).map(f => `${o[f]} ${f === "person" ? (o[f] === 1 ? "person" : "people") : f + (o[f] === 1 ? "" : "s")}`).join(", ");
+}
 let current = null;
 function openEvent(id) {
   const e = rows[id]; current = e;
@@ -775,7 +780,7 @@ function openEvent(id) {
     ["Recognised as", v.subject || ""], ["What it is", v.detail || ""],
     ["Watch list", v.matches && v.matches.length ? "saw " + v.matches.join("; ") : v.checks ? "none of the rules' phrases" : ""],
     ["Rule checks", v.checks ? Object.entries(v.checks).map(([k, x]) => `${k}: ${x ? "yes" : "no"}`).join(", ") : ""],
-    ["People", v.people], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
+    ["People", v.people], ["Also in view", alsoInView(v.others)], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
@@ -1596,7 +1601,9 @@ function ruleCard(r, i) {
     <div class="checks"><label><input type="checkbox" data-k="unknown_only" ${r.unknown_only ? "checked" : ""}>
       Only when it isn't a known subject (a stranger, someone else's dog)</label>
       <label><input type="checkbox" data-k="unverified" ${r.unverified === false ? "" : "checked"}>
-      Also alert when the model couldn't check (budget used, API down)</label></div>
+      Also alert when the model couldn't check (budget used, API down)</label>
+      <label><input type="checkbox" data-k="include_others" ${r.include_others ? "checked" : ""}>
+      Also alert when the model sees these elsewhere in the frame (e.g. dogs beside a person)</label></div>
     ${r.watch_for || (r.subjects || []).length || r.unknown_only ? `<div class="model-note">This rule needs the cloud check: it never fires on Hailo-only or unchecked events.</div>` : ""}
     ${r.watch_for ? `<div class="model-note">Alerts when it arrives: not again while the camera keeps seeing it (a parked van), only after it's been gone for the time above.</div>` : ""}`;
   el.querySelector("[data-del]").onclick = () => { collect(); rules.splice(i, 1); drawRules(); };
@@ -1612,7 +1619,7 @@ function collect() {
       hours: from && to ? `${from}-${to}` : "", min_confidence: parseFloat(g("min_confidence").value || "0"),
       cooldown_s: 60 * parseFloat(g("cooldown").value || "0"), unverified: g("unverified").checked,
       watch_for: g("watch_for").value.trim(), rearm_s: 60 * parseFloat(g("rearm").value || "0"), subjects: g("subjects").value.split(",").map(s => s.trim()).filter(Boolean),
-      unknown_only: g("unknown_only").checked};
+      unknown_only: g("unknown_only").checked, include_others: g("include_others").checked};
   });
 }
 function drawRules() {

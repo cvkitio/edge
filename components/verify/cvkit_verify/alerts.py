@@ -30,6 +30,8 @@ except on a rule that names them in ``subjects``. The verified event then says w
 
 ``watch_for``, ``subjects`` and ``unknown_only`` need the cloud check: the vision model answers them in the same
 call that verifies the detection, so a rule with them never fires on a Hailo-only or unverified event.
+  include_others = false              # also match when the model saw a watched family elsewhere in the frame
+                                      # (verdict.others, e.g. dogs beside the person the detector boxed)
 
 The config rules seed NATS KV ``cvkit_verify.rules`` (JSON list) the first time the service starts; after
 that the KV copy is the one in force, and cvkit-console edits it. The service reloads it every minute.
@@ -81,6 +83,7 @@ class Rule:
     watch_for: str = ""           # plain-words condition the vision model checks ("a forest raven")
     subjects: list[str] = field(default_factory=list)   # only these known subjects
     unknown_only: bool = False    # only when it isn't any known subject
+    include_others: bool = False  # also match on families the model saw elsewhere in the frame (verified only)
     rearm_s: float = 1800.0       # watch_for rules: quiet time on a camera before the phrase counts as arriving again
 
     @property
@@ -108,7 +111,7 @@ class Rule:
                 raise ValueError("hours must look like 18:00-06:30") from None
         r.min_confidence = min(1.0, max(0.0, float(r.min_confidence)))
         r.cooldown_s = max(0.0, float(r.cooldown_s))
-        r.unverified, r.enabled = bool(r.unverified), bool(r.enabled)
+        r.unverified, r.enabled, r.include_others = bool(r.unverified), bool(r.enabled), bool(r.include_others)
         r.watch_for = " ".join(str(r.watch_for or "").split())[:200]
         r.subjects = [" ".join(str(x).split())[:60] for x in (r.subjects or []) if str(x).strip()]
         r.unknown_only = bool(r.unknown_only)
@@ -127,14 +130,18 @@ class Rule:
         t = now.time()
         return a <= t < b if a <= b else (t >= a or t < b)
 
-    def applies(self, camera: str, label: str) -> bool:
-        """Could this rule fire for this camera and family (before asking the model anything)?"""
-        return self.enabled and label in self.labels and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
+    def applies(self, camera: str, label: str, others: dict | None = None, verified: bool = False) -> bool:
+        """Could this rule fire for this camera and family (before asking the model anything)? With
+        ``include_others``, a watched family the model saw elsewhere in the frame counts too (verified only)."""
+        seen = label in self.labels or (self.include_others and verified and bool(others)
+                                        and any((others.get(f) or 0) > 0 for f in self.labels))
+        return self.enabled and seen and any(fnmatch.fnmatch(camera, p) for p in self.cameras)
 
     def matches(self, camera: str, label: str, confidence: float, verified: bool, now: dt.datetime,
-                answers: dict | None = None, subject: str | None = None, checked: bool | None = None) -> bool:
+                answers: dict | None = None, subject: str | None = None, checked: bool | None = None,
+                others: dict | None = None) -> bool:
         """``answers``: rule name -> did the model see ``watch_for``; ``subject``: the known subject it named (or
-        None); ``checked``: the model answered (defaults to ``verified``)."""
+        None); ``checked``: the model answered (defaults to ``verified``); ``others``: what else it saw."""
         if not self.enabled or (not verified and not self.unverified):
             return False
         if self.needs_model:
@@ -147,7 +154,7 @@ class Rule:
                 return False
             if self.unknown_only and low:
                 return False
-        return (self.applies(camera, label) and (not verified or confidence >= self.min_confidence)
+        return (self.applies(camera, label, others, verified) and (not verified or confidence >= self.min_confidence)
                 and self.in_hours(now))
 
 
@@ -167,12 +174,14 @@ class Alerter:
         self.gone: set[str] = set()           # device keys FCM called unregistered; the service deletes them
 
     def due(self, camera: str, group: str, label: str, confidence: float, verified: bool,
-            answers: dict | None = None, subject: str | None = None, checked: bool | None = None) -> Rule | None:
-        return self.decide(camera, group, label, confidence, verified, answers, subject, checked)[0]
+            answers: dict | None = None, subject: str | None = None, checked: bool | None = None,
+            others: dict | None = None) -> Rule | None:
+        return self.decide(camera, group, label, confidence, verified, answers, subject, checked, others=others)[0]
 
     def decide(self, camera: str, group: str, label: str, confidence: float, verified: bool,
                answers: dict | None = None, subject: str | None = None, checked: bool | None = None,
-               site: str = "", ignored: set[str] | frozenset = frozenset()) -> tuple[Rule | None, dict | None]:
+               site: str = "", ignored: set[str] | frozenset = frozenset(),
+               others: dict | None = None) -> tuple[Rule | None, dict | None]:
         """The rule that alerts now, or None and why not: ``{"by": "subject" | "seen" | "cooldown", "rule", ...}``
         (None when no rule matched at all). ``ignored``: lower-case names of the site's don't-alert subjects."""
         now = dt.datetime.now(self.tz)
@@ -180,7 +189,7 @@ class Alerter:
         low = (subject or "").lower()
         why = None
         for r in self.rules:
-            if not r.matches(camera, label, confidence, verified, now, answers, subject, checked):
+            if not r.matches(camera, label, confidence, verified, now, answers, subject, checked, others):
                 continue
             seen_k = (r.name, f"{site}.{camera}")
             if low and low in ignored and low not in {s.lower() for s in r.subjects}:
