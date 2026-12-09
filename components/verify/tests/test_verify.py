@@ -308,7 +308,9 @@ def test_superres_crop_and_fallback(tmp_path, monkeypatch):
     out, how = superres.zoom(buf.getvalue(), [0.4, 0.4, 0.5, 0.6])
     im = Image.open(io.BytesIO(out))
     assert how.startswith("Lanczos")
-    assert im.width % 4 == 0 and 600 < im.width < 700      # the box (96 px) plus 35% each side, times 4
+    assert im.width % 4 == 0 and 370 < im.width < 400      # just the box (96 px), times 4
+    raw = Image.open(io.BytesIO(superres.crop(buf.getvalue(), [0.4, 0.4, 0.5, 0.6])))
+    assert raw.size == (im.width // 4, im.height // 4)       # same region, unscaled, for the side-by-side view
     with pytest.raises(ValueError):
         superres.zoom(buf.getvalue(), [0.5, 0.5, 0.501, 0.501])
 
