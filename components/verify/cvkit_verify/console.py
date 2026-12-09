@@ -844,7 +844,20 @@ class Console:
                                "motion_events": int(sum(prom_values(text, "emd_motion_events_total")))})
             except Exception as ex:  # noqa: BLE001
                 agents.append({"edge": e.name, "error": type(ex).__name__})
-        return {"leafs": leafs, "cameras": cams, "agents": agents}
+        queues = []     # Tier 1 detection queue per edge box, from its edge.status heartbeat
+        for (site, edge), doc in sorted(self.edge_status.items()):
+            t1 = doc.get("tier1") or {}
+            if not self.site_ok(site) or not t1:
+                continue
+            behind = sorted(((n, c.get("backlog_s", 0)) for n, c in (doc.get("cameras") or {}).items()
+                             if c.get("backlog_frames")), key=lambda x: -x[1])
+            queues.append({"site": site, "edge": edge, "slots": t1.get("slots"), "busy": t1.get("busy"),
+                           "waiting": t1.get("waiting", 0), "oldest_wait_s": t1.get("oldest_wait_s", 0),
+                           "backlog_frames": t1.get("backlog_frames", 0), "backlog_s": t1.get("backlog_s", 0),
+                           "dropped": t1.get("dropped"), "queued_total": t1.get("denied", 0),
+                           "behind": [{"camera": n, "s": s} for n, s in behind[:5]],
+                           "age_s": round(time.time() - doc.get("_received", time.time()))})
+        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues}
 
     async def admin_sites(self) -> dict:
         """The Admin tab's sites table: every configured site (and any other that has sent something), with its edge
