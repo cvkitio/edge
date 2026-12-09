@@ -28,8 +28,9 @@ name = "gate"                         # must match motion_topic neolink/<name>/s
 username = "admin"
 password = "CHANGE-ME-camera-password"
 uid = "0123456789ABCDEF"              # required for battery cameras (UDP); on the label and in the app's device info
-# address = "192.168.1.50"            # optional: also send the UDP discovery straight to this IP (no
-                                      # broadcast needed, so it works across VLANs and from a pod network)
+# address = "192.168.1.50"            # optional: also send the UDP discovery straight to this IP. Run
+                                      # Neolink on the camera's own network segment anyway: an Argus-type
+                                      # camera on a routed VLAN ignored unicast discovery from another subnet
 discovery = "local"                   # find it on the LAN by UID; "relay" goes via Reolink's servers
 push_notifications = false            # don't register with Reolink's push service
 idle_disconnect = true                # drop the camera 30 s after the last RTSP client leaves, so it sleeps

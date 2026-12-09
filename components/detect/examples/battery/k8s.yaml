@@ -30,9 +30,9 @@ spec:
       labels: {app: neolink}
     spec:
       # A battery camera is reached over UDP and always needs its `uid`. discovery = "local" broadcasts on
-      # the node's own LAN (needs hostNetwork, and only reaches a camera on that same network segment) and
-      # also unicasts to `address`, if set. With `address = "<camera IP>"` in neolink.toml the pod network
-      # is enough, also for a camera on a routed VLAN: then drop hostNetwork (and dnsPolicy).
+      # the node's own LAN and also unicasts to `address`, if set. Keep hostNetwork and run this pod on a
+      # node on the camera's own network segment: in a test, a camera on a routed VLAN answered neither
+      # unicast discovery from the pod network (masqueraded source port) nor from the node (hostNetwork).
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       containers:

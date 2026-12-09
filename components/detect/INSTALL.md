@@ -510,8 +510,12 @@ Limits we know of:
   nothing over MQTT (the examples set it); it publishes `status/motion` retained, so cvkit ignores retained
   messages (otherwise every reconnect would replay an old "on" and wake the camera); and a battery camera is
   found over UDP only by its `uid`, by broadcast on the local segment and by unicast to `address` if set.
-  Set `address` when the camera is on another VLAN or the bridge runs on a pod network: broadcasts don't
-  cross either.
+- **Run the bridge on the camera's own network segment.** In a test with an Argus-type camera on a routed
+  VLAN, Neolink's unicast discovery to `address` reached the camera (UDP 2015 accepted, 2018 refused) but
+  the camera never answered: not from a Kubernetes pod network (whose masquerade also rewrites the UDP
+  source port Neolink advertises) and not from the node itself with hostNetwork. Broadcast discovery doesn't
+  cross a router either. Put Neolink on a host, or a node interface, in the camera's VLAN; or use
+  `discovery = "relay"`, which goes through Reolink's servers.
 - **The camera login is the device's own** (usually `admin` and the password set in the app), not the
   Reolink cloud account's email and password.
 - **Unverified:** the energy figures above.
