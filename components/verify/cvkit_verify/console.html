@@ -1102,8 +1102,10 @@ async function frameSubject(L, T, W, H) {
   const v = pv(), i = P.times ? Math.max(0, pidx(v.currentTime)) : -1, t = i >= 0 ? P.times[i] : v.currentTime;
   const mx = Math.round(W * 0.04), my = Math.round(H * 0.04);
   const x0 = Math.max(0, L - mx), y0 = Math.max(0, T - my), x1 = Math.min(v.videoWidth, L + W + mx), y1 = Math.min(v.videoHeight, T + H + my);
-  const c = document.createElement("canvas"); c.width = x1 - x0; c.height = y1 - y0;
-  c.getContext("2d").drawImage(v, x0, y0, c.width, c.height, 0, 0, c.width, c.height);
+  // the saved picture is 256 px, so send at most 768 px: a big box on a 2K/4K clip would pass the 1 MB upload limit
+  const k = Math.min(1, 768 / Math.max(x1 - x0, y1 - y0));
+  const c = document.createElement("canvas"); c.width = Math.round((x1 - x0) * k); c.height = Math.round((y1 - y0) * k);
+  c.getContext("2d").drawImage(v, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
   const blob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.92));
   const b64 = await new Promise(res => { const r = new FileReader(); r.onload = () => res(String(r.result).split(",")[1]); r.readAsDataURL(blob); });
   DRAWN = null; $("#d-draw-box").hidden = true; clearFrameCrop();
