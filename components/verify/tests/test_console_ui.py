@@ -562,3 +562,19 @@ def test_clip_player_steps_frames_jogs_and_zooms_a_region(server, page):
     r = page.evaluate("""async () => { const r = await fetch('api/events/e2/clip', {headers: {Range: 'bytes=100-199'}});
       return [r.status, r.headers.get('Content-Range'), (await r.arrayBuffer()).byteLength]; }""")
     assert r[0] == 206 and r[1].startswith("bytes 100-199/") and r[2] == 100   # seekable: the browser can fetch any part
+
+
+def test_a_drag_that_ends_on_the_backdrop_does_not_close_the_dialog(server, page):
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator(".ev").first.click()
+    page.wait_for_selector("#dlg[open]")
+    # press inside the dialog, let go over its backdrop: some browsers then send the click to the dialog itself
+    page.evaluate("""() => { const d = document.querySelector('#dlg');
+      document.querySelector('#d-img').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+      d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
+    assert page.locator("#dlg[open]").count() == 1
+    page.evaluate("""() => { const d = document.querySelector('#dlg');      // a real backdrop click still closes it
+      d.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); d.dispatchEvent(new MouseEvent('click', {bubbles: true})); }""")
+    page.wait_for_selector("#dlg:not([open])", state="attached")

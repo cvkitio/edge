@@ -685,7 +685,20 @@ function showSnapshot() {
 const zoomDlg = $("#d-zoomed");
 function closeZoom() { if (zoomDlg.open) zoomDlg.close(); }
 $("#zoom-close").onclick = closeZoom;
-zoomDlg.onclick = ev => { if (ev.target === zoomDlg) closeZoom(); };
+// a dialog closes from its backdrop only when the press started there too: a drag that ends past the edge of
+// the picture, jog or timeline must not count as a click on the backdrop
+function backdropClose(dlg, close) {
+  let downOn = null;
+  dlg.addEventListener("pointerdown", ev => { downOn = ev.target; });
+  dlg.addEventListener("click", ev => { if (ev.target === dlg && downOn === dlg) close(); downOn = null; });
+}
+// after a drag, swallow the click the browser fires on whatever is under the pointer when it is let go
+function eatNextClick() {
+  const eat = ev => { ev.stopPropagation(); ev.preventDefault(); };
+  window.addEventListener("click", eat, {capture: true, once: true});
+  setTimeout(() => window.removeEventListener("click", eat, {capture: true}), 300);
+}
+backdropClose(zoomDlg, closeZoom);
 $("#d-zoom").onclick = async () => {
   const id = current.event_id, b = $("#d-zoom");
   b.disabled = true; b.textContent = "Enlarging…";
@@ -814,7 +827,7 @@ function playerUpdate(i) {
     if (P.drag) pseekT(t);
   });
   tr.addEventListener("pointerleave", () => { const h = tr.querySelector(".hover"); if (h) h.remove(); });
-  tr.addEventListener("pointerup", () => { P.drag = false; });
+  tr.addEventListener("pointerup", () => { if (P.drag) eatNextClick(); P.drag = false; });
   tr.addEventListener("keydown", ev => { if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") { ev.preventDefault(); ev.stopPropagation(); pstep(ev.key === "ArrowRight" ? 1 : -1); } });
   // the jog strip: every 8 px of drag is one frame, either way; the ridges move with it
   const jog = $("#p-jog"); let jx = null, jacc = 0, joff = 0;
@@ -824,7 +837,7 @@ function playerUpdate(i) {
     const dx = ev.clientX - jx; jx = ev.clientX; jacc += dx; joff += dx; jog.style.setProperty("--jog", joff + "px");
     while (Math.abs(jacc) >= 8) { pstep(jacc > 0 ? 1 : -1); jacc -= Math.sign(jacc) * 8; }
   });
-  jog.addEventListener("pointerup", () => { jx = null; });
+  jog.addEventListener("pointerup", () => { if (jx !== null) eatNextClick(); jx = null; });
   jog.addEventListener("wheel", ev => { ev.preventDefault(); pstep(ev.deltaY > 0 ? 1 : -1); }, {passive: false});
   // keys while the clip is showing
   $("#dlg").addEventListener("keydown", ev => {
@@ -851,7 +864,7 @@ function playerUpdate(i) {
     Object.assign(box.style, {left: Math.min(x, s0[0]) + "px", top: Math.min(y, s0[1]) + "px", width: Math.abs(x - s0[0]) + "px", height: Math.abs(y - s0[1]) + "px"});
   });
   sel.addEventListener("pointerup", ev => {
-    if (!s0) return; const [x, y] = rel(ev), a = s0; s0 = null;
+    if (!s0) return; const [x, y] = rel(ev), a = s0; s0 = null; eatNextClick();
     const r = sel.getBoundingClientRect(), sx = v.videoWidth / r.width, sy = v.videoHeight / r.height;
     const L = Math.round(Math.min(x, a[0]) * sx), T = Math.round(Math.min(y, a[1]) * sy);
     const W = Math.round(Math.abs(x - a[0]) * sx), H = Math.round(Math.abs(y - a[1]) * sy);
@@ -888,7 +901,7 @@ $("#d-debug").onclick = () => {
   openDebug(current.site, current.camera, current.camera_name, t - 120);
 };
 $("#dlg-close").onclick = () => $("#dlg").close();
-$("#dlg").onclick = ev => { if (ev.target === $("#dlg")) $("#dlg").close(); };
+backdropClose($("#dlg"), () => $("#dlg").close());
 $("#dlg").addEventListener("close", () => { closeZoom(); showSnapshot(); });
 
 // ---- what happened (edge debug timeline)
@@ -935,7 +948,7 @@ function openDebug(site, camera, name, since) {
 }
 $("#dbg-range").onchange = loadDebug; $("#dbg-refresh").onclick = loadDebug;
 $("#dbg-close").onclick = () => $("#dbg-dlg").close();
-$("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").close(); };
+backdropClose($("#dbg-dlg"), () => $("#dbg-dlg").close());
 
 // ---- cameras
 let camTimer = null, liveTimer = null;
@@ -1023,7 +1036,7 @@ function openLive(c) {
 }
 $("#live-close").onclick = () => $("#live-dlg").close();
 $("#live-dlg").onclose = () => clearInterval(liveTimer);
-$("#live-dlg").onclick = ev => { if (ev.target === $("#live-dlg")) $("#live-dlg").close(); };
+backdropClose($("#live-dlg"), () => $("#live-dlg").close());
 
 // ---- guard view (issue #22): live wall of every camera, the one with the latest event first
 const G = {cams: [], tiles: new Map(), lastEv: new Map(), timers: [], order: "", reorderAt: 0, lock: null};
