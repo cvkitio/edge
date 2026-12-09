@@ -615,3 +615,13 @@ def test_guard_view_cameras_and_latest_events(server, page):
     first.click()                                                         # opens the event
     page.wait_for_selector("#dlg[open]")
     page.evaluate("localStorage.clear()")
+
+
+def test_analytics_shows_what_was_seen(server, page):
+    c, url = server
+    a = c.analytics(days=1)
+    assert sum(a["seen"]["person"]) >= 1 and sum(a["seen"]["vehicle"]) >= 1    # model's labels: person, vehicle
+    assert "truck" not in a["seen"]                                         # the rejected truck isn't counted
+    page.goto(url + "/#analytics")
+    page.wait_for_function("document.querySelector('#a-seen h3') && document.querySelector('#a-seen').textContent.includes('Person (')")
+    assert "What was seen" in page.locator("#a-seen h3").inner_text()

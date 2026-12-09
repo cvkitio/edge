@@ -339,6 +339,7 @@ body.kiosk main { max-width: none; padding: 6px; }
     <div class="stats" id="a-stats"></div>
     <div class="stack">
       <div class="chart" id="a-main"></div>
+      <div class="chart" id="a-seen"></div>
       <div class="chart" id="a-motion"></div>
       <h2 style="margin:6px 0 0">Cloud cost</h2>
       <div class="stats" id="a-cost-stats" style="margin:0"></div>
@@ -1291,6 +1292,16 @@ async function loadAnalytics() {
   $("#a-stats").innerHTML = stats.map(([l, n]) => `<div class="stat"><div class="n">${n.toLocaleString()}</div><div class="l">${esc(l)}</div></div>`).join("");
   const where = $("#a-camera").value || (SITE() ? "site " + SITE() : "all sites");
   bars($("#a-main"), `Detections over time, ${where}, split by what the cloud model decided`, d.buckets, bucket, d.total, SERIES);
+  const SEEN_C = {person: "--c-kept", vehicle: "--c-hailo", bicycle: "--c-motion", animal: "--c-unverified"};
+  const seenKeys = Object.keys(d.seen || {});
+  if (seenKeys.length) {
+    const tot = k => d.seen[k].reduce((a, b) => a + b, 0);
+    const known = ["person", "vehicle", "bicycle", "animal"].filter(k => seenKeys.includes(k)), rest = seenKeys.filter(k => !known.includes(k));
+    const data = {...d.seen}; if (rest.length) data.other = d.buckets.map((_, i) => rest.reduce((a, k) => a + d.seen[k][i], 0));
+    const series = [...known.map(k => [k, `${k[0].toUpperCase() + k.slice(1)} (${tot(k).toLocaleString()})`, SEEN_C[k]]),
+      ...(rest.length ? [["other", `Other (${rest.reduce((a, k) => a + tot(k), 0).toLocaleString()})`, "--c-rejected"]] : [])];
+    bars($("#a-seen"), `What was seen, ${where}: detections the model kept (or the Hailo's call with the cloud off), by what was there`, d.buckets, bucket, data, series);
+  } else $("#a-seen").innerHTML = "";
   bars($("#a-motion"), `Motion gate openings (Tier 0), ${where}`, d.buckets, bucket, d.total, [["motion", "Gate openings", "--c-motion"]], {h: 160, legend: false});
   const cams = Object.entries(d.cameras);
   const cmax = niceMax(Math.max(1, ...cams.flatMap(([, s]) => d.buckets.map((_, i) => SERIES.reduce((a, [k]) => a + s[k][i], 0)))));

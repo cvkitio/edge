@@ -682,6 +682,7 @@ class Console:
                                                        "cost": 0.0, "calls": 0})
         eff = {"cloud": defaultdict(int), "hailo": defaultdict(int)}   # see the "effectiveness" doc below
         by_label: dict[tuple[str, str], dict] = defaultdict(lambda: defaultdict(int))   # (mode, family) -> counts
+        seen: dict[str, list[int]] = defaultdict(lambda: [0] * len(keys))   # what was there, per bucket
         sites: set[str] = set()
 
         def bump(s_: str, cam: str, stage: str, t_: float, n: float = 1) -> None:
@@ -717,6 +718,14 @@ class Console:
                 continue
             if cost:
                 funnel[cam]["calls"] += 1
+            if st != "rejected" and not d.get("dedupe_of"):
+                v = d.get("verdict") or {}
+                what = v.get("label") if v.get("label") not in (None, "", "none") else \
+                    FAMILY.get((d.get("claim") or {}).get("label", ""), (d.get("claim") or {}).get("label") or "other")
+                what = FAMILY.get(what, what)
+                i = pos.get(key(t_))
+                if i is not None:
+                    seen[what][i] += 1
             mark = (self.reviews.get(eid) or {}).get("mark")
             if mark:
                 funnel[cam][mark] += 1
@@ -785,6 +794,7 @@ class Console:
                 "cost": cost, "effectiveness": effectiveness, "cloud": vs.get("cloud"),
                 "cameras": dict(sorted(per_cam.items())), "funnel": dict(sorted(funnel.items())),
                 "labels": dict(sorted(labels.items(), key=lambda kv: -kv[1])), "sites": sorted(sites),
+                "seen": dict(sorted(seen.items(), key=lambda kv: -sum(kv[1]))),
                 "note": "motion and hailo cover the hub's DETECT retention (30 days); labels cover all of it"}
 
     # -- storage and health ----------------------------------------------------
