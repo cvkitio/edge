@@ -59,3 +59,12 @@ dependencies, under those packages' own licences.
 |---|---|---|
 | FFmpeg 7.1.5 libavcodec and libavutil, patched (`libavcodec_cvkit.so.61`, `libavutil_cvkit.so.59`) | LGPL-2.1-or-later | Built by `ffmpeg/build.sh` with no `--enable-gpl`, `--enable-nonfree` or `--enable-version3` (the script checks `config.h`): H.264, HEVC and H.261 decoders only. The two patches in `ffmpeg/patches/` (HEVC motion-vector export and the `mvs_only` option) are under FFmpeg's licence. Source: https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz plus those patches. The tarball carries the licence, the patches and the source location in `opt/cvkit/ffmpeg/share/cvkit-ffmpeg/`. |
 | `libemd_mvprobe.so` | as this repository | links the libraries above dynamically |
+
+## Not in any artefact: the battery-camera bridge
+
+Battery cameras (`mode = "wake"`) are reached through **Neolink** (AGPL-3.0,
+https://github.com/QuantumEntangledAndy/neolink) and an MQTT broker such as **mosquitto** (EPL-2.0 /
+EDL-1.0). Both run as their own containers from their upstream images (`examples/battery/`). cvkit-detect
+talks to them only over RTSP and MQTT. No code from either is copied into, linked into or shipped with
+cvkit. cvkit's MQTT subscriber (`cvkit_detect/wake.py`) is written for cvkit and is MIT like the rest
+of this repository.

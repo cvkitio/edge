@@ -25,6 +25,8 @@ What every install needs:
 
 - **Cameras that serve RTSP with H.264 or H.265.** Use each camera's sub-stream (640×360 to 1280×720 at
   10 fps) with a keyframe every second. The full-resolution stream is optional and is used for clips.
+  Battery cameras that sleep (Reolink Argus and similar) serve no RTSP of their own: see
+  [Battery and solar cameras](#battery-and-solar-cameras).
 - **One username and password that opens the cameras.** Keep it in a secret store and pass it in as the
   environment variables `CAMERA_USER` and `CAMERA_PASS`. Config files only hold `${CAMERA_USER}` and
   `${CAMERA_PASS}` placeholders, so they can be shared or committed.
@@ -363,6 +365,157 @@ py -3.12 -m venv .venv; .venv\Scripts\pip install numpy opencv-python-headless o
 To build the whole bundle on Linux: `python3 release/bundle.py --target windows-x64` (needs
 `x86_64-w64-mingw32-gcc` for the inspector DLL; `release/targets/windows.sh build` runs it in a container).
 
+## Battery and solar cameras
+
+Battery cameras such as the Reolink Argus range sleep most of the time and serve no RTSP (no TCP port
+answers while they sleep). They wake for their own PIR motion, on a schedule, or when the Reolink app asks,
+using Reolink's own UDP protocol. cvkit-detect handles them with `mode = "wake"`. It opens the camera's
+stream only for a short look: every `wake_every` seconds, when the camera reports motion, or when you
+press **Wake now** in the console. It runs `wake_seconds` of frames through the same detector and events
+as any other camera, then closes the stream so the camera can sleep again.
+
+```
+cvkit-detect ──RTSP (only during a look)──▶ Neolink bridge ──Reolink UDP protocol──▶ battery camera
+     ▲                                          │
+     └──MQTT neolink/<camera>/status/motion─────┘ (via mosquitto)
+```
+
+### The bridge runs separately (licence)
+
+cvkit doesn't speak Reolink's protocol itself. The open-source bridge is
+[Neolink](https://github.com/QuantumEntangledAndy/neolink). It wakes the camera when an RTSP client
+connects, serves the stream as ordinary RTSP, and publishes the camera's motion and battery level over MQTT.
+Neolink is **AGPL-3.0**. cvkit artefacts must stay MIT/LGPL-compatible, so:
+
+- Neolink runs as **its own container**, from its upstream image, unmodified.
+- cvkit-detect talks to it only over the network: RTSP for frames, MQTT for motion alerts.
+- No Neolink code is copied into, linked into or shipped with any cvkit artefact. cvkit's MQTT client
+  (`cvkit_detect/wake.py`) is a small MQTT 3.1.1 subscriber written for cvkit.
+- If you change Neolink and offer it to others over a network, the AGPL applies to your changes.
+  Running the upstream image unmodified for yourself puts no obligation on cvkit.
+
+### Set it up
+
+Example files are in [examples/battery/](examples/battery/):
+
+| File | What it is |
+|---|---|
+| `neolink.toml.example` | The bridge config for one camera: UID, camera login, RTSP user, `idle_disconnect = true`, MQTT motion. It holds passwords, so it becomes a Secret or a `chmod 600` file. It is never committed. |
+| `compose.yaml` | Docker Compose: Neolink + mosquitto + cvkit-detect on host networking. The bridge login comes from `bridge.env`. |
+| `k8s.yaml` | Kubernetes: a Neolink + mosquitto pod and a Service next to `deploy/k8s/cvkit-detect.yaml`. The config comes from the `neolink-config` Secret, and the bridge login is added to the `cvkit-cameras` Secret. |
+| `detect.toml.example` | The `[mqtt]` and `[[camera]]` blocks for detect.toml. |
+
+The detect.toml part:
+
+```toml
+[mqtt]
+url = "mqtt://127.0.0.1:1883"          # the broker Neolink publishes to; username/password as ${VARS}
+
+[[camera]]
+name = "gate"
+url = "rtsp://${CAMERA_BRIDGE_USER}:${CAMERA_BRIDGE_PASS}@127.0.0.1:8554/gate/subStream"
+codec = "h264"                         # set it: "auto" would wake the camera at every start just to ask
+mode = "wake"                          # "always" (default) streams all the time
+wake_every = 600                       # seconds between scheduled looks (default 600)
+wake_seconds = 6                       # frames per look, counted from the first frame (default 6)
+wake_on_motion = true                  # also look when the camera reports motion (default true)
+# motion_topic = "neolink/gate/status/motion"   # default; any topic with "on" or {"occupancy": true} works
+# wake_min_gap = 30                    # never start a look sooner than this after the last one ended
+# wake_timeout = 20                    # no picture this long after opening: the look failed
+```
+
+How a look runs:
+
+- Only one look is open at a time.
+- Motion alerts that arrive during a look, or within `wake_min_gap` after it, merge into one look.
+- When a look gets no picture (camera out of Wi-Fi range, battery flat, bridge down), the next scheduled
+  look waits longer: 1×, 2×, 4× the interval, up to an hour.
+- After three failed looks in a row the camera shows as `unreachable`.
+- A motion alert still triggers a look straight away.
+- The gate is bypassed: each frame of a look goes straight to the detector, because a few seconds of
+  frames give the gate no quiet baseline to learn. Leave `main_url` unset: a second stream doubles the
+  camera's awake time.
+
+### What you see
+
+The `edge.status` heartbeat reports a battery camera with:
+
+- `"mode": "wake"`;
+- `"state"`: `asleep`, `waking` (stream opened, no picture yet), `awake` or `unreachable`;
+- a `wake` block with `last_wake`, `last_reason` (`schedule`, `motion` or `request`), `next_wake`,
+  `wakes`, `failures` and `motion_events`.
+
+`edge.wake.<site>.<camera>` (request/reply) asks for a look now. It respects `wake_min_gap` and never
+opens a second look.
+
+In the console's Cameras tab, a battery camera shows `asleep` in grey, never as a fault. Its tile adds
+"Battery camera · last look 14:02 (motion) · next 14:12". The tile and the large view show the picture
+from the last look, labelled as such. The large view explains that the camera sleeps and has a **Wake now**
+button for owners. Each wake costs battery, so reviewers and viewers can't press it.
+
+### How often to look: 10 minutes by default
+
+The default is a look **every 10 minutes (`wake_every = 600`) plus a look on every motion alert**.
+Use 15 minutes (`900`) for a 3 W panel, for no panel, or for a high-latitude winter. A look every minute
+is allowed (`wake_every = 60` is the minimum), but cvkit-detect logs a warning below 300 s, because the
+battery will run down. Lower `wake_every` only on mains power, or for a short while.
+
+**Sourced figures** (Reolink and Neolink documentation, December 2026):
+
+- **Battery capacity:** Argus 3 Pro 6000 mAh [1], Argus 4 Pro 5000 mAh [2].
+- **Reolink's battery-life figures** assume 300 s of activity a day. On that basis a full charge lasts
+  about 5 months on an Argus 3 Pro and 2 months on an Argus 4 / 4 Pro [3].
+- **Solar panels:** Reolink's panels are 3 W, and Solar Panel 2 is 6 W [4]. Reolink says 20 minutes of
+  sun a day (3 W) or 10 minutes (6 W) keeps a camera running at that 300 s/day rate [3].
+- **Winter sun:** most locations get 2–4 peak sun hours a day, and heavy overcast cuts output by 70–90% [5].
+- **Neolink's idle tail:** with `idle_disconnect = true`, Neolink drops the camera 30 s after the last
+  client leaves [6]. So each look keeps the camera awake about 30 s beyond the window.
+
+**Estimates** (ours, derived from the figures above; not measured on a camera):
+
+- **Battery energy:** about 21.6 Wh (Argus 3 Pro) or 18 Wh (Argus 4 Pro), assuming a 3.6 V nominal cell.
+- **Power while awake:** 21.6 Wh over 150 days × 300 s is about 1.7 W (Argus 3 Pro). 18 Wh over
+  60 days × 300 s is about 3.6 W (Argus 4 Pro). We use 2 W below.
+- **One look:** about 5 s to wake and connect, plus the 6 s window, plus Neolink's 30 s tail, so about
+  40 s awake. That is about 0.02 Wh, or about 0.006 Wh without the tail.
+- **Solar input on a winter day:** a 6 W panel × 2 peak sun hours × 60% efficiency (the efficiency
+  Reolink uses in [3]) gives about 7 Wh on a clear day and 0.7–2 Wh overcast. A 3 W panel gives half that.
+
+| `wake_every` | Looks a day | Awake a day (est.) | Energy a day (est.) | Full battery alone (est., 21.6 Wh) | Kept up by (est., winter) |
+|---|---|---|---|---|---|
+| 60 s | 1440 | 16 h | ~32 Wh | < 1 day | nothing on solar: more than a 6 W panel makes in 4 peak hours |
+| 300 s | 288 | 3.2 h | ~6.4 Wh | ~3 days | a 6 W panel only on clear days |
+| **600 s (default)** | 144 | 1.6 h | ~3.2 Wh | ~7 days | a 6 W panel on clear days; the battery covers about a week of overcast |
+| 900 s | 96 | 1.1 h | ~2.1 Wh | ~10 days | a 3 W panel on clear days, a 6 W panel with margin |
+| 1800 s | 48 | 0.5 h | ~1.1 Wh | ~20 days | a 3 W panel with margin |
+
+Add each motion look on top. Motion looks are the useful ones, so the schedule mainly answers "is the
+camera still there, and what does it see now". **Wake now** in the console costs one look per press.
+
+Limits we know of:
+
+- **Motion alerts may not arrive while the camera sleeps.** Neolink publishes
+  `neolink/<camera>/status/motion` only while it is connected to the camera. Its README says the push
+  notifications it used to hear a sleeping camera's PIR were removed when Google withdrew that API [6].
+  With Neolink alone, a camera asleep between looks may therefore never report motion.
+- **Other motion sources work.** `motion_topic` can point at any MQTT publisher, for example a
+  Zigbee PIR sensor through Zigbee2MQTT (`{"occupancy": true}`) or an always-on Reolink hub bridged to
+  MQTT. That makes motion the main trigger and the schedule a background check.
+- **No battery-aware back-off yet.** Neolink can publish `battery_level`, but cvkit does not slow the
+  schedule when the battery is low.
+- **Not yet tested on a real battery camera.** The wake loop, the MQTT listener and the console were
+  tested against a looping file and a test MQTT broker, not against an Argus behind Neolink.
+- **Unverified Neolink details:** the RTSP path (`/<name>/subStream`; Neolink logs the paths it serves at
+  startup) and the energy figures above.
+
+Sources:
+[1] https://reolink.com/product/argus-3-pro/ ·
+[2] https://reolink.com/gb/product/argus-4-pro/ ·
+[3] https://support.reolink.com/hc/en-us/articles/900000421243 (battery life table, solar panel sun hours) ·
+[4] https://support.reolink.com/hc/en-us/articles/12962352122777-Getting-Started-with-Reolink-Solar-Panel ·
+[5] https://reolink.com/blog/how-much-sunlight-does-an-outdoor-solar-security-camera-need/ ·
+[6] https://github.com/QuantumEntangledAndy/neolink (README: `idle_disconnect`, MQTT topics, push notifications)
+
 ## Signing and notarisation (not done yet)
 
 No signing certificates exist for cvkit yet, so every artefact is unsigned. What each platform needs:
@@ -390,3 +543,5 @@ No signing certificates exist for cvkit yet, so every artefact is unsigned. What
 | Memory climbs steadily (tens of MB a minute) | An image older than b699c28 (the motion-vector decoder leaked). Rebuild, or set `[mv] enabled = false`. |
 | A camera stays `"state": "reconnecting"` | The camera refused the stream (session limit, wrong path) or the network dropped. |
 | `slot_waits` keeps rising | The detector can't keep up. Use a smaller model, more CPU or more `slots`. |
+| A battery camera shows `unreachable` | Three looks in a row got no picture: the bridge is down, the camera is out of Wi-Fi range or its battery is flat. Check the Neolink log; the camera's next look backs off to at most an hour. |
+| A battery camera never wakes on motion | Neolink only publishes motion while connected to the camera (see the limits under "Battery and solar cameras"), or `[mqtt]` is missing (cvkit-detect logs a warning at start). |

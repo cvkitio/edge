@@ -136,6 +136,12 @@ counts, restarts and the last error.
 The reply has `Cvkit-Ts` (when the keyframe arrived) or, with an empty body, `Cvkit-Error`. cvkit-console's
 Cameras tab uses it.
 
+Battery cameras that sleep (Reolink Argus and similar, `mode = "wake"`) are opened only for a few seconds
+at a time: on a schedule (every 10 minutes by default), on the camera's own motion alert over MQTT, or on
+request (`edge.wake.<site>.<camera>`). They are reached through a separately run bridge (Neolink), and
+their heartbeat state is `asleep`, `waking`, `awake` or `unreachable`. See
+[INSTALL.md, "Battery and solar cameras"](INSTALL.md#battery-and-solar-cameras).
+
 ## Install on an edge box
 
 For every platform (Pi, Linux Docker, Kubernetes, macOS, Windows) and for camera discovery, see

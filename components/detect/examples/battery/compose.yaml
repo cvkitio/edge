@@ -1,0 +1,35 @@
+# Battery cameras with Docker Compose: cvkit-detect + a Neolink bridge + an MQTT broker.
+#
+#   cp neolink.toml.example neolink.toml && chmod 600 neolink.toml   # fill in the camera UID and logins
+#   printf 'CAMERA_BRIDGE_USER=cvkit\nCAMERA_BRIDGE_PASS=...\n' > bridge.env && chmod 600 bridge.env
+#   docker compose up -d
+#
+# Neolink (AGPL-3.0) and mosquitto (EPL-2.0/EDL-1.0) are pulled from their upstream images, unmodified.
+# They are separate programs: cvkit-detect reaches them only over RTSP (8554) and MQTT (1883), and nothing
+# of theirs is copied into, linked into or shipped with cvkit. Pin the tags you have tested.
+services:
+  neolink:
+    image: quantumentangledandy/neolink:latest
+    restart: unless-stopped
+    network_mode: host          # UID discovery ("local") broadcasts on the LAN; RTSP on 127.0.0.1:8554
+    volumes:
+      - ./neolink.toml:/etc/neolink.toml:ro
+
+  mqtt:
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    network_mode: host
+    # mosquitto 2 listens on localhost only without a config, which is all we need on host networking
+    command: mosquitto -p 1883
+
+  cvkit:
+    image: cvkit-detect:${CVKIT_VERSION:-latest}
+    restart: unless-stopped
+    network_mode: host
+    env_file: bridge.env        # CAMERA_BRIDGE_USER / CAMERA_BRIDGE_PASS, used as ${...} in detect.toml
+    volumes:
+      - ./cvkit:/config         # ./cvkit/detect.toml: see detect.toml.example next to this file
+      - cvkit-data:/data
+    depends_on: [neolink, mqtt]
+volumes:
+  cvkit-data:

@@ -360,6 +360,8 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
   <button class="btn close" id="live-close" aria-label="Close">Close</button>
   <img class="big-live" id="live-img" alt="">
   <div style="padding:10px 16px" class="row"><strong id="live-name"></strong><span class="muted" id="live-age"></span></div>
+  <div style="padding:0 16px 12px;display:none" class="row" id="live-wake-row"><span class="muted" id="live-wake" style="font-size:13px"></span>
+    <button class="btn owner-only" id="live-wake-btn" title="Each wake uses some of the camera's battery">Wake now</button></div>
 </div></dialog>
 
 <script>
@@ -622,6 +624,18 @@ $("#dbg-dlg").onclick = ev => { if (ev.target === $("#dbg-dlg")) $("#dbg-dlg").c
 // ---- cameras
 let camTimer = null, liveTimer = null;
 function stopCams() { clearInterval(camTimer); camTimer = null; }
+// battery cameras (cvkit-detect mode = "wake"): asleep is their normal state, so it is never shown as a fault
+const WAKE = {asleep: ["rejected", "asleep"], waking: ["mark", "waking…"], awake: ["real", "awake"],
+              unreachable: ["alert", "unreachable"]};
+const clock = ts => new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false, hour: "2-digit", minute: "2-digit"});
+function wakeLine(c) {
+  const w = c.wake || {}, bits = [];
+  if (w.last_wake) bits.push(`last look ${clock(w.last_wake)}${w.last_reason ? " (" + w.last_reason + ")" : ""}`);
+  else bits.push("no look yet");
+  if (w.state === "waking" || w.state === "awake") bits.push("looking now");
+  else if (w.next_wake) bits.push(`next ${clock(w.next_wake)}`);
+  return "Battery camera · " + bits.join(" · ");
+}
 function liveUrl(c, w) { return `api/live/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}?w=${w}&t=${Date.now()}`; }
 async function refreshStill(tile, c, w) {
   const box = $(".live", tile);
@@ -632,8 +646,9 @@ async function refreshStill(tile, c, w) {
     let img = $("img", box);
     if (!img) { box.innerHTML = `<img alt="${esc(c.camera)}"><span class="age"></span>`; img = $("img", box); }
     const old = img.src; img.src = url; if (old.startsWith("blob:")) URL.revokeObjectURL(old);
-    const ts = +r.headers.get("X-Frame-Ts");
-    $(".age", box).textContent = ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+    const ts = +r.headers.get("X-Frame-Ts"), asleep = r.headers.get("X-Cvkit-Wake");
+    $(".age", box).textContent = (ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "") +
+      (asleep && asleep !== "awake" ? " · " + asleep : "");
   } catch (err) { if (!$("img", box)) box.innerHTML = `<div class="none">No picture: ${esc(err.message)}</div>`; }
 }
 async function loadCameras() {
@@ -646,9 +661,11 @@ async function loadCameras() {
   for (const c of d.cameras) {
     const t = document.createElement("div"); t.className = "card cam";
     const ev = c.last_event;
-    const st = c.state === "playing" ? `<span class="pill real">streaming</span>` :
+    const wk = c.mode === "wake" ? (WAKE[c.state] || ["unverified", c.state || "unknown"]) : null;
+    const st = wk ? `<span class="pill ${wk[0]}" title="${esc(c.last_error || "Battery camera: sleeps between looks")}">${esc(wk[1])}</span>` :
+      c.state === "playing" ? `<span class="pill real">streaming</span>` :
       `<span class="pill ${c.live ? "alert" : "unverified"}" title="${esc(c.last_error || "")}">${esc(c.state || "unknown")}</span>`;
-    t.innerHTML = `<div class="live">${c.live ? `<div class="none">Loading…</div>` : `<div class="none">No live still for this camera</div>`}</div>
+    t.innerHTML = `<div class="live">${c.live ? `<div class="none">${wk ? "Asleep: loading the picture from its last look…" : "Loading…"}</div>` : `<div class="none">No live still for this camera</div>`}</div>
       <div class="body">
         <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
           <button class="btn rename owner-only" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
@@ -657,8 +674,9 @@ async function loadCameras() {
           <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
         ${c.name && c.name !== c.camera ? `<div class="muted mono" style="font-size:12px">${esc(c.camera)}</div>` : ""}
         <div class="row">${st}${c.gate === "open" ? `<span class="pill mark">motion</span>` : ""}
-          ${c.fps != null ? `<span class="muted" style="font-size:13px">${c.fps} fps</span>` : ""}
-          ${c.gate_duty != null ? `<span class="muted" style="font-size:13px">gate open ${Math.round(c.gate_duty * 100)}%</span>` : ""}</div>
+          ${c.fps != null && !wk ? `<span class="muted" style="font-size:13px">${c.fps} fps</span>` : ""}
+          ${c.gate_duty != null && !wk ? `<span class="muted" style="font-size:13px">gate open ${Math.round(c.gate_duty * 100)}%</span>` : ""}</div>
+        ${wk ? `<div class="muted wake-line" style="font-size:13px">${esc(wakeLine(c))}</div>` : ""}
         <div class="muted" style="font-size:13px">${ev ? `Last event <a class="link" data-cam="${esc(c.camera)}">${esc(ev.label)} ${esc(ago(ev.ts))}</a>
           <span class="pill ${ev.state}">${STATE[ev.state]}</span>` : "No recent events"}</div>
       </div>`;
@@ -690,6 +708,20 @@ async function loadCameras() {
 }
 function openLive(c) {
   $("#live-name").textContent = c.name || c.camera; $("#live-img").removeAttribute("src"); $("#live-age").textContent = "";
+  const battery = c.mode === "wake";
+  $("#live-wake-row").style.display = battery ? "" : "none";
+  if (battery) {
+    $("#live-wake").textContent = wakeLine(c) + ". It sleeps between looks to save its battery, so this is its last picture, not live video.";
+    $("#live-wake-btn").disabled = false;
+    $("#live-wake-btn").onclick = async () => {
+      $("#live-wake-btn").disabled = true;
+      try {
+        const d = await api(`api/wake/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}`, {method: "POST"});
+        $("#live-wake").textContent = d.queued ? "Waking the camera: the picture updates when it answers (usually a few seconds)."
+          : `Already ${d.state === "awake" || d.state === "waking" ? "looking" : "asked"}: the picture updates shortly.`;
+      } catch (err) { $("#live-wake").textContent = "Could not wake it: " + err.message; $("#live-wake-btn").disabled = false; }
+    };
+  }
   const one = async () => {
     try {
       const r = await fetch(liveUrl(c, 1280), {cache: "no-store"});
@@ -697,8 +729,8 @@ function openLive(c) {
       const old = $("#live-img").src; $("#live-img").src = URL.createObjectURL(await r.blob());
       if (old.startsWith("blob:")) URL.revokeObjectURL(old);
       const ts = +r.headers.get("X-Frame-Ts");
-      $("#live-age").textContent = ts ? "frame at " + new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
-    } catch (err) { $("#live-age").textContent = "No picture: " + err.message; }
+      $("#live-age").textContent = ts ? (battery ? "last look at " : "frame at ") + new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
+    } catch (err) { $("#live-age").textContent = (battery ? "" : "No picture: ") + err.message; }
   };
   one(); clearInterval(liveTimer); liveTimer = setInterval(one, 2000);
   $("#live-dlg").showModal();

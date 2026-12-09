@@ -16,6 +16,7 @@ from .events import EventPolicy
 from .motion import GateConfig
 from .motionvectors import MVConfig
 from .discover import DiscoverConfig
+from .wake import MQTTConfig
 
 log = logging.getLogger(__name__)
 
@@ -23,6 +24,18 @@ POSTPROCESS_DIR = "/usr/lib/aarch64-linux-gnu/hailo/tappas/post_processes"
 
 
 CODECS = ("h264", "h265", "auto")
+MODES = ("always", "wake")
+
+# Battery cameras (mode = "wake"): defaults and limits. Reasoning and sources: INSTALL.md,
+# "Battery and solar cameras". In short (estimates): each wake costs the camera roughly 0.01-0.03 Wh,
+# so a 10-minute schedule is ~1-4 Wh a day, which a 3-6 W panel replaces even on many winter days;
+# once a minute is ~12-36 Wh a day, more than such a panel makes, so it is allowed but warned about.
+WAKE_EVERY_S = 600
+WAKE_SECONDS = 6
+WAKE_MIN_GAP_S = 30
+WAKE_TIMEOUT_S = 20
+WAKE_EVERY_MIN_S = 60       # below this a battery camera never really sleeps
+WAKE_EVERY_WARN_S = 300     # below this, warn: the battery will run down on a typical panel
 
 
 @dataclass
@@ -36,8 +49,33 @@ class Camera:
     main_url: str = ""  # optional full-resolution stream for clips (plates, faces, zoom); detection stays on url
     main_codec: str = ""  # codec of main_url (h264 | h265 | auto); default: same as codec
     site: str = ""  # the site this camera belongs to, when one box serves several; default: the top-level site
+    # Battery cameras that sleep (wake.py). "always": stream all the time (default). "wake": open the stream
+    # (via a bridge such as Neolink, which wakes the camera) on a schedule and on the camera's own motion
+    # alert, for wake_seconds of frames, then close it so the camera sleeps again.
+    mode: str = "always"
+    wake_every: float = WAKE_EVERY_S         # seconds between scheduled looks
+    wake_seconds: float = WAKE_SECONDS       # frames per look, from the first frame
+    wake_on_motion: bool = True              # also wake when the camera reports motion (needs [mqtt])
+    motion_topic: str = ""                   # default: neolink/<name>/status/motion
+    wake_min_gap: float = WAKE_MIN_GAP_S     # no wake sooner than this after the last one ended
+    wake_timeout: float = WAKE_TIMEOUT_S     # no picture this long after opening the stream: a failed wake
 
     def __post_init__(self):
+        if self.mode not in MODES:
+            raise ValueError(f"camera {self.name}: mode must be \"always\" or \"wake\", not {self.mode!r}")
+        if self.mode == "wake":
+            if self.wake_every < WAKE_EVERY_MIN_S:
+                raise ValueError(f"camera {self.name}: wake_every must be at least {WAKE_EVERY_MIN_S} s "
+                                 "(a battery camera woken more often never sleeps)")
+            if self.wake_every < WAKE_EVERY_WARN_S:
+                log.warning("camera %s: wake_every = %.0f s drains a battery camera faster than a typical "
+                            "solar panel refills it; %d s plus wake_on_motion is the recommended setting",
+                            self.name, self.wake_every, WAKE_EVERY_S)
+            if not 2 <= self.wake_seconds <= 60:
+                raise ValueError(f"camera {self.name}: wake_seconds must be between 2 and 60")
+            if self.wake_min_gap < 0 or self.wake_timeout < 5:
+                raise ValueError(f"camera {self.name}: wake_min_gap must be >= 0 and wake_timeout >= 5")
+            self.motion_topic = self.motion_topic or f"neolink/{self.name}/status/motion"
         if self.codec not in CODECS:
             raise ValueError(f"camera {self.name}: codec must be h264, h265 or auto")
         if self.main_codec not in ("", *CODECS):
@@ -45,6 +83,10 @@ class Camera:
 
     def gate_config(self, base: GateConfig) -> GateConfig:
         return replace(base, **self.gate) if self.gate else base
+
+    @property
+    def wakes(self) -> bool:
+        return self.mode == "wake"
 
     @property
     def is_file(self) -> bool:
@@ -82,6 +124,7 @@ class Config:
     clips: ClipConfig = field(default_factory=ClipConfig)
     mv: MVConfig = field(default_factory=MVConfig)
     discover: DiscoverConfig | None = None
+    mqtt: MQTTConfig | None = None   # broker for battery cameras' own motion alerts (wake_on_motion)
 
     @property
     def model(self) -> str:
@@ -137,6 +180,13 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
     gate = GateConfig(**gate_raw)
     clips = ClipConfig(**raw.pop("clips", {}))
     mv = MVConfig(**raw.pop("mv", {}))
+    mqtt = None
+    if "mqtt" in raw:
+        mq = dict(raw.pop("mqtt"))
+        for k in ("url", "username", "password"):
+            if k in mq:
+                mq[k] = expand(str(mq[k]))
+        mqtt = MQTTConfig(**mq)
     cfg = Config(
         site=raw.pop("site"),
         cameras=cams,
@@ -145,6 +195,7 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
         clips=clips,
         mv=mv,
         discover=disc,
+        mqtt=mqtt,
         **{k: v for k, v in raw.items()},
         **{f"nats_{k}" if k in ("url", "embedded", "embedded_bin", "embedded_dir") else k: v
            for k, v in nats.items()},
@@ -156,6 +207,10 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
         raise ValueError(f"{path}: model.backend must be one of {BACKENDS}, not {cfg.backend!r}")
     if cfg.backend == "onnx" and not cfg.onnx_model:
         raise ValueError(f"{path}: model.backend = \"onnx\" needs model.onnx_model (a .onnx file)")
+    no_mqtt = [c.name for c in cams if c.wakes and c.wake_on_motion and mqtt is None]
+    if no_mqtt:
+        log.warning("%s: %s: wake_on_motion needs an [mqtt] section (the bridge's broker); "
+                    "waking on the schedule only", path, ", ".join(no_mqtt))
     names = {c.name for c in cams}
     for name in per_camera:
         if name not in names:
