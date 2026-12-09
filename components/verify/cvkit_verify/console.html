@@ -174,6 +174,25 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .dbg .k.gate { background: var(--info-bg); color: var(--accent); }
 #dbg-dlg { width: min(900px, 96vw); }
 .big-live { width: 100%; display: block; background: #000; }
+.adm-form { padding: 14px; display: grid; gap: 12px; }
+.adm-form .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.adm-form label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+.adm-form .hint { font-size: 12px; color: var(--ink-3); }
+.adm-form .checks { display: flex; gap: 12px; flex-wrap: wrap; }
+.adm-form .checks label { display: flex; gap: 6px; align-items: center; color: var(--ink); font-size: 14px; }
+.gen { display: grid; gap: 10px; }
+.gen .blk { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.gen .blk-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px;
+  background: var(--surface-2); font-size: 13px; font-weight: 600; }
+.gen pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.45 "IBM Plex Mono", ui-monospace, monospace;
+  white-space: pre; background: var(--surface); }
+.adm-form [hidden], nav button[hidden], #signout[hidden] { display: none !important; }
+.lab-ed td { background: var(--surface-2); }
+.lab-ed .checks { display: flex; gap: 10px 14px; flex-wrap: wrap; margin: 6px 0; }
+.lab-ed .checks label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
+.chip { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); margin: 1px 2px 1px 0; }
+.confirm-row td { background: var(--warn-bg); }
+.site-cams { display: flex; gap: 4px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -187,8 +206,11 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
       <button role="tab" data-tab="rules">Watch rules</button>
       <button role="tab" data-tab="storage">Storage</button>
       <button role="tab" data-tab="health">Health</button>
+      <button role="tab" data-tab="admin" class="owner-only" hidden>Admin</button>
     </nav>
     <select id="site" class="site-pick" aria-label="Site"><option value="">All sites</option></select>
+    <form method="post" action="auth/logout" id="signout" class="row" hidden style="gap:8px;margin:0">
+      <span class="muted" id="who" style="font-size:13px"></span><button class="btn" style="padding:4px 10px;font-size:13px">Sign out</button></form>
   </div>
 </header>
 <main>
@@ -307,6 +329,53 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
     <details style="margin-top:10px"><summary class="muted" id="h-stale-sum"></summary>
       <div class="card scroll" style="margin-top:8px"><table id="h-stale"></table></div></details>
   </section>
+
+  <section id="admin" hidden>
+    <h2>Sites</h2>
+    <p class="muted" id="adm-note" style="font-size:13px;margin:-4px 0 10px"></p>
+    <div class="card scroll"><table id="adm-sites"></table></div>
+    <h2 style="margin-top:22px">Detection labels</h2>
+    <p class="muted" style="font-size:13px;margin:-4px 0 10px">What counts as a detection, for a whole site or one camera. The edge box
+      applies a change within seconds, without a restart. A camera uses its own list, else its site's, else the edge box's detect.toml.</p>
+    <div class="row" style="margin-bottom:10px"><label class="row" style="gap:6px">Site <select id="lab-site" aria-label="Site for labels"></select></label>
+      <span class="muted" id="lab-msg" style="font-size:13px"></span></div>
+    <div class="card scroll"><table id="lab-table"></table></div>
+    <h2 style="margin-top:22px">Add a site</h2>
+    <form class="card adm-form" id="adm-form" autocomplete="off">
+      <div class="banner">Fill this in to get the new site's files, ready to copy. <strong>Add to the hub</strong> then does the hub's
+        side: it sources the site's events into the hub's <code id="adm-stream">DETECT</code> stream and adds the site to this list.
+        The edge box itself you set up by hand: docs/deployment/adding-a-site.md walks through it.</div>
+      <div class="fields">
+        <label>Site name<input name="name" required pattern="[A-Za-z0-9_-]{1,64}" placeholder="site-b">
+          <span class="hint">Letters, digits, - and _. It becomes part of the NATS subjects.</span></label>
+        <label>How it connects<select name="mode">
+          <option value="leaf">Its own box, linked to the hub (option b)</option>
+          <option value="beside">Beside the hub's detector (option a)</option></select>
+          <span class="hint">Option a only when the hub can reach the site's cameras.</span></label>
+        <label class="leaf-only">JetStream domain<input name="domain" pattern="[A-Za-z0-9_-]{1,64}" placeholder="same as the name"></label>
+        <label>Edge box name<input name="edge" pattern="[A-Za-z0-9_-]{1,64}" placeholder="site-b-edge"></label>
+        <label class="leaf-only">Hub leaf address<input name="hub" placeholder="hub.example:7422">
+          <span class="hint">Host and port the edge box dials. No password: that goes in leaf.env.</span></label>
+        <label class="beside-only" hidden>Hub NATS URL<input name="hub_nats" placeholder="nats://cvkit-detect-nats.cvkit-detect:4222"></label>
+        <label>Model<select name="backend"><option value="onnx">YOLOX-tiny on the CPU (Docker)</option>
+          <option value="hailo">Hailo (Pi 5 + AI HAT)</option></select></label>
+        <label>Docker image<input name="image"></label>
+      </div>
+      <div class="fields">
+        <label>Camera subnets<input name="cidrs" placeholder="10.0.20.0/24">
+          <span class="hint">Scanned at every start for Hikvision and Axis cameras. Separate several with commas.</span></label>
+        <label>Or a camera list<textarea name="cameras" rows="3" placeholder="gate rtsp://${CAMERA_USER}:${CAMERA_PASS}@10.0.20.11/Streaming/Channels/102"></textarea>
+          <span class="hint">One per line: name, then URL. Keep the login as ${CAMERA_USER}:${CAMERA_PASS}.</span></label>
+      </div>
+      <div><div style="font-size:13px;color:var(--ink-2);margin-bottom:4px">What to detect</div><div class="checks" id="adm-labels"></div></div>
+      <div class="row">
+        <button class="btn" type="button" id="adm-preview">Show the files</button>
+        <button class="btn primary" type="button" id="adm-add">Add to the hub</button>
+        <span class="muted" id="adm-msg" style="font-size:13px"></span>
+      </div>
+    </form>
+    <div class="gen" id="adm-gen" style="margin-top:12px"></div>
+  </section>
 </main>
 
 <dialog id="dlg"><div style="position:relative">
@@ -371,7 +440,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let TZ = "Australia/Hobart";
 // what this console lets you do (GET /api/me): role owner | reviewer | viewer (read-only); cloud = cvkit-verify runs here
-let ME = {role: "owner", cloud: true, leafs: true, events_from: "verified"};
+let ME = {role: "owner", cloud: true, leafs: true, events_from: "verified", admin: false};
 const RO = () => ME.role !== "owner";
 const fmtTime = iso => iso ? new Date(iso).toLocaleString("en-AU", {timeZone: TZ, day: "numeric", month: "short",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}) : "";
@@ -380,6 +449,7 @@ const ago = iso => { if (!iso) return "never"; const s = (Date.now() - new Date(
   return s < 90 ? Math.round(s) + " s ago" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
 async function api(path, opts) {
   const r = await fetch(path, opts);
+  if (r.status === 401) { location.href = "auth/login?next=" + encodeURIComponent(location.hash); throw new Error("signed out"); }
   if (!r.ok) throw new Error(await r.text() || r.statusText);
   return r.status === 204 ? null : r.json();
 }
@@ -393,7 +463,7 @@ function show(tab) {
   history.replaceState(null, "", "#" + tab);
   if (tab !== "cameras") stopCams();
   if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
-  ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth})[tab](true);
+  ({events: loadEvents, cameras: loadCameras, analytics: loadAnalytics, rules: loadRules, storage: loadStorage, health: loadHealth, admin: loadAdmin})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
@@ -975,23 +1045,181 @@ async function loadHealth() {
        <td class="num">${a.motion_events.toLocaleString()}</td></tr>`).join("") || `<tr><td colspan="3" class="muted">None configured.</td></tr>`);
 }
 
+// ---- admin (owner only): sites
+let ADM = null, admConfirm = null;
+const F = n => $("#adm-form").elements.namedItem(n);
+const pill = (cls, text) => `<span class="pill ${cls}">${esc(text)}</span>`;
+const LEAF = {up: ["real", "linked"], down: ["alert", "down"], unknown: ["unverified", "unknown"], local: ["", "on the hub"]};
+function admSiteRow(s) {
+  const [lc, lt] = LEAF[s.leaf] || ["", s.leaf];
+  const src = s.source || {};
+  const leafTip = s.domain ? `domain ${s.domain}` + (src.lag != null ? `, ${src.lag} behind` : "") + (src.active_s != null ? `, heard ${Math.round(src.active_s)} s ago` : "") + (src.error ? `, ${src.error}` : "") : "on the hub's own NATS";
+  const cams = s.cameras.length ? `<div class="site-cams">${s.cameras.map(c => `<span class="pill ${c.state === "playing" ? "real" : c.state === "no heartbeat" ? "unverified" : "alert"}" title="${esc(c.camera + " on " + c.edge + (c.last_error ? ": " + c.last_error : ""))}">${esc(c.name || c.camera)} ${esc(c.state || "?")}</span>`).join("")}</div>`
+    : `<span class="muted">no heartbeat yet</span>`;
+  const from = {config: "config file", admin: "added here" + (s.by ? " by " + s.by : ""), seen: "not on the list"}[s.from];
+  const btn = s.removable ? `<button class="btn" data-rm="${esc(s.name)}" style="padding:2px 8px;font-size:12.5px">Remove</button>` : "";
+  let html = `<tr><td><strong>${esc(s.name)}</strong><div class="muted" style="font-size:12px">${esc(from)}</div></td>
+    <td>${s.edges.map(esc).join("<br>") || `<span class="muted">none yet</span>`}</td>
+    <td title="${esc(leafTip)}">${lc || lt ? pill(lc, lt) : ""}${s.domain ? `<div class="muted" style="font-size:12px">${esc(s.domain)}</div>` : ""}</td>
+    <td>${cams}</td><td title="${esc(fmtTime(s.last_event))}">${esc(ago(s.last_event))}</td><td>${btn}</td></tr>`;
+  if (admConfirm === s.name) {
+    html += `<tr class="confirm-row"><td colspan="6"><div class="row">Remove <strong>${esc(s.name)}</strong> from the site list?
+      ${s.domain ? `<label class="row" style="gap:6px"><input type="checkbox" id="adm-rm-src" checked> also stop copying its events into ${esc(ADM.detect_stream)} (events already there stay)</label>` : ""}
+      <button class="btn primary" id="adm-rm-yes">Remove</button><button class="btn" id="adm-rm-no">Cancel</button>
+      <span class="muted" style="font-size:13px">The edge box keeps running until you stop it there.</span></div></td></tr>`;
+  }
+  return html;
+}
+function drawAdmin() {
+  $("#adm-stream").textContent = ADM.detect_stream;
+  $("#adm-note").textContent = (ADM.leafs_from === "monitor" ? "Leaf links from the hub's NATS monitor. " : "Leaf links inferred from when " + ADM.detect_stream + " last heard from each site (no NATS monitor configured). ")
+    + (ADM.detect_exists ? "" : ADM.detect_stream + " doesn't exist yet: adding a linked site creates it.");
+  $("#adm-sites").innerHTML = `<tr><th>Site</th><th>Edge boxes</th><th>Leaf link</th><th>Cameras</th><th>Last event</th><th></th></tr>` +
+    (ADM.sites.map(admSiteRow).join("") || `<tr><td colspan="6" class="muted">No sites yet.</td></tr>`);
+  document.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { admConfirm = b.dataset.rm; drawAdmin(); });
+  if ($("#adm-rm-no")) $("#adm-rm-no").onclick = () => { admConfirm = null; drawAdmin(); };
+  if ($("#adm-rm-yes")) $("#adm-rm-yes").onclick = async () => {
+    const name = admConfirm, src = $("#adm-rm-src") ? $("#adm-rm-src").checked : false;
+    try {
+      await api("api/admin/sites/" + encodeURIComponent(name) + "?source=" + (src ? 1 : 0), {method: "DELETE"});
+      admConfirm = null; $("#adm-msg").textContent = `Removed ${name}.`; loadAdmin(); refreshSites();
+    } catch (err) { $("#adm-msg").textContent = "Not removed: " + err.message; }
+  };
+}
+async function loadAdmin() {
+  ADM = await api("api/admin/sites");
+  const f = $("#adm-form");
+  if (!f.dataset.ready) {
+    F("hub").value = ADM.defaults.hub; F("hub_nats").value = ADM.defaults.hub_nats; F("image").value = ADM.defaults.image;
+    $("#adm-labels").innerHTML = ADM.defaults.all_labels.map(l => `<label><input type="checkbox" data-label="${esc(l)}" ${ADM.defaults.labels.includes(l) ? "checked" : ""}> ${esc(l)}</label>`).join("");
+    f.dataset.ready = "1";
+  }
+  drawAdmin();
+  const cur = $("#lab-site").value, names = ADM.sites.map(s => s.name);
+  $("#lab-site").innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+  if (names.includes(cur)) $("#lab-site").value = cur; else if (SITE() && names.includes(SITE())) $("#lab-site").value = SITE();
+  loadLabels();
+}
+// detection labels (KV cvkit_labels on the site's own NATS)
+let LAB = null, labEdit = null;
+const chips = l => l ? l.map(x => `<span class="chip">${esc(x)}</span>`).join("") : `<span class="muted">not reported</span>`;
+const FROM = {camera: "own list", site: "the site's list", config: "detect.toml"};
+function labRow(kind, name, own, eff, rep, pending) {
+  const k = kind === "site" ? "" : name;
+  const src = kind === "site" ? (own ? "own list" : "detect.toml") : FROM[(eff || {}).from] || "";
+  const labels = kind === "site" ? (own ? own.labels : (LAB.default || {}).labels) : (eff || {}).labels;
+  const mc = kind === "site" ? (own && own.min_confidence != null ? own.min_confidence : (LAB.default || {}).min_confidence) : (eff || {}).min_confidence;
+  let html = `<tr><td><strong>${kind === "site" ? "Whole site" : esc(name)}</strong>${kind === "site" ? `<div class="muted" style="font-size:12px">every camera without its own list</div>` : ""}</td>
+    <td>${chips(labels)}</td><td class="num">${mc != null ? mc : ""}</td>
+    <td>${esc(src)}${pending ? ` <span class="pill unverified" title="The edge box last reported ${esc((rep.labels || []).join(", "))}">applying</span>` : ""}</td>
+    <td><button class="btn" data-lab="${esc(k)}" style="padding:2px 8px;font-size:12.5px">${own ? "Edit" : "Set own list"}</button></td></tr>`;
+  if (labEdit === k) {
+    const cur = new Set(own ? own.labels : labels || []);
+    const box = c => `<label><input type="checkbox" data-c="${esc(c)}" ${cur.has(c) ? "checked" : ""}> ${esc(c)}</label>`;
+    html += `<tr class="lab-ed"><td colspan="5"><div class="checks">${LAB.common.map(box).join("")}</div>
+      <details><summary class="muted" style="font-size:13px">More classes</summary><div class="checks">${LAB.classes.filter(c => !LAB.common.includes(c)).map(box).join("")}</div></details>
+      <div class="row" style="margin-top:8px"><label class="row" style="gap:6px;font-size:13px">Min confidence <input id="lab-mc" type="number" min="0" max="1" step="0.05" style="width:80px" value="${own && own.min_confidence != null ? own.min_confidence : ""}" placeholder="${mc != null ? mc : "0.5"}"></label>
+      <button class="btn primary" id="lab-save">Save</button>
+      ${own ? `<button class="btn" id="lab-inherit">${kind === "site" ? "Use detect.toml's list" : "Use the site's list"}</button>` : ""}
+      <button class="btn" id="lab-cancel">Cancel</button></div></td></tr>`;
+  }
+  return html;
+}
+function drawLabels() {
+  const head = `<tr><th>Applies to</th><th>Labels</th><th class="num">Min confidence</th><th>From</th><th></th></tr>`;
+  $("#lab-table").innerHTML = head + labRow("site", LAB.site, LAB.site_entry, null, null, false) +
+    LAB.cameras.map(c => labRow("camera", c.camera, c.override, c.effective, c.reported || {}, c.pending)).join("");
+  $("#lab-msg").textContent = LAB.unreachable || (LAB.edge_reports_labels ? "" : "This site's edge box doesn't report its labels yet (older cvkit-detect): lists are saved, and apply once it's updated.");
+  document.querySelectorAll("[data-lab]").forEach(b => b.onclick = () => { labEdit = b.dataset.lab; drawLabels(); });
+  const save = async (labels) => {
+    const cam = labEdit, row = cam ? LAB.cameras.find(c => c.camera === cam) : null;
+    const revision = cam ? row.revision : LAB.site_revision;
+    const mc = $("#lab-mc") ? $("#lab-mc").value : "";
+    try {
+      await api(`api/admin/labels/${encodeURIComponent(LAB.site)}` + (cam ? "/" + encodeURIComponent(cam) : ""), {method: "PUT",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({labels, min_confidence: mc === "" ? null : mc, revision})});
+      labEdit = null; await loadLabels(); $("#lab-msg").textContent = "Saved. The edge box applies it within seconds.";
+    } catch (err) { $("#lab-msg").textContent = "Not saved: " + err.message; }
+  };
+  if ($("#lab-save")) $("#lab-save").onclick = () => {
+    const l = [...document.querySelectorAll(".lab-ed [data-c]:checked")].map(i => i.dataset.c);
+    if (!l.length) { $("#lab-msg").textContent = "Pick at least one class."; return; }
+    save(l);
+  };
+  if ($("#lab-inherit")) $("#lab-inherit").onclick = () => save(null);
+  if ($("#lab-cancel")) $("#lab-cancel").onclick = () => { labEdit = null; drawLabels(); };
+}
+async function loadLabels() {
+  const site = $("#lab-site").value;
+  if (!site) { $("#lab-table").innerHTML = `<tr><td class="muted">No sites yet.</td></tr>`; return; }
+  LAB = await api("api/admin/labels/" + encodeURIComponent(site)); drawLabels();
+}
+$("#lab-site").onchange = () => { labEdit = null; loadLabels(); };
+function admBody() {
+  const f = $("#adm-form");
+  return {name: F("name").value.trim(), mode: F("mode").value, domain: F("domain").value.trim(), edge: F("edge").value.trim(),
+    hub: F("hub").value.trim(), hub_nats: F("hub_nats").value.trim(), backend: F("backend").value, image: F("image").value.trim(),
+    cidrs: F("cidrs").value, cameras: F("cameras").value,
+    labels: [...document.querySelectorAll("#adm-labels input:checked")].map(i => i.dataset.label)};
+}
+function drawGen(g, added) {
+  const blk = (title, text) => `<div class="blk"><div class="blk-h"><span>${esc(title)}</span><button class="btn" type="button" data-copy style="padding:2px 8px;font-size:12px">Copy</button></div><pre>${esc(text)}</pre></div>`;
+  $("#adm-gen").innerHTML = (added ? `<div class="banner good">${esc(added)}</div>` : "") +
+    `<div class="banner">1. Make the secret files &nbsp; 2. Put the files in place &nbsp; 3. Run it &nbsp; 4. Check it ${added ? "" : "&nbsp; 5. Add to the hub (the button above)"}</div>` +
+    blk("1. Secrets (1Password to mode-600 files)", g.secrets) +
+    g.files.map(x => blk(`2. ${x.path}`, x.text)).join("") +
+    blk("3. Run", g.run) + blk("4. Check", g.verify) + blk("Hub side", g.hub);
+  document.querySelectorAll("#adm-gen [data-copy]").forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.closest(".blk").querySelector("pre").textContent); b.textContent = "Copied"; }
+    catch (e) { b.textContent = "Select and copy"; }
+    setTimeout(() => { b.textContent = "Copy"; }, 2000);
+  });
+}
+F("mode").onchange = e => {
+  const leaf = e.target.value === "leaf";
+  document.querySelectorAll("#adm-form .leaf-only").forEach(x => x.hidden = !leaf);
+  document.querySelectorAll("#adm-form .beside-only").forEach(x => x.hidden = leaf);
+};
+$("#adm-preview").onclick = async () => {
+  try { drawGen(await api("api/admin/sites/preview", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(admBody())})); $("#adm-msg").textContent = ""; }
+  catch (err) { $("#adm-msg").textContent = err.message; }
+};
+$("#adm-add").onclick = async () => {
+  $("#adm-add").disabled = true; $("#adm-msg").textContent = "Adding...";
+  try {
+    const g = await api("api/admin/sites", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(admBody())});
+    drawGen(g, `${g.site} is on the site list. ${ADM.detect_stream}: ${g.stream}. It shows in the table once its edge box sends a heartbeat.`);
+    $("#adm-msg").textContent = ""; loadAdmin(); refreshSites();
+  } catch (err) { $("#adm-msg").textContent = "Not added: " + err.message; }
+  finally { $("#adm-add").disabled = false; }
+};
+function fillSites(f) {
+  const cur = SITE();
+  $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
+  $("#site").hidden = f.sites.length < 2;   // a picker with one site in it has nothing to pick
+  if (f.sites.includes(cur)) $("#site").value = cur;
+}
+async function refreshSites() { try { FACETS = await api("api/facets"); fillSites(FACETS); fillCameraSelects(); } catch (e) {} }
+
 api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   document.body.classList.toggle("ro", RO());
   document.body.classList.toggle("viewer", ME.role === "viewer");
   if (ME.role === "viewer") { $("#role-badge").textContent = "read only"; $("#rules-ro-kind").textContent = "read-only"; }
   $("#role-badge").hidden = !RO();
+  document.querySelector('nav button[data-tab="admin"]').hidden = !ME.admin;
+  if (ME.auth === "oidc") { $("#signout").hidden = false; $("#who").textContent = ME.user || ""; }
   $("#rules-ro").hidden = !RO();
   return api("api/facets");
 }).then(f => {
   TZ = f.tz || TZ; FACETS = f;
-  $("#site").innerHTML = `<option value="">All sites</option>` + f.sites.map(x => `<option>${esc(x)}</option>`).join("");
-  $("#site").hidden = f.sites.length < 2 && !f.sites.length;
+  fillSites(f);
   let st = ""; try { st = localStorage.getItem("cvkit-site") || ""; } catch (e) {}
   if (f.sites.includes(st)) $("#site").value = st;
   fillCameraSelects();
 }).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "cameras", "analytics", "rules", "storage", "health"].includes(h)) t = h;
+  const h = location.hash.slice(1); if (["events", "cameras", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h;
+  if (t === "admin" && !ME.admin) t = "events";
   show(t);
 });
 </script>

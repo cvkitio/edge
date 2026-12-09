@@ -365,7 +365,8 @@ def test_reviewer_api_refuses_every_other_write(site_server):
         assert ex.value.code == 403, (method, path, ex.value.code)
     assert "home.hik-2386" not in c.names_kv.data and not c.names_kv.puts
     me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
-    assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False}
+    assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False,
+                  "auth": "none", "user": None, "admin": False}
     with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
         urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
     assert ex.value.code == 404
@@ -426,6 +427,55 @@ def test_owner_ui_shows_change_controls(server, page):
     page.goto(url + "/#rules")
     page.wait_for_selector("section#rules:not([hidden])")
     assert page.locator("#rule-save").is_visible() and not page.locator("#role-badge").is_visible()
+
+
+def test_owner_admin_tab_lists_sites_and_previews_files(server, page):
+    _, url = server
+    page.goto(url + "/#admin")
+    page.wait_for_selector("section#admin:not([hidden]) #adm-sites tr:nth-child(2)")
+    assert "home" in page.locator("#adm-sites").inner_text()
+    assert not page.locator("#signout").is_visible()                     # no sign-in on this console
+    page.fill("input[name=name]", "site-b")
+    page.fill("input[name=cidrs]", "10.0.20.0/24")
+    page.click("#adm-preview")
+    page.wait_for_selector("#adm-gen pre")
+    text = page.locator("#adm-gen").inner_text()
+    assert 'site = "site-b"' in text and "urls: [$LEAF_URL]" in text and "NATS_ARGS" in text
+    page.fill("textarea[name=cameras]", "gate rtsp://admin:secret@10.0.20.11/x")
+    page.fill("input[name=cidrs]", "")
+    page.click("#adm-preview")
+    page.wait_for_function("document.querySelector('#adm-msg').textContent.includes('cameras.env')")
+
+
+def test_owner_edits_detection_labels_for_one_camera(server, page):
+    from test_sites import RevKV
+    c, url = server
+    kv = RevKV()
+
+    async def labels_kv(site):
+        return kv
+    c.labels_kv = labels_kv
+    page.goto(url + "/#admin")
+    page.wait_for_selector("#lab-table tr:nth-child(3)")
+    assert "Whole site" in page.locator("#lab-table").inner_text() and "tapo-parking" in page.locator("#lab-table").inner_text()
+    page.click('[data-lab="tapo-parking"]')
+    page.wait_for_selector(".lab-ed")
+    for lab in ("car", "truck", "bus", "motorcycle", "bicycle", "dog", "cat"):
+        page.uncheck(f'.lab-ed [data-c="{lab}"]')
+    page.check('.lab-ed [data-c="person"]')
+    page.fill("#lab-mc", "0.7")
+    page.click("#lab-save")
+    page.wait_for_function("document.querySelector('#lab-msg').textContent.startsWith('Saved')")
+    import json as _j
+    assert _j.loads(kv.data["home.tapo-parking"][0]) | {"updated": 0} == {"labels": ["person"], "min_confidence": 0.7, "updated": 0}
+    assert "own list" in page.locator("#lab-table").inner_text()
+
+
+def test_reviewer_has_no_admin_tab(site_server, page):
+    _, url = site_server
+    page.goto(url + "/#admin")
+    page.wait_for_selector("section#events:not([hidden])")               # falls back to Events
+    assert not page.locator('nav button[data-tab="admin"]').is_visible()
 
 
 def test_api_urls_are_relative_so_the_console_works_under_a_path():

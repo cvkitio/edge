@@ -1,0 +1,29 @@
+# site-a: the hub's own detector, writing into the hub's EDGE_DETECT (DETECT sources it with --local).
+site = "site-a"
+edge = "hub-edge"
+
+[nats]
+url = "nats://127.0.0.1:4222"
+embedded = false
+
+[model]
+backend = "onnx"
+onnx_model = "/opt/cvkit/models/yolox_tiny.onnx"
+onnx_format = "yolox"
+onnx_providers = ["CPU"]
+slots = 1
+
+[gate]
+mode = "on"
+
+[clips]
+dir = "/data/clips"
+
+[events]
+labels = ["person", "car", "truck", "bicycle"]
+min_confidence = 0.5
+
+[[camera]]
+name = "loop-a"
+url = "rtsp://streams:8554/loop"
+fps = 10

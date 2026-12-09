@@ -721,7 +721,7 @@ class CameraPipeline:
             for d in self.box_tracker.update(raw):
                 dets.append(Detection(d.track_id, d.label, d.confidence, unletterbox(d.bbox, size, self.net)))
         self.stats.detections += len(dets)
-        self.debug.frame(now, [(d.track_id, d.label, d.confidence) for d in dets], self.cfg.policy.min_confidence)
+        self.debug.frame(now, [(d.track_id, d.label, d.confidence) for d in dets], self.tracker.policy.min_confidence)
 
         with self.lock:
             self._cur, self._cur_rgb = (buf, size), None
