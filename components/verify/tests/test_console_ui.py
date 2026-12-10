@@ -13,6 +13,7 @@ import datetime as dt
 import glob
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -147,6 +148,16 @@ def make_console(**cfg):
     c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
         "tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "gate_duty": 0.4},
         "hik-2386": {"state": "playing", "fps": 25.0, "gate": "closed", "gate_duty": 0.1}}}
+    for i in range(40):                  # 20 minutes of heartbeats; the model saturates in the last ten
+        hot = i >= 20
+        c.hist.add({"site": "home", "edge": "raspi", "_received": now - (40 - i) * 30, "published": i * 3,
+                    "queue": 0, "sys": {"cores": 4, "cpu_proc_pct": 150 + i, "cpu_host_pct": 50, "mem_host_pct": 40,
+                                        "net_rx_kbps": 8000, "net_tx_kbps": 500, "disk_pct": 33, "clips_mb": 4200},
+                    "tier1": {"slots": 4, "busy_avg": 3.6 if hot else 1.2, "busy_peak": 4 if hot else 2,
+                              "waiting_peak": 2 if hot else 0, "backlog_frames": 30 if hot else 0, "dropped": i,
+                              "denied": i, "runs_per_s": 19.0 if hot else 6.0, "infer_ms": 50.0,
+                              "infer_p95_ms": 60.0, "wait_ms": 120.0 if hot else 5.0, "model_busy": 0.95 if hot else 0.3},
+                    "cameras": {"tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "tier1_fps": 8}}})
     c.verify_status = {"_received": now, "spent_today": 0.01, "budget": 2.0, "model": "test/model",
                        "cloud": {"enabled": True, "sample_pct": 0.0}}
     return c
@@ -337,6 +348,25 @@ def test_rules_storage_health_tabs_render(server, page):
     assert "1 of 2 streaming" in page.locator("#h-seen-sum").inner_text()
     page.goto(url + "/#storage")                                          # old links land on Health
     page.wait_for_selector("section#health:not([hidden])")
+
+
+def test_health_performance_charts(server, page):
+    _, url = server
+    page.goto(url + "/#health")
+    page.wait_for_selector("section#health:not([hidden])")
+    page.wait_for_selector("#pf-charts .chart svg path")
+    ids = page.eval_on_selector_all("#pf-charts .chart", "els => els.map(e => e.id)")
+    assert ids == ["pf-conc", "pf-model", "pf-time", "pf-rate", "pf-queue", "pf-events", "pf-cpu", "pf-mem", "pf-net", "pf-disk"]
+    v = page.locator("#pf-verdict").inner_text()
+    assert re.search(r"Model busy 9\d%", v) and "bottleneck" in v and "4 of 4 slots" in v   # 10-minute mean
+    assert "4 slots" in page.locator("#pf-conc").inner_text()           # the slot count drawn as a reference line
+    assert "Events 6" in page.locator("#pf-events").inner_text()        # 3 a heartbeat every 30 s
+    box = page.locator("#pf-conc svg").bounding_box()
+    page.mouse.move(box["x"] + box["width"] * 0.9, box["y"] + box["height"] / 2)
+    page.wait_for_selector("#pf-conc .tip:not([hidden])")
+    assert "Peak: 4" in page.locator("#pf-conc .tip").inner_text()
+    page.select_option("#pf-range", "1")
+    page.wait_for_selector("#pf-charts .chart svg path")
 
 
 def test_phone_width_has_no_horizontal_scroll(server, page):
