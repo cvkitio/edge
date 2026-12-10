@@ -45,7 +45,7 @@ from . import config as config_mod  # noqa: E402
 from . import home, natsd  # noqa: E402
 from . import pipeline as pipeline_mod  # noqa: E402
 from . import clips as clips_mod  # noqa: E402
-from . import thumbs  # noqa: E402
+from . import concurrency, sysmetrics, thumbs  # noqa: E402
 from .labels import LabelWatcher  # noqa: E402
 from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 
@@ -58,6 +58,8 @@ class App:
         self.queue: asyncio.Queue[Result] = asyncio.Queue(maxsize=1000)
         self.cams: list[CameraPipeline] = []
         self.started = time.time()
+        # CPU, memory, network, disk for the heartbeat; made now so the first beat's rates cover a full interval
+        self.sys = sysmetrics.SysSampler(cfg.clips.dir if cfg.clips.enabled else None)
         self.published = 0
         self.motion_published = 0
         self.publish_errors = 0
@@ -165,7 +167,10 @@ class App:
                 prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
             tier1 = {"slots": len(self.pool.all_slots()),
                      "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
-                     "denied": self.pool.denied, **self.pool.queue_stats(time.time())}
+                     "denied": self.pool.denied, **self.pool.queue_stats(time.time()),
+                     # concurrency over the last interval: slots held, cameras waiting, the shared model's load
+                     **self.pool.occupancy.take(), **concurrency.INFER.take()}
+            sysm = self.sys.sample()
             log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
             playing = sum(1 for v in cams.values() if v["state"] == "playing")
             log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
@@ -174,6 +179,7 @@ class App:
                 doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
                        "uptime_s": round(time.time() - self.started), "published": self.published,
                        "publish_errors": self.publish_errors, "queue": self.queue.qsize(), "tier1": tier1,
+                       "sys": sysm, "interval_s": self.cfg.status_interval_s,
                        "labels_default": sorted(self.cfg.policy.labels),        # detect.toml [events]
                        "min_confidence_default": self.cfg.policy.min_confidence,
                        "cameras": {n: v for n, v in cams.items()

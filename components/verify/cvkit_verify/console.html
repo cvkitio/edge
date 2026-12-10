@@ -150,6 +150,12 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); margin: 2px 0 8px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
 .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.pf-verdict { margin: 0 0 10px; font-size: 14px; }
+.pf-verdict b { font-weight: 600; }
+.pf-verdict .warn { color: var(--c-alert); }
+.chart .now { font-size: 12.5px; color: var(--ink-2); margin: -2px 0 4px; font-variant-numeric: tabular-nums; }
+.chart .ref { stroke: var(--ink-3); stroke-dasharray: 4 3; stroke-width: 1; }
+.chart .xh { stroke: var(--ink-3); stroke-width: 1; }
 .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 12.5px; padding: 6px 8px;
   border-radius: 6px; white-space: nowrap; z-index: 3; box-shadow: var(--shadow); }
 .media { position: relative; background: #000; align-self: start; }
@@ -410,6 +416,19 @@ body.kiosk main { max-width: none; padding: 6px; }
   </section>
 
   <section id="health" hidden>
+    <div class="row" style="justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
+      <h2 style="margin-bottom:4px">Performance over time</h2>
+      <span class="row" style="gap:8px">
+        <select id="pf-edge" aria-label="Edge box" hidden></select>
+        <select id="pf-range" aria-label="Time range"><option value="1">Last hour</option><option value="6" selected>Last 6 hours</option><option value="24">Last 24 hours</option></select>
+      </span>
+    </div>
+    <p class="pf-verdict" id="pf-verdict"></p>
+    <div class="multiples" id="pf-charts"></div>
+    <p class="muted" style="font-size:12.5px;margin-top:6px">One point per edge heartbeat (every 30 s). Concurrent detections are the
+      cameras holding a detection slot at once; every slot shares one model that checks one frame at a time, so when
+      <b>model busy</b> nears 100% frames wait for it and adding slots won't help: lower the frames per second checked
+      or add compute. Peaks keep their highest value when a long range is drawn.</p>
     <h2>Cameras</h2>
     <p class="muted" id="h-seen-sum"></p>
     <div class="card scroll"><table id="h-seen"></table></div>
@@ -1691,7 +1710,114 @@ async function loadStorage(_, refresh) {
 $("#st-refresh").onclick = () => loadStorage(true, true);
 
 // ---- health
+// -- performance over time (api/health/history): small line charts, one per measure, per edge box ---------------
+const hm = t => new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+function lines(el, title, ts, series, opts = {}) {
+  const W = 380, H = 150, L = 38, R = 8, T = 8, B = 20, n = ts.length;
+  const fmt = opts.fmt || (v => (Math.round(v * 10) / 10).toLocaleString());
+  const vals = series.flatMap(s => s.data.filter(v => v != null));
+  const top = Math.max(opts.min || 0, ...(opts.ref != null ? [opts.ref] : []), ...vals, 1e-6);
+  const max = opts.max || niceMaxF(top * 1.05);
+  const t0 = ts[0], t1 = ts[n - 1] > t0 ? ts[n - 1] : t0 + 1;
+  const x = t => L + (W - L - R) * (t - t0) / (t1 - t0), y = v => T + (H - T - B) * (1 - Math.min(v, max) / max);
+  let svg = "";
+  for (let g = 0; g <= 3; g++) { const v = max * g / 3;
+    svg += `<line class="grid-l" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`; }
+  for (let g = 0; g <= 3; g++) { const tt = t0 + (t1 - t0) * g / 3;
+    svg += `<text class="axis" x="${x(tt)}" y="${H - 5}" text-anchor="${g === 0 ? "start" : g === 3 ? "end" : "middle"}">${hm(tt)}</text>`; }
+  if (opts.ref != null) svg += `<line class="ref" x1="${L}" x2="${W - R}" y1="${y(opts.ref)}" y2="${y(opts.ref)}"/>` +
+    `<text class="axis" x="${W - R}" y="${y(opts.ref) - 4}" text-anchor="end">${esc(opts.refLabel || "")}</text>`;
+  for (const s of series) {      // gaps (no value) break the line rather than drawing through them
+    let d = "", pen = false;
+    s.data.forEach((v, i) => { if (v == null) { pen = false; return; } d += `${pen ? "L" : "M"}${x(ts[i]).toFixed(1)},${y(v).toFixed(1)}`; pen = true; });
+    svg += `<path d="${d}" fill="none" stroke="var(${s.c})" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  svg += `<line class="xh" x1="0" x2="0" y1="${T}" y2="${H - B}" visibility="hidden"/><rect class="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/>`;
+  const last = series.map(s => { const v = [...s.data].reverse().find(v => v != null); return v == null ? null : `${s.l} ${fmt(v)}${opts.unit || ""}`; }).filter(Boolean);
+  el.innerHTML = `<h3>${esc(title)}</h3><div class="now">${esc(last.join(" · ") || "no data yet")}</div>` +
+    (series.length > 1 ? `<div class="legend">${series.map(s => `<span><i style="background:var(${s.c})"></i>${esc(s.l)}</span>`).join("")}</div>` : "") +
+    `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">${svg}</svg><div class="tip" hidden></div>`;
+  const sv = $("svg", el), tip = $(".tip", el), xh = $(".xh", el);
+  sv.onmousemove = ev => {
+    const r = sv.getBoundingClientRect(), tx = t0 + (t1 - t0) * (((ev.clientX - r.left) / r.width * W) - L) / (W - L - R);
+    let i = 0; for (let j = 1; j < n; j++) if (Math.abs(ts[j] - tx) < Math.abs(ts[i] - tx)) i = j;
+    xh.setAttribute("x1", x(ts[i])); xh.setAttribute("x2", x(ts[i])); xh.setAttribute("visibility", "visible");
+    tip.innerHTML = `<strong>${hm(ts[i])}</strong><br>` + series.map(s => `${esc(s.l)}: ${s.data[i] == null ? "–" : fmt(s.data[i]) + (opts.unit || "")}`).join("<br>") +
+      (opts.ref != null ? `<br>${esc(opts.refLabel)}` : "");
+    const er = el.getBoundingClientRect(); tip.hidden = false;
+    tip.style.left = Math.min(ev.clientX - er.left + 12, er.width - tip.offsetWidth - 4) + "px"; tip.style.top = (ev.clientY - er.top + 12) + "px";
+  };
+  sv.onmouseleave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); };
+}
+const lastOf = a => [...(a || [])].reverse().find(v => v != null);
+function recent(s, k, minutes = 10) {    // mean of the last few minutes' values of one column
+  const tEnd = s.t[s.t.length - 1], vs = s[k].filter((v, i) => v != null && s.t[i] >= tEnd - minutes * 60);
+  return vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null;
+}
+function perfVerdict(s) {
+  const busy = recent(s, "model_busy"), rps = recent(s, "runs_ps"), ms = recent(s, "infer_ms"), wait = recent(s, "wait_ms");
+  const peak = Math.max(0, ...s.busy_peak.slice(-20).filter(v => v != null)), waitq = Math.max(0, ...s.waiting_peak.slice(-20).filter(v => v != null));
+  const slots = lastOf(s.slots), drop = recent(s, "dropped_pm");
+  if (busy == null && rps == null) return "No detection figures from this edge yet (it may run an older version, or the Hailo, which isn't timed here).";
+  const cap = ms ? 1000 / ms : null, parts = [];
+  parts.push(`Model busy <b>${Math.round((busy || 0) * 100)}%</b>`);
+  if (rps != null && ms) parts.push(`checking <b>${rps.toFixed(1)}</b> frames/s at ${Math.round(ms)} ms each (most it can do: ~${Math.round(cap)}/s)`);
+  if (wait != null) parts.push(`frames wait ${Math.round(wait)} ms for the model`);
+  parts.push(`up to <b>${peak}</b> of ${slots ?? "?"} slots in use, ${waitq} camera${waitq === 1 ? "" : "s"} waiting`);
+  if (drop) parts.push(`${Math.round(drop)} frames skipped a minute`);
+  let v;
+  if ((busy || 0) >= 0.85) v = `<span class="warn">The shared model is the bottleneck</span>: more slots won't help. Check fewer frames per second per camera, or add compute.`;
+  else if (waitq > 0 && (busy || 0) < 0.6) v = `<span class="warn">Slots are the limit</span>: the model has room, so more slots would cut the queue.`;
+  else if (cap && rps != null) v = `Headroom: about ${Math.max(0, Math.floor(cap * 0.85 - rps))} more frames/s before the model saturates.`;
+  else v = "";
+  return parts.join(" · ") + (v ? ". " + v : "");
+}
+let PERF = null;
+async function loadPerf() {
+  const d = await api("api/health/history?hours=" + $("#pf-range").value);
+  PERF = d.edges || [];
+  const sel = $("#pf-edge"), was = sel.value;
+  sel.innerHTML = PERF.map(e => `<option value="${esc(e.key)}">${esc(e.site)} · ${esc(e.edge)}</option>`).join("");
+  sel.hidden = PERF.length < 2;
+  if (PERF.some(e => e.key === was)) sel.value = was;
+  drawPerf();
+}
+function drawPerf() {
+  const box = $("#pf-charts"), e = PERF && (PERF.find(x => x.key === $("#pf-edge").value) || PERF[0]);
+  if (!e) { box.innerHTML = ""; $("#pf-verdict").textContent = "No heartbeats recorded yet: the charts fill in as edge boxes report (every 30 s)."; return; }
+  const s = e.series, ts = s.t, mk = id => { const c = document.createElement("div"); c.className = "chart"; c.id = id; box.append(c); return c; };
+  box.innerHTML = "";
+  $("#pf-verdict").innerHTML = perfVerdict(s);
+  const pc = k => s[k].map(v => v == null ? null : Math.round(v * 1000) / 10);
+  const slots = lastOf(s.slots);
+  lines(mk("pf-conc"), "Concurrent detections", ts, [{l: "Slots in use (avg)", c: "--c-kept", data: s.busy_avg},
+    {l: "Peak", c: "--c-hailo", data: s.busy_peak}, {l: "Cameras waiting (peak)", c: "--c-alert", data: s.waiting_peak}],
+    {ref: slots, refLabel: slots != null ? `${slots} slots` : "", fmt: v => (Math.round(v * 10) / 10).toString()});
+  lines(mk("pf-model"), "Model busy (shared by every slot)", ts, [{l: "Busy", c: "--c-hailo", data: pc("model_busy")}],
+    {max: 100, unit: "%", ref: 85, refLabel: "saturating", fmt: v => Math.round(v).toString()});
+  lines(mk("pf-time"), "Time per frame", ts, [{l: "Inference", c: "--c-kept", data: s.infer_ms},
+    {l: "Inference p95", c: "--c-motion", data: s.infer_p95}, {l: "Waiting for the model", c: "--c-alert", data: s.wait_ms}], {unit: " ms"});
+  lines(mk("pf-rate"), "Frames checked per second", ts, [{l: "Checked", c: "--c-kept", data: s.runs_ps},
+    {l: "Asked for (open gates)", c: "--c-unverified", data: s.tier1_fps}]);
+  lines(mk("pf-queue"), "Detection queue", ts, [{l: "Frames queued", c: "--c-unverified", data: s.backlog},
+    {l: "Skipped per minute", c: "--c-alert", data: s.dropped_pm}]);
+  lines(mk("pf-events"), "Detections published per minute", ts, [{l: "Events", c: "--c-kept", data: s.events_pm}]);
+  const cores = s.cpu_proc.map(v => v == null ? null : v / 100), host = s.cpu_host.map((v, i) => v == null || s.cores[i] == null ? null : v / 100 * s.cores[i]);
+  const lim = lastOf(s.cpu_limit);
+  lines(mk("pf-cpu"), "CPU (cores)", ts, [{l: "Detector", c: "--c-kept", data: cores}, {l: "Whole machine", c: "--c-rejected", data: host}],
+    {ref: lim ?? lastOf(s.cores), refLabel: lim != null ? `limit ${lim} cores` : `${lastOf(s.cores) ?? "?"} cores`});
+  lines(mk("pf-mem"), "Memory", ts, [{l: "Detector (of its limit)", c: "--c-kept", data: s.mem_cg}, {l: "Whole machine", c: "--c-rejected", data: s.mem_host}],
+    {max: 100, unit: "%", fmt: v => Math.round(v).toString()});
+  lines(mk("pf-net"), "Network", ts, [{l: "In", c: "--c-kept", data: s.net_rx.map(v => v == null ? null : v / 1000)},
+    {l: "Out", c: "--c-motion", data: s.net_tx.map(v => v == null ? null : v / 1000)}], {unit: " Mbit/s"});
+  const gb = lastOf(s.clips_mb);
+  lines(mk("pf-disk"), "Storage" + (gb != null ? ` (clips ${(gb / 1000).toFixed(1)} GB)` : ""), ts, [{l: "Disk used", c: "--c-unverified", data: s.disk}],
+    {max: 100, unit: "%", fmt: v => Math.round(v).toString()});
+}
+$("#pf-range").onchange = () => loadPerf().catch(err => { $("#pf-verdict").textContent = "Charts: " + err.message; });
+$("#pf-edge").onchange = drawPerf;
 async function loadHealth() {
+  loadPerf().catch(err => { $("#pf-verdict").textContent = "Charts: " + err.message; });
   loadStorage().catch(err => { $("#st-table").innerHTML = `<tr><td class="muted">Storage: ${esc(err.message)}</td></tr>`; });
   const d = await api("api/health");
   const seen = d.seen || [], order = {"no heartbeat": 0, "no frames": 1, "stopped": 1, "reconnecting": 2, "unknown": 3, "streaming": 9};

@@ -67,6 +67,7 @@ from .events import Detection, Event, EventTracker  # noqa: E402
 from .geometry import NET_H, NET_W, letterbox_geometry, unletterbox  # noqa: E402
 from .motion import MotionGate  # noqa: E402
 from .tier1queue import Backlog, CaptureClock  # noqa: E402
+from .concurrency import Occupancy  # noqa: E402
 from .tracker import IoUTracker  # noqa: E402
 
 hailo = None   # TAPPAS bindings, imported only for backend "hailo" so other machines don't need them
@@ -248,9 +249,14 @@ class Tier1Pool:
         self.waiting: list[CameraPipeline] = []   # first come, first served
         self.cameras: list[CameraPipeline] = []   # every camera using the pool (for queue stats)
         self.denied = 0  # times a camera had to queue for a slot (kept as "denied" in the heartbeat)
+        self.occupancy = Occupancy()   # slots busy and cameras waiting over time (concurrency.py)
 
     def all_slots(self) -> list[Tier1Slot]:
         return [s for v in self.slots.values() for s in v]
+
+    def _note(self) -> None:
+        """Record slots busy / cameras waiting after a change (call with self.lock held)."""
+        self.occupancy.change(sum(1 for s in self.all_slots() if s.owner is not None), len(self.waiting))
 
     def acquire(self, cam: "CameraPipeline") -> Tier1Slot | None:
         with self.lock:
@@ -260,16 +266,19 @@ class Tier1Pool:
                 if cam not in self.waiting:
                     self.waiting.append(cam)
                     self.denied += 1
+                    self._note()
                 return None
             for slot in self.slots[cam.cam.codec]:
                 if slot.owner is None and slot.pipeline is not None:
                     self._give(slot, cam)
                     if cam in self.waiting:
                         self.waiting.remove(cam)
+                    self._note()
                     return slot
             if cam not in self.waiting:
                 self.waiting.append(cam)
                 self.denied += 1
+                self._note()
             return None
 
     def release(self, slot: Tier1Slot, cam: "CameraPipeline") -> None:
@@ -278,11 +287,13 @@ class Tier1Pool:
                 slot.owner = None
             if cam in self.waiting:
                 self.waiting.remove(cam)
+            self._note()
 
     def leave_queue(self, cam: "CameraPipeline") -> None:
         with self.lock:
             if cam in self.waiting:
                 self.waiting.remove(cam)
+                self._note()
 
     def should_yield(self, slot: Tier1Slot, now: float) -> bool:
         """Someone is waiting for this codec and the owner has had its turn."""
