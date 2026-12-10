@@ -19,7 +19,7 @@ mix with a real site's.
 python3 -I demo/build_feeds.py --csv <datasets>/demo-feeds.csv --out <demo> -n 40 --cap caviar=2
 PYTHONPATH=components/detect uv run --with onnxruntime --with opencv-python-headless --with numpy \
     python demo/calibrate_gate.py --demo <demo> --model yolox_tiny.onnx -j 4     # per-feed gate, see below
-python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40
+python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40   # --detect-fps: see "How many cameras"
 DEMO=<demo> docker compose -f demo/compose.yml up -d
 demo/deploy.sh <demo>                     # optional: detector + NATS + read-only console on k3s (namespace cvkit-demo)
 ```
@@ -67,6 +67,24 @@ offline over 10 minutes of every feed, with YOLOX-tiny as ground truth (`calibra
 
 Still open most of the time: the 2 CAVIAR lobbies, the Montréal street corners at night and the Vancouver
 intersection (there's always a car moving), and the three busiest MEVA school scenes.
+
+## How many cameras the CPU detector carries
+
+The k3s detector checks frames on CPU, and the model is the limit. YOLOX-tiny at 416x416 takes 210 ms a frame on
+one thread of nas01's Xeon Silver 4208, and 113 ms on four threads. Inside the pod's 4-core limit, which it shares
+with 6 slots' decoders and every camera's stream, the detector checks about **11 frames a second** in total.
+
+The motion gate costs almost nothing per camera: 400 frames a second from 40 cameras are read and gated on well
+under a core. So the number of cameras the demo can carry depends on how many gates are open at once (9 to 12 of
+40 on these feeds) times the frames a second each open camera asks the model for:
+
+| Detection rate per camera | Cameras | Result (measured 10 Dec 2026, nas01 under other load) |
+|---|---|---|
+| 10 fps | 40 | ~100 frames/s wanted, 11 checked. Backlog 13-20 s, and frames skipped (about 700 in 3 minutes) |
+| 2 fps (`--detect-fps 2`, the default) | 40 | ~11 checked. Backlog 3-13 s that keeps clearing, nothing skipped |
+
+`make_configs.py --detect-fps` sets this rate for the CPU detector only. The Pi config keeps 10, because Hailo
+checks a frame in a few milliseconds. The console's Health tab shows the live numbers under "Edge performance".
 
 ## Public access
 
