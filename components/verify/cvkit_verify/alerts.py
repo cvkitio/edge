@@ -6,7 +6,8 @@ anything can subscribe. On top of that, optional push sinks, each enabled by its
   Telegram   TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID    photo with a caption
   Webhook    ALERT_WEBHOOK_URL                         JSON POST (Slack/Teams/ntfy-style receivers)
   ntfy       NTFY_URL (e.g. https://ntfy.sh/<topic>)   photo attachment with a title
-  App push   FIREBASE_SERVICE_ACCOUNT                  FCM to every device registered in KV cvkit_push (see fcm.py);
+  App push   FIREBASE_SERVICE_ACCOUNT                  FCM to every device registered in KV cvkit_push that wants
+                                                       the alert (its notification settings, fcm.wants);
              APP_URL (e.g. https://<console>/app) makes a tap open the event
 
 Rules decide which verified detections become alerts (config [[alert]] tables):
@@ -48,6 +49,8 @@ import time
 from dataclasses import dataclass, field
 
 import requests
+
+from . import fcm as fcm_
 
 log = logging.getLogger("cvkit_verify.alerts")
 
@@ -247,16 +250,23 @@ class Alerter:
             eid = doc.get("event_id") or ""
             app = os.environ.get("APP_URL", "").rstrip("/")
             link = f"{app}/events/{eid}" if app and eid else (app + "/" if app else "")
-            sent = 0
+            sent, skipped = 0, 0
+            reason = fcm_.why(doc)
+            body = f"{text}\n{reason}" if reason else text
             for key, dev in list(self.devices.items()):
-                good, err = self.fcm.send(dev["token"], title, text, {"event_id": eid, "site": doc.get("site"),
-                                          "rule": doc.get("rule"), "label": doc.get("label")}, link)
+                if not fcm_.wants(dev.get("prefs"), doc):   # the device's own choice: don't wake it
+                    skipped += 1
+                    continue
+                good, err = self.fcm.send(dev["token"], title, body, {"event_id": eid, "site": doc.get("site"),
+                                          "rule": doc.get("rule"), "label": doc.get("label"), "why": reason}, link)
                 if good:
                     sent += 1
                 elif err == "unregistered":
                     self.gone.add(key)
                 else:
                     log.warning("fcm %s: %s", dev.get("name") or key[:8], err)
+            if skipped:
+                log.info("fcm: %d device(s) don't want this alert (their notification settings)", skipped)
             if sent:
                 ok.append("app")
         self.sent += 1
