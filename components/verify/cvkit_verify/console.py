@@ -957,7 +957,22 @@ class Console:
                            "dropped": t1.get("dropped"), "queued_total": t1.get("denied", 0),
                            "behind": [{"camera": n, "s": s} for n, s in behind[:5]],
                            "age_s": round(time.time() - doc.get("_received", time.time()))})
-        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "seen": self.seen_list()}
+        perf = []       # what each edge box is doing and what it costs, from the same heartbeat
+        for (site, edge), doc in sorted(self.edge_status.items()):
+            cs = list((doc.get("cameras") or {}).values())
+            if not self.site_ok(site) or not cs:
+                continue
+            duty = [c["gate_duty"] for c in cs if isinstance(c.get("gate_duty"), (int, float))]
+            perf.append({"site": site, "edge": edge, "cameras": len(cs),
+                         "playing": sum(1 for c in cs if c.get("state") == "playing"),
+                         "fps": round(sum(float(c.get("fps") or 0) for c in cs), 1),
+                         "tier1_fps": round(sum(float(c.get("tier1_fps") or 0) for c in cs), 1),
+                         "gate_duty": round(sum(duty) / len(duty), 3) if duty else None,
+                         "model": doc.get("model"), "host": doc.get("host") or {},
+                         "uptime_s": doc.get("uptime_s"), "published": doc.get("published"),
+                         "age_s": round(time.time() - doc.get("_received", time.time()))})
+        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "perf": perf,
+                "seen": self.seen_list()}
 
     async def admin_sites(self) -> dict:
         """The Admin tab's sites table: every configured site (and any other that has sent something), with its edge

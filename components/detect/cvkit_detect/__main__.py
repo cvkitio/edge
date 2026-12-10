@@ -52,6 +52,42 @@ from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 log = logging.getLogger("cvkit_detect")
 
 
+class HostMeter:
+    """CPU and memory this detector uses, for the heartbeat ("40 cameras on 1.9 of 4 cores"). The process's own CPU
+    time (decode, gate, model: all in-process) over wall time since the last sample, the CPU it may use (cgroup
+    quota in a container, else the machine's cores), and its resident memory."""
+
+    def __init__(self):
+        self.t, self.cpu = time.monotonic(), time.process_time()
+
+    @staticmethod
+    def cpu_limit() -> float:
+        try:     # cgroup v2: "max 100000" (no limit) or "400000 100000" (4 cores)
+            quota, period = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
+            if quota != "max":
+                return round(int(quota) / int(period), 2)
+        except (OSError, ValueError):
+            pass
+        return float(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1))
+
+    @staticmethod
+    def rss_mb() -> float | None:
+        try:
+            for line in open("/proc/self/status"):
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024, 1)
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def sample(self) -> dict:
+        t, cpu = time.monotonic(), time.process_time()
+        used = (cpu - self.cpu) / max(t - self.t, 1e-6)
+        self.t, self.cpu = t, cpu
+        return {"cpu_cores": round(used, 2), "cpu_limit": self.cpu_limit(), "mem_mb": self.rss_mb(),
+                "machine_cores": os.cpu_count()}
+
+
 class App:
     def __init__(self, cfg: config_mod.Config):
         self.cfg = cfg
@@ -131,6 +167,7 @@ class App:
     async def _status(self, nc) -> None:
         """One heartbeat per site this box serves, listing that site's cameras."""
         prev = {c.cam.name: (0, 0, 0.0, time.monotonic()) for c in self.cams}
+        host = HostMeter()
         while True:
             await asyncio.sleep(self.cfg.status_interval_s)
             cams = {}
@@ -170,10 +207,12 @@ class App:
             playing = sum(1 for v in cams.values() if v["state"] == "playing")
             log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
                      self.published, ", ".join(n for n, v in cams.items() if v["gate"] == "open") or "none")
+            host_doc = host.sample()
             for site in sorted({c.site for c in self.cfg.cameras}):
                 doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
                        "uptime_s": round(time.time() - self.started), "published": self.published,
                        "publish_errors": self.publish_errors, "queue": self.queue.qsize(), "tier1": tier1,
+                       "host": host_doc,                                          # CPU and memory of this box
                        "labels_default": sorted(self.cfg.policy.labels),        # detect.toml [events]
                        "min_confidence_default": self.cfg.policy.min_confidence,
                        "cameras": {n: v for n, v in cams.items()

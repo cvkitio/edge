@@ -410,6 +410,9 @@ body.kiosk main { max-width: none; padding: 6px; }
   </section>
 
   <section id="health" hidden>
+    <h2>Edge performance</h2>
+    <p class="muted" id="h-perf-sum"></p>
+    <div class="card scroll"><table id="h-perf"></table></div>
     <h2>Cameras</h2>
     <p class="muted" id="h-seen-sum"></p>
     <div class="card scroll"><table id="h-seen"></table></div>
@@ -1723,6 +1726,24 @@ async function loadHealth() {
   $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
   $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
   $("#h-stale-sum").parentElement.hidden = !stale.length;
+  const ps = d.perf || [];
+  const cores = h => h && h.cpu_cores != null ? `${h.cpu_cores.toFixed(1)} of ${h.cpu_limit}` : "";
+  const mdl = m => typeof m === "string" ? m : m && (m.name || m.onnx_model || m.hef || m.backend) ? String(m.name || m.onnx_model || m.hef || m.backend).split("/").pop() : "";
+  $("#h-perf").innerHTML = ps.length ? `<tr><th>Site</th><th>Edge box</th><th class="num">Cameras</th><th class="num">Frames read /s</th>
+      <th class="num">Frames checked /s</th><th class="num">Motion</th><th class="num">CPU cores</th><th class="num">Memory</th><th>Detector</th></tr>` +
+    ps.map(p => `<tr><td>${esc(p.site)}</td><td>${esc(p.edge)}</td>
+      <td class="num">${p.playing}${p.playing !== p.cameras ? ` of ${p.cameras}` : ""}</td>
+      <td class="num">${p.fps}</td><td class="num">${p.tier1_fps}</td>
+      <td class="num" title="share of the time the motion gate is open, averaged over the cameras">${p.gate_duty == null ? "" : Math.round(p.gate_duty * 100) + "%"}</td>
+      <td class="num" title="cores this detector used over the last heartbeat, of the cores it may use">${esc(cores(p.host))}</td>
+      <td class="num">${p.host && p.host.mem_mb != null ? Math.round(p.host.mem_mb) + " MB" : ""}</td>
+      <td>${esc(mdl(p.model))}</td></tr>`).join("")
+    : `<tr><td class="muted">No edge box has reported yet.</td></tr>`;
+  const tot = ps.reduce((a, p) => ({cams: a.cams + p.playing, fps: a.fps + p.fps, t1: a.t1 + p.tier1_fps,
+    cpu: a.cpu + ((p.host || {}).cpu_cores || 0)}), {cams: 0, fps: 0, t1: 0, cpu: 0});
+  $("#h-perf-sum").textContent = ps.length ? `${tot.cams} camera${tot.cams === 1 ? "" : "s"} streaming, ${Math.round(tot.fps)} frames a second read and run through the motion gate, ` +
+    `${Math.round(tot.t1)} a second checked by the detector` + (tot.cpu ? `, on ${tot.cpu.toFixed(1)} CPU cores.` : ".") +
+    " The gate skips the detector while nothing moves." : "";
   const qs = d.queues || [];
   $("#h-queue").innerHTML = `<tr><th>Site</th><th>Edge box</th><th class="num">Detectors busy</th><th class="num">Cameras queued</th>
       <th class="num">Longest wait</th><th class="num">Frames queued</th><th class="num">Skipped</th><th>Behind</th></tr>` +
