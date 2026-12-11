@@ -52,6 +52,19 @@ from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 log = logging.getLogger("cvkit_detect")
 
 
+_REQUESTS: set = set()   # answers in flight (kept referenced so they aren't collected mid-way)
+
+
+def spawn(handler):
+    """nats-py runs a subscription's callbacks one after another, so one slow answer (a clip chunk, or a thumbnail
+    decode while the model has every core busy) held up every request behind it. Answer each in its own task."""
+    async def cb(msg):
+        task = asyncio.create_task(handler(msg))
+        _REQUESTS.add(task)
+        task.add_done_callback(_REQUESTS.discard)
+    return cb
+
+
 class HostMeter:
     """CPU and memory this detector uses, for the heartbeat ("40 cameras on 1.9 of 4 cores"). The process's own CPU
     time (decode, gate, model: all in-process) over wall time since the last sample, the CPU it may use (cgroup
@@ -227,6 +240,7 @@ class App:
         cams = {(c.cam.site, c.cam.name): c for c in self.cams}
         root = os.path.realpath(self.cfg.clips.dir)
         CHUNK = 512 * 1024
+        loop = asyncio.get_running_loop()
 
         async def reply(msg, data: bytes, headers: dict | None = None) -> None:
             if msg.reply:
@@ -251,7 +265,8 @@ class App:
         async def on_clips(msg):
             _, _, site, name = msg.subject.split(".", 3)
             since = float(args(msg).get("since") or 0)
-            await reply(msg, json.dumps(clips_mod.list_clips(self.cfg.clips.dir, site, name, since)).encode())
+            found = await loop.run_in_executor(None, clips_mod.list_clips, self.cfg.clips.dir, site, name, since)
+            await reply(msg, json.dumps(found).encode())
 
         async def on_clip(msg):
             _, _, site, name = msg.subject.split(".", 3)
@@ -262,16 +277,18 @@ class App:
                 await reply(msg, b"", {"Cvkit-Error": "no such clip"})
                 return
             off, size = int(a.get("offset") or 0), min(CHUNK, int(a.get("size") or CHUNK))
-            total = os.path.getsize(path)
-            with open(path, "rb") as f:
-                f.seek(off)
-                data = f.read(size)
+
+            def read() -> tuple[int, bytes]:     # off the event loop: disk reads mustn't stall other answers
+                with open(path, "rb") as f:
+                    f.seek(off)
+                    return os.fstat(f.fileno()).st_size, f.read(size)
+            total, data = await loop.run_in_executor(None, read)
             await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": "video/mp4"})
 
         for site in sorted({c.site for c in self.cfg.cameras}):
-            await nc.subscribe(f"edge.debug.{site}.*", cb=on_debug)
-            await nc.subscribe(f"edge.clips.{site}.*", cb=on_clips)
-            await nc.subscribe(f"edge.clip.{site}.*", cb=on_clip)
+            await nc.subscribe(f"edge.debug.{site}.*", cb=spawn(on_debug))
+            await nc.subscribe(f"edge.clips.{site}.*", cb=spawn(on_clips))
+            await nc.subscribe(f"edge.clip.{site}.*", cb=spawn(on_clip))
 
     async def _thumbs(self, nc) -> None:
         """Answer edge.thumb.<site>.<camera> with a JPEG of that camera's latest keyframe."""
@@ -306,7 +323,7 @@ class App:
             await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}"})
 
         for site in sorted({c.site for c in self.cfg.cameras}):
-            await nc.subscribe(f"edge.thumb.{site}.*", cb=on_req)
+            await nc.subscribe(f"edge.thumb.{site}.*", cb=spawn(on_req))
 
     async def run(self) -> None:
         Gst.init(None)

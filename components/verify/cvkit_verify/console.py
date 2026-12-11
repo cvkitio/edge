@@ -115,6 +115,13 @@ class ConsoleConfig:
     hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
     detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
     assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
+    # Forget a camera, or an edge box's heartbeat, once nothing has been heard of it for this many hours, and stop
+    # listing cameras whose only trace is an older event. 0 = never: on a real site a dead camera must stay on the
+    # list. The public demo sets it, so cameras from a past layout (other feeds, other shards) drop off.
+    forget_cameras_after_h: float = 0
+    # Keep only this many hours of events in the console (0 = up to max_events). Set it to match the stream's
+    # max_age, so the console doesn't list events whose snapshots and clips have gone. The demo keeps an hour.
+    keep_events_h: float = 0
 
 
 def load(path: str) -> ConsoleConfig:
@@ -173,8 +180,9 @@ def prom_values(text: str, name: str) -> list[float]:
 class Index:
     """Verified events and alerts in memory, newest last. Small: ~1 KB an event."""
 
-    def __init__(self, cap: int):
+    def __init__(self, cap: int, max_age_s: float = 0):
         self.cap = cap
+        self.max_age_s = max_age_s    # 0 = keep until cap; else drop events older than this (the demo keeps an hour)
         self.events: dict[str, dict] = {}
         self.order: list[str] = []
         self.alerts: dict[str, dict] = {}
@@ -202,6 +210,21 @@ class Index:
                 self.events.pop(old, None)
                 self.alerts.pop(old, None)
             del self.order[: len(self.order) - self.cap]
+        if self.max_age_s:
+            self.trim_age()
+
+    def trim_age(self, now: float | None = None) -> None:
+        """Drop events older than max_age_s from the front (they arrive roughly in time order)."""
+        if not self.max_age_s:
+            return
+        cut = dt.datetime.fromtimestamp((now or time.time()) - self.max_age_s, dt.timezone.utc).isoformat()
+        n = 0
+        while n < len(self.order) and str(self.events.get(self.order[n], {}).get("ts") or "") < cut:
+            self.events.pop(self.order[n], None)
+            self.alerts.pop(self.order[n], None)
+            n += 1
+        if n:
+            del self.order[:n]
 
     def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
               since: str = "", until: str = "", before: str = "", limit: int = 100,
@@ -333,7 +356,7 @@ def snapshot_bbox(headers) -> list[float] | None:
 class Console:
     def __init__(self, cfg: ConsoleConfig):
         self.cfg = cfg
-        self.index = Index(cfg.max_events)
+        self.index = Index(cfg.max_events, cfg.keep_events_h * 3600)
         self.index.fallback = cfg.fallback_model
         self.index.sites = set(cfg.sites)
         self.events_from = "verified"   # or "detect": no VERIFIED stream here (an edge's own NATS), see connect()
@@ -347,6 +370,7 @@ class Console:
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str, bytes]] = OrderedDict()   # (super-res, method, box)
         self.seen: dict[tuple[str, str], dict] = {}     # (site, camera) -> first, last_hb, last_ok, state, edge
+        self.seen_forgotten: set[tuple[str, str]] = set()   # dropped by forget_stale, to delete from KV
         self.seen_dirty: set[tuple[str, str]] = set()
         self.seen_kv = None
         self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
@@ -541,10 +565,37 @@ class Console:
             except Exception:  # noqa: BLE001
                 continue
 
+    def forget_cutoff(self) -> float | None:
+        h = self.cfg.forget_cameras_after_h
+        return time.time() - h * 3600 if h and h > 0 else None
+
+    def forget_stale(self) -> None:
+        """With forget_cameras_after_h set, drop edge heartbeats and cameras not heard of since the cutoff."""
+        cut = self.forget_cutoff()
+        if cut is None:
+            return
+        for k, doc in list(self.edge_status.items()):
+            if doc.get("_received", 0) < cut:
+                del self.edge_status[k]
+        for k, s in list(self.seen.items()):
+            if s.get("last_hb", s.get("first", 0)) < cut:
+                del self.seen[k]
+                self.seen_dirty.discard(k)
+                self.seen_forgotten.add(k)
+
     async def seen_loop(self) -> None:
         """Write changed last-seen records once a minute (a heartbeat per edge every few seconds is too often)."""
         while True:
             await asyncio.sleep(60)
+            self.forget_stale()
+            self.index.trim_age()
+            gone, self.seen_forgotten = self.seen_forgotten, set()
+            for k in gone:
+                try:
+                    if self.seen_kv is not None:
+                        await self.seen_kv.delete(f"{k[0]}.{k[1]}")
+                except Exception:  # noqa: BLE001  already gone, or NATS restarting (it's dropped from memory anyway)
+                    pass
             dirty, self.seen_dirty = self.seen_dirty, set()
             for k in dirty:
                 if self.seen_kv is None or k not in self.seen:
@@ -556,6 +607,7 @@ class Console:
 
     def seen_list(self) -> list[dict]:
         """Every camera ever reported, with its state now: streaming, reconnecting/stopped, or no heartbeat."""
+        self.forget_stale()
         now, last_ev = time.time(), {}
         for eid in reversed(self.index.order):
             d = self.index.events[eid]
@@ -626,6 +678,9 @@ class Console:
                                      not in (None, "", "none") else (d.get("claim") or {}).get("label"))}
         out, seen = [], set()
         now = time.time()
+        self.forget_stale()
+        cut = self.forget_cutoff()
+        since = dt.datetime.fromtimestamp(cut if cut is not None else now - 2 * 86400, dt.timezone.utc)
         for (site, edge), doc in sorted(self.edge_status.items()):
             for cam, c in sorted((doc.get("cameras") or {}).items()):
                 seen.add((site, cam))
@@ -638,8 +693,8 @@ class Console:
                 out.append({"site": e.site, "edge": e.name, "camera": f"{e.name} (emd)", "live": False,
                             "state": "see Health", "last_event": None})
         for (site, cam), ev in sorted(last.items()):
-            if (site, cam) not in seen and ev.get("ts", "") >= (dt.datetime.now(dt.timezone.utc)
-                                                               - dt.timedelta(days=2)).isoformat():
+            if (site, cam) not in seen and ev.get("ts", "") >= max(since, dt.datetime.now(dt.timezone.utc)
+                                                                   - dt.timedelta(days=2)).isoformat():
                 out.append({"site": site, "edge": "", "camera": cam, "name": names.label(self.names, site, cam),
                             "live": False, "state": "no heartbeat",
                             "last_event": ev})

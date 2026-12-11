@@ -30,6 +30,7 @@ class ClipConfig:
     post_s: float = 8.0
     max_s: float = 120.0
     max_total_mb: float = 4000.0   # oldest clips are deleted beyond this, across all cameras
+    max_age_s: float = 0.0         # and clips older than this (0 = kept until max_total_mb needs the room)
 
 
 @dataclass
@@ -110,7 +111,7 @@ class ClipRecorder:
             meta["bytes"] = os.path.getsize(path)
             with open(os.path.join(d, name + ".json"), "w") as f:
                 json.dump(meta, f)
-            prune(self.cfg.dir, self.cfg.max_total_mb)
+            prune(self.cfg.dir, self.cfg.max_total_mb, self.cfg.max_age_s)
             log.info("%s clip %s: %d frames, %.1f s, %.1f MB", self.camera, name, meta["frames"],
                      meta["end"] - meta["start"], meta["bytes"] / 1e6)
             if self.on_done:
@@ -148,8 +149,10 @@ def mux_mp4(path: str, frames: list, codec: str) -> None:
     os.replace(tmp, path)
 
 
-def prune(root: str, max_total_mb: float) -> None:
-    """Delete the oldest clips (mp4 + json) until the folder is under max_total_mb."""
+def prune(root: str, max_total_mb: float, max_age_s: float = 0.0, now: float | None = None) -> None:
+    """Delete clips (mp4 + json) older than max_age_s (if set), then the oldest until the folder is under
+    max_total_mb. Runs after every clip, over every camera's folder, so a quiet camera's old clips go too."""
+    cutoff = (now if now is not None else time.time()) - max_age_s if max_age_s and max_age_s > 0 else None
     files = []
     for d, _, names in os.walk(root):
         for n in names:
@@ -161,8 +164,8 @@ def prune(root: str, max_total_mb: float) -> None:
                     continue
                 files.append((st.st_mtime, st.st_size, p))
     total = sum(s for _, s, _ in files)
-    for _, size, p in sorted(files):
-        if total <= max_total_mb * 1e6:
+    for mtime, size, p in sorted(files):
+        if total <= max_total_mb * 1e6 and (cutoff is None or mtime >= cutoff):
             break
         for q in (p, p[:-4] + ".json"):
             try:
