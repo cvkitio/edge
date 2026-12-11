@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the public demo (detector + its own NATS + a read-only console) on a single-node k3s, in its own namespace.
+# Run the public demo (detector + its own NATS + a read-only console + cvkit-verify replaying recorded verdicts) on a
+# single-node k3s, in its own namespace.
 #
 #   demo/deploy.sh <demo dir>        the build_feeds.py output, after make_configs.py has written
 #                                    detect.k8s.toml and console.toml into it
@@ -8,6 +9,8 @@
 # single node), creates the ConfigMaps from the demo dir and applies demo/k8s.yaml. The stream server
 # (demo/compose.yml) runs separately. KUBE_CONTEXT (default nas01), NAMESPACE (default cvkit-demo),
 # SKIP_BUILD=1 to reuse the images of this commit, SKIP_TESTS=1 to skip the console tests.
+# verify.toml (make_configs.py) runs cvkit-verify in replay mode; <demo dir>/vision-cache.jsonl (demo/record.sh), when
+# there, is uploaded to the demo NATS object store it replays from.
 set -euo pipefail
 DEMO=$(cd "${1:?usage: demo/deploy.sh <demo dir>}" && pwd)
 cd "$(dirname "$0")/.."
@@ -34,6 +37,8 @@ fi
 kubectl --context "$CTX" get ns "$NS" >/dev/null 2>&1 || kubectl --context "$CTX" create ns "$NS"
 k create configmap cvkit-demo-detect --from-file=detect.toml="$DEMO/detect.k8s.toml" --dry-run=client -o yaml | k apply -f -
 k create configmap cvkit-demo-console --from-file=config.toml="$DEMO/console.toml" --dry-run=client -o yaml | k apply -f -
+[ -f "$DEMO/verify.toml" ] || { echo "$DEMO/verify.toml missing: run demo/make_configs.py" >&2; exit 1; }
+k create configmap cvkit-demo-verify --from-file=config.toml="$DEMO/verify.toml" --dry-run=client -o yaml | k apply -f -
 sed -e "s|NAMESPACE|$NS|g" -e "s|DETECT_IMAGE|docker.io/library/cvkit-detect:demo-$TAG|g" \
     -e "s|VERIFY_IMAGE|docker.io/library/cvkit-verify:demo-$TAG|g" demo/k8s.yaml | k apply -f -
 # Public exposure guards (demo/public.yaml): proxy-side method/path filter, limits, headers, NetworkPolicies.
@@ -56,6 +61,15 @@ for d in cvkit-demo-detect cvkit-demo-console; do
   k rollout restart "deploy/$d" >/dev/null
   k rollout status "deploy/$d" --timeout=180s
 done
+# cvkit-verify replays verdicts recorded by demo/record.sh: upload the recording (it reloads it within 15 s)
+k rollout restart deploy/cvkit-demo-verify >/dev/null
+k rollout status deploy/cvkit-demo-verify --timeout=180s
+if [ -s "$DEMO/vision-cache.jsonl" ]; then
+  k exec -i deploy/cvkit-demo-verify -- python -m cvkit_verify.replay put nats://nats:4222 \
+    cvkit_vision_cache/cache.jsonl < "$DEMO/vision-cache.jsonl"
+else
+  echo "no $DEMO/vision-cache.jsonl: events show as unverified until demo/record.sh has run" >&2
+fi
 ip=$(k get svc cvkit-demo-console -o jsonpath='{.spec.clusterIP}')
 echo "console: http://$ip (cluster only), and through traefik at http://<node>/cvkit-demo/ (GET/HEAD only)."
 echo "Public: tailscale funnel --bg --set-path /cvkit-demo http://127.0.0.1:80/cvkit-demo  (see demo/README.md)"
