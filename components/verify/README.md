@@ -12,22 +12,46 @@ Tier 2  only Tier 1 start events    vision model via OpenRouter (nas01)   <- thi
 ## What it does
 
 1. A durable pull consumer (`verify`) on the hub's `DETECT` stream receives `events.detect.*` start events.
-2. Events are collected for `batch_window_s` (4 s). Within a window, events from cameras in the same
-   `groups` entry with the same label family become one check, using the highest-scoring snapshot.
-   The three hall cameras at the first site see one worker as one check and one alert. A real verdict covers the
-   rest of the group. A rejection covers only the event that was checked: the next one is checked too
-   (up to `max_checks_per_group`), so a false box with a high score can't hide a real person.
-3. The model gets the snapshot (with the detector's box drawn on it) and a zoomed crop of the box, and
-   returns `{real, label, people, others, confidence, description}` (`cvkit_verify/vision.py`). `real` and
-   `label` are about the box only; `others` counts what else is in the full frame by family, with short
-   kinds (`{"animal": 2, "kinds": ["2 dogs"]}`), and the description covers the whole frame. The console
-   shows it as "Also in view", its label filter finds those events too, and a rule with
-   `include_others = true` also alerts on them (off by default, so a parked car never alerts by itself).
-4. Every original event is published to `events.verified.<site>.<camera>` (schema `cvkit.verified.v1`,
-   with `dedupe_of` pointing at the event that was checked). Both subjects are stored in the hub's
-   `VERIFIED` stream.
-5. When the verdict is real and an `[[alert]]` rule matches (label, cameras, local hours, confidence,
-   per-group cooldown), it publishes `alerts.<site>.<camera>` (`cvkit.alert.v1`) and pushes to the
+2. Events are collected for `batch_window_s` (4 s). Within a window, the events of one camera group (cameras in
+   the same `groups` entry, else one camera) are checked together in **one call about every box** (`multi_box =
+   true`, the default):
+   - each camera's boxes are drawn on its highest-scoring event's snapshot, numbered 1..N in magenta (a box more
+     than 1.5 s from that frame is drawn dashed, since a moving object may have left it); overlapping cameras send
+     one frame each in the same call;
+   - one sheet of zoomed crops follows, tagged with the same numbers, each cut from the box's own snapshot, so a box
+     is judged on what was there when it was detected;
+   - the model answers per box (`cvkit_verify/vision.py` `verify_multi`), and every event gets its own verdict,
+     watch-list matches and known subject. Up to `max_boxes` (8) boxes per call; more take another call, up to
+     `max_checks_per_group` calls per group and window. A box the model leaves out gets a one-box check while that
+     limit allows, else it is published unverified ("the model skipped this box").
+
+   The multi-box call can use its own model: `multibox_model` (empty = the model in use for one-box checks) and
+   `multibox_reasoning` (`"off"`, `"low"`, ... or empty for the model's default). A multi-box answer is several times
+   longer than a one-box one, so a model that reasons at length is fine for one box and far too slow for eight.
+   The site config uses `qwen/qwen3.7-flash` with reasoning off: on the multi-box comparison below it was as accurate
+   as anything tried, at about a seventh of Claude Haiku's cost per call and 5 s median latency.
+   `private_providers = true` (the default) sends multi-box calls only to providers that neither keep nor train on
+   the frames (OpenRouter `provider.data_collection = "deny"`). A failed multi-box call goes to `fallback` as before.
+
+   With `multi_box = false`, the older one-box path: per (camera group, label family) one call on the
+   highest-scoring box, a real verdict copied to the rest (`dedupe_of`), a rejection moving on to the next event.
+   The three hall cameras at the first site see one worker as one check and one alert either way.
+3. The model gets the frame(s) with the boxes drawn and the zoomed crop(s), and returns `{real, label, confidence,
+   description}` per box plus `people`, `others` and a description for the whole frame. `real` and `label` are
+   about each box; `others` counts what else is in the frame outside every box by family, with short kinds
+   (`{"animal": 2, "kinds": ["2 dogs"]}`). The console shows it as "Also in view", its label filter finds those
+   events too, and a rule with `include_others = true` also alerts on them (off by default, so a parked car never
+   alerts by itself).
+4. Every original event is published to `events.verified.<site>.<camera>` (schema `cvkit.verified.v1`). Events
+   checked in one call share a `call_id`, list each other in `checked_together`, and carry the call's tokens and cost
+   in `call`; the cost itself sits on the first event of the call (0 on the others), so sums stay right. On the
+   one-box path, `dedupe_of` points at the event that was checked. Both subjects are stored in the hub's `VERIFIED`
+   stream.
+5. Rules are evaluated per box (labels, cameras, hours, confidence, watch phrases, known subjects,
+   `unknown_only`). Each rule alerts at most once per call, about every box that matched it ("2 people and a white
+   van on Parking"); known don't-alert subjects are left out and named in the text, and their events say why
+   (`suppressed`). The per-rule, per-group cooldown still applies across windows. An alert publishes
+   `alerts.<site>.<camera>` (`cvkit.alert.v1`, with `event_ids` and `boxes` for every box it covers) and pushes to the
    configured sinks: Telegram photo, ntfy, or a webhook.
 
 Failure behaviour: if the daily budget (`max_usd_day`) is used up, the API fails twice (the model, then
@@ -40,7 +64,8 @@ published with `status = "hailo"` (`mode = "hailo"`), rules match on the Tier 1 
 `min_confidence` then applies to the Hailo score), alerts say "(Hailo only)", and nothing is spent. `sample_pct` of
 them are still sent to the model after the alert decision, only to measure the Hailo: the verdict is stored as
 `shadow` on the event (republished with msg id `<event>:shadow`) and never changes an alert. Every verified event
-carries `cost` (USD, as OpenRouter charged it) on the event that was sent; events deduped onto it carry 0.
+carries `cost` (USD, as OpenRouter charged it) on the event that was sent; events deduped onto it, or checked in the
+same multi-box call after the first, carry 0. A multi-box call counts once against `max_usd_day`.
 
 ## Model choice: the monthly benchmark
 
@@ -101,6 +126,37 @@ cd components/verify
 OPENROUTER_API_KEY=... python -m evals.run --estimate
 OPENROUTER_API_KEY=... python -m evals.run [--models a,b] [--limit 20] [--max-usd 1]
 ```
+
+The benchmark asks one box per call (`vision.verify`), so its ranking stays comparable from month to month. The
+multi-box prompt is compared with it separately on public multi-object frames with real Hailo detections:
+
+```sh
+OPENROUTER_API_KEY=... python -m evals.multibox --models xiaomi/mimo-v2.6-flash,anthropic/claude-haiku-5.5 --frames 12
+# candidates for multibox_model: multi-box calls only, private providers, "#off" = reasoning off
+OPENROUTER_API_KEY=... python -m evals.multibox --multi-only --private --frames 12 \
+    --models 'z-ai/glm-5.3-flash,xiaomi/mimo-v2.6-flash#off,deepseek/deepseek-v4.1-flash#off'
+```
+
+Multi-box models, Dec 2026 (12 frames, 52 Tier 1 boxes, private providers; three runs for the top four, else one):
+
+| Model | Box accuracy | Boxes answered | $ per call | p50 / p95 | Failed calls |
+|---|---|---|---|---|---|
+| qwen/qwen3.7-flash, reasoning off | 69.9% (69-71) | 100% | 0.00010 | 5.4 / 12.0 s | 0/36 |
+| qwen/qwen4-35b-a3b, reasoning off | 68.6% (65-71) | 100% | 0.00018 | 5.3 / 10.3 s | 0/36 |
+| deepseek/deepseek-v4.1-flash, reasoning off | 67.9% (65-69) | 100% | 0.00013 | 4.4 / 7.9 s | 0/36 |
+| openai/gpt-6-luna, reasoning off | 66.0% (62-71) | 100% | 0.00013 | 3.8 / 6.8 s | 0/36 |
+| anthropic/claude-haiku-5.5 | 69.2% | 100% | 0.00072 | 6.1 / 12.1 s | 0/12 |
+| mistralai/mistral-small-3.2-24b-instruct | 67.3% | 100% | 0.00023 | 10.6 / 15.3 s | 0/12 |
+| amazon/nova-lite-v1 | 65.4% | 100% | 0.00030 | 5.0 / 7.2 s | 0/12 |
+| xiaomi/mimo-v2.6-flash, reasoning off | 61.5% | 100% | 0.00034 | 7.9 / 13.0 s | 0/12 |
+| google/gemma-4-26b-a4b-it | 51.9% | 73% | 0.00015 | 4.7 / 9.1 s | 3/12 |
+| openai/gpt-5-nano, minimal reasoning | 51.9% | 100% | 0.00021 | 4.6 / 7.1 s | 0/12 |
+| meta-llama/llama-4-scout | 42.3% | 79% | 0.00045 | 9.6 / 14.9 s | 3/12 |
+| z-ai/glm-5.3-flash (can't turn reasoning off) | 34.6% | 52% | 0.00095 | 12.4 / 35.6 s | 5/12 |
+| deepseek/deepseek-v4.1-flash, reasoning on | 30.8% | 40% | 0.00102 | 25.9 / 32.6 s | 6/12 |
+
+For reference, the one-box path on the same boxes: mimo-v2.6-flash 65-71%, Haiku 71%. Models that reason by
+default spend thousands of tokens on eight boxes and often run out before writing the JSON.
 
 ## Deploy
 

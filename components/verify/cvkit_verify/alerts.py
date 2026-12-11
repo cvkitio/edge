@@ -70,6 +70,28 @@ def dump_rules(rules: list["Rule"]) -> bytes:
     return json.dumps([r.to_dict() for r in rules], indent=1).encode()
 
 
+PLURAL = {"person": "people", "vehicle": "vehicles", "bicycle": "bicycles", "animal": "animals"}
+
+
+def summarise(parts: list[tuple[str, str | None, str]]) -> str:
+    """What an alert is about, from its boxes' (family, known subject or None, detail): "2 people and a white van".
+
+    Known subjects by name; otherwise one box of a family by its detail (or family), several by count. One box reads
+    as before ("white van"); with more, single things get an article."""
+    named = list(dict.fromkeys(s for _, s, _ in parts if s))
+    fams: dict[str, list[str]] = {}
+    for f, s, d in parts:
+        if not s:
+            fams.setdefault(f, []).append(d or "")
+    out = named + [(ds[0] or f) if len(ds) == 1 else f"{len(ds)} {PLURAL.get(f, f + 's')}" for f, ds in fams.items()]
+    if len(out) > 1 or len(parts) > 1:
+        out = [x if (x in named or x[:1].isdigit()) else ("an " if x[:1].lower() in "aeiou" else "a ") + x
+               for x in out]
+    if not out:
+        return ""
+    return out[0] if len(out) == 1 else ", ".join(out[:-1]) + " and " + out[-1]
+
+
 @dataclass
 class Rule:
     name: str = "detection"
@@ -184,31 +206,65 @@ class Alerter:
                others: dict | None = None) -> tuple[Rule | None, dict | None]:
         """The rule that alerts now, or None and why not: ``{"by": "subject" | "seen" | "cooldown", "rule", ...}``
         (None when no rule matched at all). ``ignored``: lower-case names of the site's don't-alert subjects."""
+        fired, whys = self.decide_many(group, [{"camera": camera, "label": label, "confidence": confidence,
+                                                "verified": verified, "answers": answers, "subject": subject,
+                                                "checked": checked, "others": others}], site, ignored)
+        return (fired[0][0], None) if fired else (None, whys[0])
+
+    def decide_many(self, group: str, items: list[dict], site: str = "",
+                    ignored: set[str] | frozenset = frozenset()) -> tuple[list[tuple[Rule, list[int]]], list[dict | None]]:
+        """Rules for every box of one check at once: ``[(rule, [item index, ...])]`` in the order they fired, and per
+        item why it didn't alert (as ``decide``; None when it alerted or no rule matched).
+
+        ``items``: {"camera", "label", "confidence", "verified", "answers", "subject", "checked", "others"}, or
+        {"skip": True} for a box that was rejected. Each box alerts on the first rule that fires for it (as one event
+        did before); a rule fires at most once per call and its alert covers every box that matched it, so one window
+        never sends two alerts for the same rule. Watch phrases count as "arriving" against what was seen before this
+        call, so two vans in one window don't hold each other back."""
         now = dt.datetime.now(self.tz)
         t = time.time()
-        low = (subject or "").lower()
-        why = None
-        for r in self.rules:
-            if not r.matches(camera, label, confidence, verified, now, answers, subject, checked, others):
+        before = dict(self.seen)
+        fired: dict[str, list[int]] = {}
+        order: list[Rule] = []
+        whys: list[dict | None] = []
+        for i, it in enumerate(items):
+            why = None
+            if it.get("skip"):
+                whys.append(None)
                 continue
-            seen_k = (r.name, f"{site}.{camera}")
-            if low and low in ignored and low not in {s.lower() for s in r.subjects}:
-                if r.watch_for:
-                    self.seen[seen_k] = t     # it was there: a van that leaves the whitelist later hasn't "arrived"
-                why = why or {"by": "subject", "rule": r.name, "subject": subject}
-                continue
-            if r.watch_for:
-                last = self.seen.get(seen_k)
-                self.seen[seen_k] = t         # every match keeps it "still there", so a parked van alerts once
-                if last is not None and t - last < r.rearm_s:
-                    why = why or {"by": "seen", "rule": r.name, "since_s": round(t - last)}
+            subject = it.get("subject")
+            low = (subject or "").lower()
+            for r in self.rules:
+                if not r.matches(it["camera"], it["label"], it["confidence"], it["verified"], now, it.get("answers"),
+                                 subject, it.get("checked"), it.get("others")):
                     continue
-            k = (r.name, group)
-            if t - self.last.get(k, 0) < r.cooldown_s:
-                return None, why or {"by": "cooldown", "rule": r.name}
-            self.last[k] = t
-            return r, None
-        return None, why
+                seen_k = (r.name, f"{site}.{it['camera']}")
+                if low and low in ignored and low not in {s.lower() for s in r.subjects}:
+                    if r.watch_for:
+                        self.seen[seen_k] = t     # it was there: a van that leaves the whitelist later hasn't "arrived"
+                    why = why or {"by": "subject", "rule": r.name, "subject": subject}
+                    continue
+                if r.watch_for:
+                    last = before.get(seen_k)
+                    self.seen[seen_k] = t         # every match keeps it "still there", so a parked van alerts once
+                    if last is not None and t - last < r.rearm_s:
+                        why = why or {"by": "seen", "rule": r.name, "since_s": round(t - last)}
+                        continue
+                if r.name in fired:
+                    fired[r.name].append(i)
+                    why = None
+                    break
+                k = (r.name, group)
+                if t - self.last.get(k, 0) < r.cooldown_s:
+                    why = why or {"by": "cooldown", "rule": r.name}
+                    break
+                self.last[k] = t
+                fired[r.name] = [i]
+                order.append(r)
+                why = None
+                break
+            whys.append(why)
+        return [(r, fired[r.name]) for r in order], whys
 
     def push(self, title: str, text: str, jpeg: bytes | None, doc: dict) -> list[str]:
         """Send to every configured sink; returns the ones that worked. Never raises."""

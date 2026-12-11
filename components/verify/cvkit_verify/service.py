@@ -46,9 +46,10 @@ from nats.js.api import ConsumerConfig, DeliverPolicy, DiscardPolicy, StorageTyp
 from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
 import base64
+import uuid
 
 from . import fcm, names, subjects as subjectlib, vision
-from .alerts import Alerter, Rule, dump_rules, parse_rules
+from .alerts import Alerter, Rule, dump_rules, parse_rules, summarise
 
 log = logging.getLogger("cvkit_verify")
 # Connection-level failures where the request most likely never reached the model.
@@ -70,7 +71,18 @@ class Config:
     model: str = "anthropic/claude-haiku-5.5"
     fallback: str = ""
     batch_window_s: float = 4.0     # collect this long, then dedupe and verify
-    max_checks_per_group: int = 3   # per window; after rejections, the next event in the group is checked
+    max_checks_per_group: int = 3   # calls per camera group and window (one-box: per group and label family)
+    # Ask about every box of a window in one call (numbered boxes on the frame, a sheet of crops), so each event
+    # gets its own verdict. Off: the one-box path (one call on the highest-scoring box, its verdict copied).
+    multi_box: bool = True
+    max_boxes: int = vision.MAX_BOXES   # per call; more boxes in a window take another call
+    # The model for multi-box calls; "" = the one in use for one-box checks (KV ``model``, else ``model``). Kept apart
+    # because a multi-box answer is several times longer: a model that thinks at length is fine for one box and far
+    # too slow for eight. ``multibox_reasoning``: "off", "low", "medium", "high" or "" (the model's default).
+    multibox_model: str = ""
+    multibox_reasoning: str = ""
+    # Multi-box calls go only to providers that neither keep nor train on the frames (OpenRouter data_collection=deny).
+    private_providers: bool = True
     max_usd_day: float = 2.0
     min_tier1_confidence: float = 0.0
     tz: str = "Australia/Hobart"
@@ -300,62 +312,292 @@ class Verifier:
             v = v2
         return v
 
+    def call_claim(self, docs: list[dict]) -> vision.Claim:
+        """The watch phrases and known subjects for one multi-box call: everything any of its boxes could need."""
+        questions: dict[str, str] = {}
+        subs: list[dict] = []
+        for d in docs:
+            q, ss = self.extras(d)
+            questions.update(q)
+            subs += [x for x in ss if x["name"] not in {y["name"] for y in subs}]
+        return vision.Claim("", 0.0, [0.0, 0.0, 1.0, 1.0], questions=questions, subjects=subs)
+
+    def _check_multi(self, frames: list[vision.Frame], claim: vision.Claim) -> vision.MultiVerdict:
+        """``_check`` for every box at once: a stale connection is retried, a failure goes to the fallback model."""
+        model = self.cfg.multibox_model or self.model
+
+        def ask(m, reasoning=""):
+            return vision.verify_multi(self.key, m, frames, claim, timeout=60, max_tokens=4000, session=self.session,
+                                       extra=vision.body_extra(reasoning, self.cfg.private_providers))
+        v = ask(model, self.cfg.multibox_reasoning)
+        if not v.ok and v.error.startswith(STALE_CONN):
+            log.info("%s: %s; retrying", model, v.error.split(":")[0])
+            v1 = ask(model, self.cfg.multibox_reasoning)
+            v1.cost += v.cost
+            v = v1
+        if not v.ok and v.error.startswith(NO_CREDIT):
+            return v
+        if not v.ok and self.cfg.fallback and self.cfg.fallback != model:
+            log.warning("%s failed (%s); trying %s", model, v.error, self.cfg.fallback)
+            v2 = ask(self.cfg.fallback)
+            v2.cost += v.cost
+            v2.fallback_from = model
+            v = v2
+        return v
+
+    def families(self, docs: list[dict]) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = defaultdict(list)
+        for d in docs:
+            out[vision.FAMILY.get(d["label"], d["label"])].append(d)
+        return out
+
     async def process(self, js, batch: list[dict]) -> None:
-        """Dedupe a window of start events by (camera group, label family) and verify one per group."""
-        groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+        """Verify a window of start events: per camera group, one call about every box (``multi_box``), or one call
+        per (camera group, label family) about its highest-scoring box (the one-box path)."""
+        groups: dict[str, list[dict]] = defaultdict(list)
         for d in batch:
-            fam = vision.FAMILY.get(d["label"], d["label"])
-            groups[(self.group_of(d["site"], d["camera"]), fam)].append(d)
+            groups[self.group_of(d["site"], d["camera"])].append(d)
         self.stats["events"] += len(batch)
         if not self.cloud["enabled"] or self._no_credit():
             reason = "cloud off" if not self.cloud["enabled"] else "cloud credit used up"
-            await asyncio.gather(*(self.hailo_only(js, k[0], d, reason) for k, d in groups.items()))
+            await asyncio.gather(*(self.hailo_only(js, g, fd, reason) for g, docs in groups.items()
+                                   for fd in self.families(docs).values()))
+            return
+        if self.cfg.multi_box:
+            await asyncio.gather(*(self.multi(js, g, docs) for g, docs in groups.items()))
+        else:
+            await asyncio.gather(*(self.one_box(js, g, fd) for g, docs in groups.items()
+                                   for fd in self.families(docs).values()))
+
+    async def one_box(self, js, group: str, docs: list[dict]) -> None:
+        """The one-box path for one (camera group, label family)."""
+        # Check the highest-scoring event first. A real verdict covers the rest of the group (the
+        # same object seen by overlapping cameras). A rejection covers only that event: the next
+        # one may be a different, real object (a hi-vis vest at 0.64 must not hide a person at 0.55).
+        docs = sorted(docs, key=lambda d: -float(d.get("max_confidence") or d.get("confidence") or 0))
+        checks = 0
+        while docs:
+            rep = docs[0]
+            if checks >= self.cfg.max_checks_per_group:
+                self.stats["unverified"] += 1
+                await self.publish(js, group, docs, rep, None, "unverified", "check limit", None)
+                return
+            jpeg = await self.snapshot(js, rep)
+            v: vision.Verdict | None = None
+            status = "unverified"
+            if jpeg is None:
+                reason = "no snapshot"
+            elif not self.key:
+                reason = "no API key"
+            elif not self._budget_left():
+                reason = "daily budget used"
+                if not self.budget_warned:
+                    self.budget_warned = True
+                    log.warning("daily budget $%.2f used; publishing unverified", self.cfg.max_usd_day)
+            else:
+                v = await asyncio.to_thread(self._check, jpeg, rep)
+                checks += 1
+                if self._note_no_credit(v):
+                    self.stats["calls"] += 1
+                    await self.hailo_only(js, group, docs, "cloud credit used up", jpeg=jpeg)
+                    return
+                self.spent += v.cost
+                self.stats["calls"] += 1
+                status = "verified" if v.ok else "unverified"
+                reason = "" if v.ok else v.error
+            self.stats[status] += 1
+            if v is not None and v.ok and not v.real:
+                await self.publish(js, group, [rep], rep, v, status, reason, jpeg)
+                docs = docs[1:]
+                continue
+            await self.publish(js, group, docs, rep, v, status, reason, jpeg)
             return
 
-        async def one(key, docs):
-            # Check the highest-scoring event first. A real verdict covers the rest of the group (the
-            # same object seen by overlapping cameras). A rejection covers only that event: the next
-            # one may be a different, real object (a hi-vis vest at 0.64 must not hide a person at 0.55).
-            docs = sorted(docs, key=lambda d: -float(d.get("max_confidence") or d.get("confidence") or 0))
-            checks = 0
-            while docs:
-                rep = docs[0]
-                if checks >= self.cfg.max_checks_per_group:
-                    self.stats["unverified"] += 1
-                    await self.publish(js, key[0], docs, rep, None, "unverified", "check limit", None)
-                    return
-                jpeg = await self.snapshot(js, rep)
-                v: vision.Verdict | None = None
-                status = "unverified"
-                if jpeg is None:
-                    reason = "no snapshot"
-                elif not self.key:
-                    reason = "no API key"
-                elif not self._budget_left():
-                    reason = "daily budget used"
-                    if not self.budget_warned:
-                        self.budget_warned = True
-                        log.warning("daily budget $%.2f used; publishing unverified", self.cfg.max_usd_day)
-                else:
-                    v = await asyncio.to_thread(self._check, jpeg, rep)
-                    checks += 1
-                    if self._note_no_credit(v):
-                        self.stats["calls"] += 1
-                        await self.hailo_only(js, key[0], docs, "cloud credit used up", jpeg=jpeg)
-                        return
-                    self.spent += v.cost
-                    self.stats["calls"] += 1
-                    status = "verified" if v.ok else "unverified"
-                    reason = "" if v.ok else v.error
-                self.stats[status] += 1
-                if v is not None and v.ok and not v.real:
-                    await self.publish(js, key[0], [rep], rep, v, status, reason, jpeg)
-                    docs = docs[1:]
-                    continue
-                await self.publish(js, key[0], docs, rep, v, status, reason, jpeg)
-                return
+    @staticmethod
+    def score(d: dict) -> float:
+        return float(d.get("max_confidence") or d.get("confidence") or 0)
 
-        await asyncio.gather(*(one(k, d) for k, d in groups.items()))
+    @staticmethod
+    def _apart(a: dict, b: dict) -> float:
+        """Seconds between two events (0 when a time is missing)."""
+        try:
+            return (dt.datetime.fromisoformat(a["ts"]) - dt.datetime.fromisoformat(b["ts"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            return 0.0
+
+    async def multi(self, js, group: str, docs: list[dict]) -> None:
+        """Every box of one camera group's window in one call (more than ``max_boxes``: another call, up to
+        ``max_checks_per_group``). Each camera's boxes are drawn on its highest-scoring event's snapshot; each box's
+        crop comes from its own snapshot, so a box a few seconds away from the frame is still judged on what it saw."""
+        docs = sorted(docs, key=lambda d: -self.score(d))
+        if not self.key or not self._budget_left():
+            # nothing can be asked: the one-box path publishes them unverified (with the reason), as before
+            await asyncio.gather(*(self.one_box(js, group, fd) for fd in self.families(docs).values()))
+            return
+        snaps = await asyncio.gather(*(self.snapshot(js, d) for d in docs))
+        jp = {d["event_id"]: j for d, j in zip(docs, snaps)}
+        base: dict[str, tuple[dict, bytes]] = {}
+        for d in docs:
+            if jp[d["event_id"]] is not None and d["camera"] not in base:
+                base[d["camera"]] = (d, jp[d["event_id"]])
+        lost = [d for d in docs if d["camera"] not in base]
+        if lost:   # no frame at all for their camera: the one-box path says "no snapshot"
+            await asyncio.gather(*(self.one_box(js, group, fd) for fd in self.families(lost).values()))
+        docs = [d for d in docs if d["camera"] in base]
+        calls = 0
+        while docs:
+            chunk, docs = docs[: max(1, self.cfg.max_boxes)], docs[max(1, self.cfg.max_boxes):]
+            if calls >= self.cfg.max_checks_per_group or not self._budget_left():
+                why = "check limit" if calls >= self.cfg.max_checks_per_group else "daily budget used"
+                rest = chunk + docs
+                self.stats["unverified"] += len(rest)
+                await self.publish_many(js, group, rest, {d["event_id"]: (None, "unverified", why) for d in rest},
+                                        None, None, jp)
+                return
+            frames = []
+            for cam in dict.fromkeys(d["camera"] for d in chunk):   # the top-scoring camera first
+                bd, bj = base[cam]
+                frames.append(vision.Frame(cam, bj, [
+                    vision.Box(d["event_id"], d["label"], self.score(d), d["bbox"], jpeg=jp[d["event_id"]] or bj,
+                               dt_s=self._apart(d, bd)) for d in chunk if d["camera"] == cam]))
+            order = [d for f in frames for b in f.boxes for d in chunk if d["event_id"] == b.key]
+            mv = await asyncio.to_thread(self._check_multi, frames, self.call_claim(chunk))
+            calls += 1
+            self.stats["calls"] += 1
+            self.stats["multi_calls"] += 1
+            if self._note_no_credit(mv):
+                await asyncio.gather(*(self.hailo_only(js, group, fd, "cloud credit used up")
+                                       for fd in self.families(chunk + docs).values()))
+                return
+            self.spent += mv.cost
+            res: dict[str, tuple] = {}
+            for n, d in enumerate(order, 1):
+                v = mv.boxes.get(n) if mv.ok else None
+                if v is not None:
+                    v.model, v.fallback_from, v.seconds = mv.model, mv.fallback_from, mv.seconds
+                    v.people, v.others = mv.people, mv.others
+                    res[d["event_id"]] = (v, "verified", "")
+                elif not mv.ok:
+                    res[d["event_id"]] = (None, "unverified", mv.error)
+            # boxes the model left out (or numbered wrongly): one-box checks while the limit allows, else unverified
+            for d in order:
+                if d["event_id"] in res:
+                    continue
+                self.stats["skipped_boxes"] += 1
+                if calls < self.cfg.max_checks_per_group and self._budget_left():
+                    v = await asyncio.to_thread(self._check, jp[d["event_id"]] or base[d["camera"]][1], d)
+                    calls += 1
+                    self.stats["calls"] += 1
+                    self.spent += v.cost
+                    res[d["event_id"]] = (v, "verified" if v.ok else "unverified", "" if v.ok else v.error, "own call")
+                else:
+                    res[d["event_id"]] = (None, "unverified", "the model skipped this box")
+            for r in res.values():
+                self.stats[r[1]] += 1
+            log.info("%s: %d box(es) in one call, %s, $%.5f, %d+%d tokens, %.1f s%s", group, len(order), mv.model,
+                     mv.cost, mv.tokens_in, mv.tokens_out, mv.seconds, "" if mv.ok else f" ({mv.error})")
+            await self.publish_many(js, group, order, res, mv, uuid.uuid4().hex[:16], jp)
+
+    async def publish_many(self, js, group: str, docs: list[dict], res: dict[str, tuple],
+                           mv: vision.MultiVerdict | None, call_id: str | None, jp: dict[str, bytes | None]) -> None:
+        """Publish each event of one multi-box call with its own verdict and raise at most one alert per rule.
+
+        ``res``: event id -> (verdict | None, status, reason[, "own call"]). The call's cost sits on the first event
+        of the call; the others carry 0 and the same ``call_id``, and list each other in ``checked_together``."""
+        known = getattr(self, "subjects", [])
+        site = docs[0]["site"]
+        items = []
+        others_given = False
+        for d in docs:
+            v, status = res[d["event_id"]][:2]
+            ok = bool(v and v.ok)
+            it = {"skip": ok and not v.real, "camera": d["camera"],
+                  "label": v.label if ok else vision.FAMILY.get(d["label"], d["label"]),
+                  "confidence": v.confidence if ok else 0.0, "verified": status == "verified",
+                  "answers": v.answers if ok else None, "subject": v.subject if ok else None,
+                  "checked": status == "verified", "others": None}
+            if ok and v.real and not others_given:
+                # what is outside every box belongs to the frame, not to one box: offer it to one rule check only
+                it["others"], others_given = v.others, True
+            items.append(it)
+        fired, whys = self.alerter.decide_many(group, items, site, subjectlib.ignored(known, site))
+        together = [d["event_id"] for d in docs if len(res[d["event_id"]]) < 4] if mv is not None else []
+        first = together[0] if together else None
+        for d, it, why in zip(docs, items, whys):
+            eid = d["event_id"]
+            v, status, reason = res[eid][:3]
+            own = len(res[eid]) > 3
+            out = self.verified_doc(group, d, d, v, status, reason, why)
+            if own:
+                out["cost"] = round(v.cost, 6) if v else 0
+            elif mv is not None:
+                out["cost"] = round(mv.cost, 6) if eid == first else 0
+                out["latency_s"] = round(mv.seconds, 2)
+                out["call_id"] = call_id
+                out["checked_together"] = [x for x in together if x != eid]
+                out["call"] = {"boxes": len(together), "tokens_in": mv.tokens_in, "tokens_out": mv.tokens_out,
+                               "cost": round(mv.cost, 6)}
+            await js.publish(f"events.verified.{d['site']}.{d['camera']}", json.dumps(out).encode(),
+                             headers={"Nats-Msg-Id": f"{eid}:verified"})
+            self.stats["dropped" if it["skip"] else "kept"] += 1
+            if it["skip"]:
+                log.info("%s %s rejected: %s", d["camera"], d["label"], v.description if v else "")
+            elif why and why["by"] != "cooldown":
+                self.stats["suppressed"] += 1
+                log.info("%s %s not alerted: %s", d["camera"], it["label"], json.dumps(why))
+        ignored = list(dict.fromkeys(w["subject"] for w in whys if w and w["by"] == "subject"))
+        for rule, idx in fired:
+            await self.alert_many(js, rule, [docs[i] for i in idx], [res[docs[i]["event_id"]] for i in idx],
+                                  [items[i] for i in idx], mv, ignored, jp)
+
+    async def alert_many(self, js, rule: Rule, docs: list[dict], res: list[tuple], items: list[dict],
+                         mv: vision.MultiVerdict | None, ignored: list[str], jp: dict[str, bytes | None]) -> None:
+        """One alert for every box that matched ``rule`` in one call: "2 people and a white van on Parking"."""
+        rep, (v0, status) = docs[0], res[0][:2]
+        ok0 = bool(v0 and v0.ok)
+        site = rep["site"]
+        cams = sorted({d["camera"] for d in docs})
+        shown = [names.label(getattr(self, "names", {}), site, c) for c in cams]
+        parts, label = [], None
+        for d, r, it in zip(docs, res, items):
+            v = r[0] if (r[0] and r[0].ok) else None
+            lab = it["label"]
+            if lab not in rule.labels and it.get("others"):
+                # matched on what the model saw outside the boxes (Rule.include_others): name that
+                lab = next(f for f in rule.labels if (it["others"] or {}).get(f))
+                parts.append((lab, None, vision.others_text(it["others"])))
+            else:
+                parts.append((lab, v.subject if v else None, v.detail if v else ""))
+            label = label or lab
+        phrase = " ".join(rule.watch_for.split())
+        matched = [phrase] if rule.watch_for and any(r[0] and r[0].ok and phrase in r[0].matches for r in res) else []
+        what = summarise(parts)
+        if matched:
+            one = v0.detail or v0.description if (len(docs) == 1 and ok0) else what
+            title = f"{rule.name}: {(one or matched[0]).rstrip('.')}, {', '.join(shown)}"
+        else:
+            title = (f"cvkit {site}: {what} on {', '.join(shown)}"
+                     + {"verified": ""}.get(status, " (unverified)"))
+        reason = res[0][2]
+        text = (mv.description if (mv is not None and mv.ok and mv.description) else v0.description if ok0
+                else f"Tier 1 saw {', '.join(dict.fromkeys(d['label'] for d in docs))} ({reason})")
+        if ignored:
+            text += f" Not alerted: {', '.join(ignored)} (known)."
+        local = dt.datetime.fromisoformat(rep["ts"]).astimezone(self.alerter.tz).strftime("%H:%M:%S")
+        text = f"{local} {text}"
+        alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": site, "cameras": cams, "camera_names": shown,
+                 "label": label, "status": status, "title": title, "text": text, "event_id": rep["event_id"],
+                 "ts": rep["ts"], "snapshot": rep.get("snapshot"), "verdict": self.verdict_doc(v0),
+                 "matched": matched[0] if matched else None, "event_ids": [d["event_id"] for d in docs],
+                 "boxes": [{"event_id": d["event_id"], "camera": d["camera"], "label": p[0], "subject": p[1],
+                            "detail": p[2] or None} for d, p in zip(docs, parts)],
+                 "ignored": ignored or None}
+        sinks = await asyncio.to_thread(self.alerter.push, title, text, jp.get(rep["event_id"]), alert)
+        alert["sinks"] = sinks
+        await js.publish(f"alerts.{site}.{rep['camera']}", json.dumps(alert).encode(),
+                         headers={"Nats-Msg-Id": f"{rep['event_id']}:alert"})
+        self.stats["alerts"] += 1
+        log.info("ALERT %s: %s (%s)", title, text, ",".join(sinks) or "nats only")
 
     async def hailo_only(self, js, group: str, docs: list[dict], reason: str = "cloud off",
                          jpeg: bytes | None = None) -> None:
@@ -483,6 +725,9 @@ class Verifier:
         sub = await js.pull_subscribe(self.cfg.subject, durable=self.cfg.durable, stream=self.cfg.source_stream,
                                       config=ConsumerConfig(deliver_policy=DeliverPolicy.NEW, ack_wait=120,
                                                             max_ack_pending=2000))
+        log.info("multi-box: %s", f"{self.cfg.multibox_model or 'the main model'}"
+                 + (f", reasoning {self.cfg.multibox_reasoning}" if self.cfg.multibox_reasoning else "")
+                 if self.cfg.multi_box else "off (one box per call)")
         log.info("verifying %s from %s with %s (budget $%.2f/day, %d group(s), %d rule(s))", self.cfg.subject,
                  self.cfg.source_stream, self.model, self.cfg.max_usd_day, len(self.cfg.groups), len(self.cfg.rules))
         stop = asyncio.Event()

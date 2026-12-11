@@ -190,7 +190,8 @@ class Index:
         if self.sites and site not in self.sites:
             return
         if subject.startswith("alerts."):
-            self.alerts[eid] = doc
+            for e in doc.get("event_ids") or [eid]:   # a multi-box alert covers every box that matched its rule
+                self.alerts[str(e)] = doc
             return
         if "fallback_from" not in doc and self.fallback and doc.get("model") == self.fallback:
             doc["fallback_from"] = "the primary model"
@@ -247,6 +248,18 @@ class Index:
                 break
             out.append({**d, "state": st, "alert": self.alerts.get(eid), "review": reviews.get(eid)})
         return out, more
+
+    def rows(self, ids: list[str], reviews: dict[str, dict] | None = None, sites: set[str] | None = None) -> list[dict]:
+        """These events (e.g. the ones checked together with an event), in the shape ``query`` returns."""
+        reviews = reviews or {}
+        out = []
+        for eid in ids:
+            d = self.events.get(eid)
+            if d is None or (sites is not None and d.get("site") not in sites):
+                continue
+            out.append({**d, "state": state_of(d, eid in self.alerts), "alert": self.alerts.get(eid),
+                        "review": reviews.get(eid)})
+        return out
 
 
 def thumbnail(jpeg: bytes, width: int) -> bytes:
@@ -1120,6 +1133,11 @@ class Console:
         @r.get("/api/events")
         async def events(req):
             q = req.query
+            if q.get("ids"):   # named events, e.g. those checked together with one in the dialog
+                rows = self.index.rows([x for x in q["ids"].split(",") if x][:20], self.reviews, self.user_sites(req))
+                for row in rows:
+                    row["camera_name"] = names.label(self.names, row.get("site", ""), row.get("camera", ""))
+                return web.json_response({"events": rows, "more": False, "total": len(self.index.order)})
             rows, more = self.index.query(site=q.get("site", ""), camera=q.get("camera", ""), label=q.get("label", ""),
                                           status=q.get("status", ""), review=q.get("review", ""),
                                           since=q.get("since", ""), until=q.get("until", ""),

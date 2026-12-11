@@ -111,7 +111,7 @@ def start(cam, label, conf, eid):
 
 
 def test_dedupe_one_call_per_group_and_alert(monkeypatch):
-    cfg = service.Config(groups={"hall": ["axis-81-2", "axis-81-3", "axis-81-12"]},
+    cfg = service.Config(multi_box=False, groups={"hall": ["axis-81-2", "axis-81-3", "axis-81-12"]},
                          rules=[alerts.Rule(labels=["person"])])
     v = service.Verifier(cfg)
     v.key = "k"
@@ -139,7 +139,7 @@ def test_dedupe_one_call_per_group_and_alert(monkeypatch):
 
 
 def test_verified_event_carries_others_and_rule_can_match_on_them(monkeypatch):
-    cfg = service.Config(rules=[alerts.Rule(name="dogs", labels=["animal"], include_others=True),
+    cfg = service.Config(multi_box=False, rules=[alerts.Rule(name="dogs", labels=["animal"], include_others=True),
                                 alerts.Rule(name="vehicles", labels=["vehicle"])])
     v = service.Verifier(cfg)
     v.key = "k"
@@ -172,7 +172,7 @@ def test_include_others_rule_matching():
 
 
 def test_over_budget_publishes_unverified_and_still_alerts(monkeypatch):
-    cfg = service.Config(max_usd_day=0.0, rules=[alerts.Rule(labels=["person"])])
+    cfg = service.Config(multi_box=False, max_usd_day=0.0, rules=[alerts.Rule(labels=["person"])])
     v = service.Verifier(cfg)
     v.key = "k"
     monkeypatch.setattr(vision, "verify", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call")))
@@ -186,7 +186,7 @@ def test_over_budget_publishes_unverified_and_still_alerts(monkeypatch):
 
 
 def test_rejected_rep_does_not_hide_a_real_event(monkeypatch):
-    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"])]))
+    v = service.Verifier(service.Config(multi_box=False, rules=[alerts.Rule(labels=["person"])]))
     v.key = "k"
     seen = []
 
@@ -207,7 +207,7 @@ def test_rejected_rep_does_not_hide_a_real_event(monkeypatch):
 
 
 def test_check_limit_marks_rest_unverified(monkeypatch):
-    v = service.Verifier(service.Config(max_checks_per_group=2, rules=[alerts.Rule(labels=["person"])]))
+    v = service.Verifier(service.Config(multi_box=False, max_checks_per_group=2, rules=[alerts.Rule(labels=["person"])]))
     v.key = "k"
     monkeypatch.setattr(vision, "verify", lambda *a, **k: vision.Verdict("m", True, real=False, label="none"))
     monkeypatch.setattr(alerts.Alerter, "push", lambda self, *a: [])
@@ -379,7 +379,7 @@ def test_superres_crop_and_fallback(tmp_path, monkeypatch):
 
 
 def test_cloud_off_hailo_decides_alerts_and_spends_nothing(monkeypatch):
-    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"], min_confidence=0.5, unverified=False)]))
+    v = service.Verifier(service.Config(multi_box=False, rules=[alerts.Rule(labels=["person"], min_confidence=0.5, unverified=False)]))
     v.key = "k"
     v.cloud = {"enabled": False, "sample_pct": 0.0}
     monkeypatch.setattr(vision, "verify", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call")))
@@ -394,7 +394,7 @@ def test_cloud_off_hailo_decides_alerts_and_spends_nothing(monkeypatch):
 
 
 def test_cloud_off_samples_a_shadow_check(monkeypatch):
-    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"])]))
+    v = service.Verifier(service.Config(multi_box=False, rules=[alerts.Rule(labels=["person"])]))
     v.key = "k"
     v.cloud = {"enabled": False, "sample_pct": 100.0}
     monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
@@ -414,7 +414,7 @@ def test_cloud_off_samples_a_shadow_check(monkeypatch):
 
 
 def test_dedupe_cost_only_on_the_checked_event(monkeypatch):
-    v = service.Verifier(service.Config(groups={"hall": ["a", "b"]}, rules=[]))
+    v = service.Verifier(service.Config(multi_box=False, groups={"hall": ["a", "b"]}, rules=[]))
     v.key = "k"
     monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
         model, True, real=True, label="person", confidence=0.9, cost=0.001))
@@ -492,7 +492,7 @@ def test_camera_names_in_alerts(monkeypatch):
     from cvkit_verify import names
     assert names.label({"site1.a": "Front gate"}, "site1", "a") == "Front gate"
     assert names.label({}, "site1", "a") == "a"
-    v = service.Verifier(service.Config(rules=[alerts.Rule(labels=["person"])]))
+    v = service.Verifier(service.Config(multi_box=False, rules=[alerts.Rule(labels=["person"])]))
     v.key = "k"
     v.names = {"site1.axis-81-2": "Hall"}
     monkeypatch.setattr(vision, "verify", lambda key, model, jpg, claim, **kw: vision.Verdict(
@@ -603,7 +603,7 @@ def test_console_owner_saves_rules_where_cvkit_verify_never_ran():
 
 
 def test_out_of_credit_goes_hailo_only_then_retries(monkeypatch):
-    v = service.Verifier(service.Config(fallback="other/model", rules=[alerts.Rule(labels=["person"], min_confidence=0.5,
+    v = service.Verifier(service.Config(multi_box=False, fallback="other/model", rules=[alerts.Rule(labels=["person"], min_confidence=0.5,
                                                                                    unverified=False)]))
     v.key = "k"
     calls = []
