@@ -31,7 +31,7 @@ PF=$!
 VP=
 trap 'kill $PF $VP 2>/dev/null || true' EXIT
 sleep 3
-uv run -q --no-project --with ./components/verify cvkit-verify -c "$DEMO/verify-record.toml" &
+uv run -q --no-project --with-editable ./components/verify cvkit-verify -c "$DEMO/verify-record.toml" &
 VP=$!
 end=$(( $(date +%s) + MINUTES * 60 ))
 while kill -0 "$VP" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do
