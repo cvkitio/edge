@@ -855,3 +855,47 @@ def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
     r = next(x for x in saved if x["name"] == "Delivery")
     assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
     assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()
+
+
+@pytest.fixture(scope="module")
+def multibox_server():
+    """Two boxes judged in one multi-box call: a person (alerted) and a ladder (rejected)."""
+    c = make_console()
+    now = time.time()
+    for eid, label, real, cost in (("m1", "person", True, 0.0004), ("m2", "person", False, 0)):
+        c.index.add("events.verified.home.tapo-parking", {
+            "event_id": eid, "site": "home", "camera": "tapo-parking", "real": real, "status": "verified",
+            "ts": dt.datetime.fromtimestamp(now - 5, dt.timezone.utc).isoformat(),
+            "claim": {"label": label, "confidence": 0.7, "bbox": [0.1, 0.1, 0.4, 0.6]},
+            "verdict": {"real": real, "label": label if real else "none", "confidence": 0.9,
+                        "description": "man in a blue jacket" if real else "a ladder against the wall"},
+            "model": "test/model", "cost": cost, "mode": "cloud", "dedupe_of": None, "call_id": "c1",
+            "checked_together": ["m2" if eid == "m1" else "m1"],
+            "call": {"boxes": 2, "tokens_in": 1900, "tokens_out": 140, "cost": 0.0004}})
+    c.index.add("alerts.home.tapo-parking", {"event_id": "m1", "event_ids": ["m1"], "rule": "people", "sinks": []})
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_event_checked_together_links_to_its_partner_boxes(multibox_server, page):
+    _, url = multibox_server
+    page.goto(url + "/#events")
+    page.wait_for_selector('.ev[data-id="m1"]')
+    page.locator('.ev[data-id="m1"]').click()
+    page.wait_for_selector("#dlg[open]")
+    kv = page.locator("#d-kv").inner_text()
+    assert "Checked together" in kv and "with 1 other box" in kv and "Same object as" not in kv
+    assert "$0.00040" in kv
+    page.click('[data-together="m2"]')
+    page.wait_for_function("document.querySelector('#d-desc').textContent.includes('ladder')")
+    kv = page.locator("#d-kv").inner_text()
+    assert "not real" in kv and "on the first box" in kv and "Same object as" not in kv
+
+
+def test_events_api_returns_named_events(multibox_server):
+    import urllib.request
+    _, url = multibox_server
+    d = json.loads(urllib.request.urlopen(url + "/api/events?ids=m2,nope,m1").read())
+    assert [e["event_id"] for e in d["events"]] == ["m2", "m1"]
+    assert d["events"][1]["state"] == "alert" and d["events"][0]["state"] == "rejected"

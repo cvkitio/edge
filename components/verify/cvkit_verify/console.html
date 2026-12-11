@@ -781,9 +781,21 @@ function openEvent(id) {
     ["Watch list", v.matches && v.matches.length ? "saw " + v.matches.join("; ") : v.checks ? "none of the rules' phrases" : ""],
     ["Rule checks", v.checks ? Object.entries(v.checks).map(([k, x]) => `${k}: ${x ? "yes" : "no"}`).join(", ") : ""],
     ["People", v.people], ["Also in view", alsoInView(v.others)], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
-    ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
+    ["Cost", e.cost ? "$" + e.cost.toFixed(5) : e.call_id && e.call && e.call.cost ? `$0 (the call's $${e.call.cost.toFixed(5)} is on the first box)` : ""],
+    ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
+  const tog = e.checked_together || [];   // multi-box: one call judged every box of the window, each on its own
+  if (tog.length) $("#d-kv").insertAdjacentHTML("beforeend", `<dt>Checked together</dt><dd id="d-together">with ${tog.length} other box${tog.length === 1 ? "" : "es"}: ` +
+    tog.map(x => `<a href="#" data-together="${esc(x)}">${esc(rows[x] ? (rows[x].verdict && rows[x].verdict.label !== "none" ? rows[x].verdict.label : rows[x].claim.label) + " " + x.slice(0, 6) : x.slice(0, 8))}</a>`).join(", ") + "</dd>");
+  document.querySelectorAll("[data-together]").forEach(a => a.onclick = async ev => {
+    ev.preventDefault();
+    const id = a.dataset.together;
+    if (!rows[id]) {
+      try { const d = await api("api/events?ids=" + encodeURIComponent(id)); if (d.events[0]) rows[id] = d.events[0]; } catch (err) { return; }
+    }
+    if (rows[id]) { $("#dlg").close(); openEvent(id); }
+  });
   $("#d-zoom").disabled = !e.claim.bbox;
   showSnapshot(); $("#d-clip-note").textContent = "";
   $("#d-note").value = (e.review && e.review.note) || "";
