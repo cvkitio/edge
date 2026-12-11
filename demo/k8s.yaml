@@ -1,11 +1,15 @@
 # The public demo on one k3s node, in its own namespace with its own NATS, so demo events never mix with a
 # real site's. Applied by demo/deploy.sh, which fills in the placeholders NAMESPACE, DETECT_IMAGE, VERIFY_IMAGE
-# and creates the two ConfigMaps from the files make_configs.py wrote (they hold the stream server's address,
-# so they live with the feeds, outside the repo):
-#   cvkit-demo-detect    detect.toml   cvkit-detect: 40 synthetic cameras, CPU ONNX, site "demo"
-#   cvkit-demo-console   config.toml   cvkit-console, role "viewer": read-only, no review marks, no zoom
+# SHARDS, and creates the two ConfigMaps from the files make_configs.py wrote (they hold the stream server's
+# address, so they live with the feeds, outside the repo):
+#   cvkit-demo-detect    detect-<i>.toml  cvkit-detect shard i of SHARDS: its share of the synthetic cameras, CPU
+#                                         ONNX, site "demo", edge "demo-k3s-<i>"
+#   cvkit-demo-console   config.toml      cvkit-console, role "viewer": read-only, no review marks, no zoom
 #
-#   stream server (demo/compose.yml, :8554) --RTSP--> cvkit-detect --> nats (EDGE_DETECT) <-- cvkit-console
+#   stream server (demo/compose.yml, :8554) --RTSP--> cvkit-detect-0..N --> nats (EDGE_DETECT) <-- cvkit-console
+#
+# The shards share one site, so they rely on a box staying quiet about cameras it doesn't have (thumbs, clips,
+# debug: NATS takes the first answer). Each shard has its own volume, so its clip folders are only its cameras'.
 #
 # Nothing here is exposed outside the cluster: the console is a ClusterIP Service. deploy.sh prints how to put
 # it on the tailnet. NATS has no login, so a NetworkPolicy keeps other namespaces off it.
@@ -83,23 +87,15 @@ spec:
   ingress:
     - from: [{podSelector: {}}]
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: detect-data
-  namespace: NAMESPACE
-spec:
-  accessModes: [ReadWriteOnce]
-  resources: {requests: {storage: 10Gi}}
----
 apiVersion: apps/v1
-kind: Deployment
+kind: StatefulSet
 metadata:
   name: cvkit-demo-detect
   namespace: NAMESPACE
 spec:
-  replicas: 1
-  strategy: {type: Recreate}             # one writer for the clips
+  replicas: SHARDS
+  serviceName: cvkit-demo-detect          # required by StatefulSet; nothing connects to the detectors
+  podManagementPolicy: Parallel
   selector: {matchLabels: {app: cvkit-demo-detect}}
   template:
     metadata:
@@ -109,16 +105,23 @@ spec:
         - name: detect
           image: DETECT_IMAGE
           imagePullPolicy: IfNotPresent
-          command: ["/usr/bin/tini", "--", "/opt/cvkit/venv/bin/cvkit-detect", "-c", "/config/detect.toml"]
+          # pod cvkit-demo-detect-<i> runs detect-<i>.toml
+          command: ["/usr/bin/tini", "--", "sh", "-c", 'exec /opt/cvkit/venv/bin/cvkit-detect -c "/config/detect-${HOSTNAME##*-}.toml"']
           env:
             - {name: CVKIT_DATA_DIR, value: /data}
           resources:
-            requests: {cpu: "1", memory: 1Gi}
-            limits: {cpu: "4", memory: 3Gi}
+            # One ONNX thread a shard (the most frames per core), plus the shard's streams, decoders and live
+            # frames. 4 shards x 2 cores = 8 of nas01's 16 threads at most.
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: "2", memory: 1536Mi}
           volumeMounts: [{name: config, mountPath: /config}, {name: data, mountPath: /data}]
       volumes:
         - {name: config, configMap: {name: cvkit-demo-detect}}
-        - {name: data, persistentVolumeClaim: {claimName: detect-data}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 3Gi}}
 ---
 apiVersion: apps/v1
 kind: Deployment

@@ -62,6 +62,9 @@ class OnnxDetector:
         so = ort.SessionOptions()
         if threads:
             so.intra_op_num_threads = threads
+        # Idle pool threads sleep instead of spinning. run() is serialised and the camera pipelines share the CPU,
+        # so a spinning pool only burns the cores (and a container's CPU quota) the decoders need.
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.providers = choose_providers(list(providers), ort.get_available_providers())
         self.session = ort.InferenceSession(model, sess_options=so, providers=self.providers)
         inp = self.session.get_inputs()[0]

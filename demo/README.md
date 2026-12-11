@@ -19,7 +19,7 @@ mix with a real site's.
 python3 -I demo/build_feeds.py --csv <datasets>/demo-feeds.csv --out <demo> -n 40 --cap caviar=2
 PYTHONPATH=components/detect uv run --with onnxruntime --with opencv-python-headless --with numpy \
     python demo/calibrate_gate.py --demo <demo> --model yolox_tiny.onnx -j 4     # per-feed gate, see below
-python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40
+python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40   # --shards, --detect-fps, --keep-hours: see below
 DEMO=<demo> docker compose -f demo/compose.yml up -d
 demo/deploy.sh <demo>                     # optional: detector + NATS + read-only console on k3s (namespace cvkit-demo)
 ```
@@ -67,6 +67,65 @@ offline over 10 minutes of every feed, with YOLOX-tiny as ground truth (`calibra
 
 Still open most of the time: the 2 CAVIAR lobbies, the Montréal street corners at night and the Vancouver
 intersection (there's always a car moving), and the three busiest MEVA school scenes.
+
+## How many cameras the CPU detector carries
+
+The k3s detector checks frames on CPU, and the model is the limit. YOLOX-tiny at 416x416 takes 210 ms a frame on
+one thread of nas01's Xeon Silver 4208, and 113 ms on four threads. A model's `run()` is one at a time, and one
+thread gives the most frames per core (210 core-ms a frame, against ~450 on four threads). So the demo runs
+**several detectors**, each with its own model on one thread: `make_configs.py --shards N` (default 4) splits the
+cameras round robin into `detect-<i>.toml`, edge `demo-k3s-<i>`. `k8s.yaml` runs them as a StatefulSet, each with
+2 cores and its own volume.
+
+The motion gate costs almost nothing per camera: 400 frames a second from 40 cameras are read and gated on well
+under a core. What limits the demo is how many gates are open at once, because each open camera holds a slot (9 to
+14 of 40 on these feeds, about 22 of 80), and how many frames a second each open camera asks the model for.
+Measured on nas01, with other load (load average 13-25 on 16 threads):
+
+| Detectors | Rate per camera | Cameras | Frames checked a second | Result |
+|---|---|---|---|---|
+| 1 (4 threads, 4 cores) | 10 fps | 40 | 11 | ~100 wanted. Backlog 13-20 s, ~700 frames skipped in 3 minutes |
+| 1 (4 threads, 5 cores) | 2 fps | 40 | 10-11 | Kept up while few gates were open. Busy loops went back to backlog 20 s+, frames skipped, slow clip and live-frame answers |
+| 1 (4 threads, 5 cores) | 1 fps | 80 | 11 | 40-50 cameras waited 50-60 s for a slot, ~170 frames/s skipped. Doesn't fit |
+| **4 (1 thread, 2 cores each)** | **2 fps** | **40** | **19-20.5 (~5 a detector)** | **Nothing skipped, backlogs 0-7 s that clear. 5.2 cores in all (1.3 a detector), host load down** |
+
+Each detector's model runs flat out at ~5 frames a second, so a higher rate per camera, or more cameras, needs
+more detectors (each ~1.3 cores). `--detect-fps` sets the rate for the CPU detectors only. The Pi config keeps 10,
+because Hailo checks a frame in a few milliseconds. Health → "Edge performance" shows the live numbers, one row
+per detector.
+
+The detectors share site "demo", so each stays quiet about cameras it doesn't have (thumbs, clips, debug). NATS
+takes the first answer, and a box answering "unknown camera" would hide the real one. That fix is
+`fix/edge-shared-site`, needed before the demo runs more than one detector.
+
+## What the demo keeps, and for how long
+
+`--keep-hours` (default 1) sets all of these:
+
+| What | Where | Kept |
+|---|---|---|
+| Events, snapshots, clip notices | NATS stream `EDGE_DETECT` (`stream_max_age_days`) | 1 h (and at most 2 GB) |
+| Clips (MP4) | each detector's volume (`[clips] max_age_s`, `max_total_mb` 1500 each) | 1 h |
+| Event list, analytics | the console's memory (`keep_events_h`) | 1 h, so the analytics show the last hour |
+| Cameras listed | the console (`forget_cameras_after_h`) | dropped 1 h after their last heartbeat or event, so a past layout's cameras go |
+
+The console's settings KV buckets (names, rules, last-seen) hold no footage.
+
+## Zoom on the demo
+
+A viewer console usually has no zoom, because super-resolving people for anyone with a viewer login is a privacy
+question on a real site. The demo's footage is public research recordings, so `console.toml` sets
+`viewer_zoom = true`:
+
+- "Zoom into the box" super-resolves the event snapshot's detection box. It is a GET, done on the server and
+  cached.
+- "Zoom a region" in the clip player works for a viewer without uploading anything. The page sends
+  `GET /api/events/<id>/clip/zoom?t=<s>&box=x0,y0,x1,y1`, the edge box holding the clip decodes that frame
+  (`edge.frame`), and the console super-resolves the region. The box is grown to at least 6% of the frame, and
+  results are cached.
+- At most `superres_at_once` (2) super-resolutions run at a time. Others get 429 "busy, try again", and one
+  that outlasts 30 s gets 504. The traefik limits still apply.
+- Both views keep the caption that super-resolution fills in plausible detail.
 
 ## Public access
 

@@ -144,9 +144,10 @@ def make_console(**cfg):
             if real is not None else None,
             "model": "test/model", "cost": 0.0002, "mode": "hailo" if status == "hailo" else "cloud"})
     c.index.add("alerts.home.hik-2386", {"event_id": "e2", "rule": "person after hours", "sinks": ["app"]})
-    c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
-        "tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "gate_duty": 0.4},
-        "hik-2386": {"state": "playing", "fps": 25.0, "gate": "closed", "gate_duty": 0.1}}}
+    c.edge_status[("home", "raspi")] = {"_received": now, "model": "yolox_tiny", "cameras": {
+        "tapo-parking": {"state": "playing", "fps": 14.5, "tier1_fps": 2.0, "gate": "open", "gate_duty": 0.4},
+        "hik-2386": {"state": "playing", "fps": 25.0, "tier1_fps": 0.5, "gate": "closed", "gate_duty": 0.1}},
+        "host": {"cpu_cores": 1.84, "cpu_limit": 4.0, "mem_mb": 678.2, "machine_cores": 16}}
     c.verify_status = {"_received": now, "spent_today": 0.01, "budget": 2.0, "model": "test/model",
                        "cloud": {"enabled": True, "sample_pct": 0.0}}
     return c
@@ -335,6 +336,9 @@ def test_rules_storage_health_tabs_render(server, page):
     assert "streaming" in seen and "no heartbeat" in seen                 # a live camera and one gone quiet
     assert seen.index("no heartbeat") < seen.index("streaming")          # problems first
     assert "1 of 2 streaming" in page.locator("#h-seen-sum").inner_text()
+    perf = page.locator("#h-perf").inner_text()             # what the edge box does and what it costs
+    assert "raspi" in perf and "39.5" in perf and "2.5" in perf and "25%" in perf and "1.8 of 4" in perf and "678 MB" in perf
+    assert "2 cameras streaming, 40 frames a second" in page.locator("#h-perf-sum").inner_text()
     page.goto(url + "/#storage")                                          # old links land on Health
     page.wait_for_selector("section#health:not([hidden])")
 
@@ -423,7 +427,7 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     assert "home.hik-2386" not in c.names_kv.data and not c.names_kv.puts
     me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
     assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False,
-                  "auth": "none", "user": None, "admin": False}
+                  "auth": "none", "user": None, "admin": False, "zoom": True}
     with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
         urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
     assert ex.value.code == 404

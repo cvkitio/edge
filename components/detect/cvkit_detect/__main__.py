@@ -17,6 +17,7 @@ It also answers requests for a still of each camera (see thumbs.py):
     edge.debug.<site>.<camera>                  request {"since": ts} -> JSON timeline (debuglog.py)
     edge.clips.<site>.<camera>                  request {"since": ts} -> JSON list of clips on this box
     edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
+    edge.frame.<site>.<camera>                  request {"file", "t"} -> JPEG of the clip's frame at t seconds
     events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
 
 It watches KV cvkit_labels on its own server for what counts as a detection, per site and camera (labels.py).
@@ -52,6 +53,55 @@ from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 log = logging.getLogger("cvkit_detect")
 
 
+_REQUESTS: set = set()   # answers in flight (kept referenced so they aren't collected mid-way)
+
+
+def spawn(handler):
+    """nats-py runs a subscription's callbacks one after another, so one slow answer (a clip chunk, or a thumbnail
+    decode while the model has every core busy) held up every request behind it. Answer each in its own task."""
+    async def cb(msg):
+        task = asyncio.create_task(handler(msg))
+        _REQUESTS.add(task)
+        task.add_done_callback(_REQUESTS.discard)
+    return cb
+
+
+class HostMeter:
+    """CPU and memory this detector uses, for the heartbeat ("40 cameras on 1.9 of 4 cores"). The process's own CPU
+    time (decode, gate, model: all in-process) over wall time since the last sample, the CPU it may use (cgroup
+    quota in a container, else the machine's cores), and its resident memory."""
+
+    def __init__(self):
+        self.t, self.cpu = time.monotonic(), time.process_time()
+
+    @staticmethod
+    def cpu_limit() -> float:
+        try:     # cgroup v2: "max 100000" (no limit) or "400000 100000" (4 cores)
+            quota, period = open("/sys/fs/cgroup/cpu.max").read().split()[:2]
+            if quota != "max":
+                return round(int(quota) / int(period), 2)
+        except (OSError, ValueError):
+            pass
+        return float(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1))
+
+    @staticmethod
+    def rss_mb() -> float | None:
+        try:
+            for line in open("/proc/self/status"):
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024, 1)
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def sample(self) -> dict:
+        t, cpu = time.monotonic(), time.process_time()
+        used = (cpu - self.cpu) / max(t - self.t, 1e-6)
+        self.t, self.cpu = t, cpu
+        return {"cpu_cores": round(used, 2), "cpu_limit": self.cpu_limit(), "mem_mb": self.rss_mb(),
+                "machine_cores": os.cpu_count()}
+
+
 class App:
     def __init__(self, cfg: config_mod.Config):
         self.cfg = cfg
@@ -84,7 +134,17 @@ class App:
         try:
             await js.add_stream(sc)
         except Exception:  # already exists with different config -> update
-            await js.update_stream(sc)
+            for attempt in range(4):
+                try:
+                    await js.update_stream(sc)
+                    break
+                except nats.errors.TimeoutError:
+                    # Shrinking max_age or max_bytes makes the server purge first, which can outlast the request
+                    # (2 days -> 1 h on the demo: four detectors crashed once). It carries on regardless: ask again.
+                    if attempt == 3:
+                        raise
+                    log.warning("stream %s update timed out (purging?); asking again", sc.name)
+                    await asyncio.sleep(5)
 
     async def _publisher(self, js) -> None:
         site_of = {c.name: c.site for c in self.cfg.cameras}
@@ -131,6 +191,7 @@ class App:
     async def _status(self, nc) -> None:
         """One heartbeat per site this box serves, listing that site's cameras."""
         prev = {c.cam.name: (0, 0, 0.0, time.monotonic()) for c in self.cams}
+        host = HostMeter()
         while True:
             await asyncio.sleep(self.cfg.status_interval_s)
             cams = {}
@@ -170,10 +231,12 @@ class App:
             playing = sum(1 for v in cams.values() if v["state"] == "playing")
             log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
                      self.published, ", ".join(n for n, v in cams.items() if v["gate"] == "open") or "none")
+            host_doc = host.sample()
             for site in sorted({c.site for c in self.cfg.cameras}):
                 doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
                        "uptime_s": round(time.time() - self.started), "published": self.published,
                        "publish_errors": self.publish_errors, "queue": self.queue.qsize(), "tier1": tier1,
+                       "host": host_doc,                                          # CPU and memory of this box
                        "labels_default": sorted(self.cfg.policy.labels),        # detect.toml [events]
                        "min_confidence_default": self.cfg.policy.min_confidence,
                        "cameras": {n: v for n, v in cams.items()
@@ -188,6 +251,7 @@ class App:
         cams = {(c.cam.site, c.cam.name): c for c in self.cams}
         root = os.path.realpath(self.cfg.clips.dir)
         CHUNK = 512 * 1024
+        loop = asyncio.get_running_loop()
 
         async def reply(msg, data: bytes, headers: dict | None = None) -> None:
             if msg.reply:
@@ -212,7 +276,8 @@ class App:
         async def on_clips(msg):
             _, _, site, name = msg.subject.split(".", 3)
             since = float(args(msg).get("since") or 0)
-            await reply(msg, json.dumps(clips_mod.list_clips(self.cfg.clips.dir, site, name, since)).encode())
+            found = await loop.run_in_executor(None, clips_mod.list_clips, self.cfg.clips.dir, site, name, since)
+            await reply(msg, json.dumps(found).encode())
 
         async def on_clip(msg):
             _, _, site, name = msg.subject.split(".", 3)
@@ -223,16 +288,47 @@ class App:
                 await reply(msg, b"", {"Cvkit-Error": "no such clip"})
                 return
             off, size = int(a.get("offset") or 0), min(CHUNK, int(a.get("size") or CHUNK))
-            total = os.path.getsize(path)
-            with open(path, "rb") as f:
-                f.seek(off)
-                data = f.read(size)
+
+            def read() -> tuple[int, bytes]:     # off the event loop: disk reads mustn't stall other answers
+                with open(path, "rb") as f:
+                    f.seek(off)
+                    return os.fstat(f.fileno()).st_size, f.read(size)
+            total, data = await loop.run_in_executor(None, read)
             await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": "video/mp4"})
 
+        async def on_frame(msg):
+            """The frame at t seconds into one of this box's clips, for the console's zoom into part of it. The
+            console asks for a frame instead of taking a picture from a browser, so a public viewer can zoom
+            without uploading anything."""
+            _, _, site, name = msg.subject.split(".", 3)
+            if not os.path.isdir(os.path.join(root, site, name)):
+                return      # never recorded here: another box on this site may have it, and NATS takes the first answer
+            a = args(msg)
+            path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
+            if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
+                    or not os.path.isfile(path):
+                await reply(msg, b"", {"Cvkit-Error": "no such clip"})
+                return
+            try:
+                t = float(a.get("t", 0))
+                if not 0 <= t <= 3600:
+                    raise ValueError
+            except (TypeError, ValueError):
+                await reply(msg, b"", {"Cvkit-Error": "t must be seconds into the clip"})
+                return
+            try:
+                jpg = await loop.run_in_executor(None, thumbs.clip_frame_jpeg, path, t)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("frame %s at %.2f s: %s", path, t, ex)
+                await reply(msg, b"", {"Cvkit-Error": f"decode failed: {ex}"[:200]})
+                return
+            await reply(msg, jpg, {"Content-Type": "image/jpeg"})
+
         for site in sorted({c.site for c in self.cfg.cameras}):
-            await nc.subscribe(f"edge.debug.{site}.*", cb=on_debug)
-            await nc.subscribe(f"edge.clips.{site}.*", cb=on_clips)
-            await nc.subscribe(f"edge.clip.{site}.*", cb=on_clip)
+            await nc.subscribe(f"edge.frame.{site}.*", cb=spawn(on_frame))
+            await nc.subscribe(f"edge.debug.{site}.*", cb=spawn(on_debug))
+            await nc.subscribe(f"edge.clips.{site}.*", cb=spawn(on_clips))
+            await nc.subscribe(f"edge.clip.{site}.*", cb=spawn(on_clip))
 
     async def _thumbs(self, nc) -> None:
         """Answer edge.thumb.<site>.<camera> with a JPEG of that camera's latest keyframe."""
@@ -267,7 +363,7 @@ class App:
             await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}"})
 
         for site in sorted({c.site for c in self.cfg.cameras}):
-            await nc.subscribe(f"edge.thumb.{site}.*", cb=on_req)
+            await nc.subscribe(f"edge.thumb.{site}.*", cb=spawn(on_req))
 
     async def run(self) -> None:
         Gst.init(None)

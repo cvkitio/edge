@@ -115,6 +115,16 @@ class ConsoleConfig:
     hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
     detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
     assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
+    # Forget a camera, or an edge box's heartbeat, once nothing has been heard of it for this many hours, and stop
+    # listing cameras whose only trace is an older event. 0 = never: on a real site a dead camera must stay on the
+    # list. The public demo sets it, so cameras from a past layout (other feeds, other shards) drop off.
+    forget_cameras_after_h: float = 0
+    # Keep only this many hours of events in the console (0 = up to max_events). Set it to match the stream's
+    # max_age, so the console doesn't list events whose snapshots and clips have gone. The demo keeps an hour.
+    keep_events_h: float = 0
+    viewer_zoom: bool = False       # let role "viewer" use the zooms (GET only, nothing uploaded); the demo sets it
+    superres_at_once: int = 2       # super-resolutions running at once; more get 429 "busy" (CPU on a public site)
+    superres_timeout_s: float = 30.0
 
 
 def load(path: str) -> ConsoleConfig:
@@ -139,9 +149,12 @@ ROLES = ("owner", "reviewer", "viewer")
 # The only write a reviewer may make: a review mark on an event.
 SEEN_BUCKET = "cvkit_camera_seen"
 REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
-# Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
-# costs CPU per click) and the push devices registered on this console.
-VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?|subjects(/.*)?)$")
+# Reads a viewer (the public demo) may not make: the push devices registered on this console, and known subjects.
+VIEWER_DENIED_READS = re.compile(r"^/api/(devices(/.*)?|subjects(/.*)?)$")
+# Super-resolution zooms: a viewer gets them only where [console] viewer_zoom = true (the demo's footage is public
+# research recordings). Off by default: on a real site that would enlarge people for anyone with a viewer login.
+VIEWER_ZOOM_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|events/[^/]+/clip/zoom)$")
+ZOOM_MIN_BOX = 0.06          # the smallest region (fraction of the frame) a clip zoom accepts: it's grown to this
 TAG = re.compile(r"[^\x00-\x1f]{1,40}")
 
 
@@ -173,8 +186,9 @@ def prom_values(text: str, name: str) -> list[float]:
 class Index:
     """Verified events and alerts in memory, newest last. Small: ~1 KB an event."""
 
-    def __init__(self, cap: int):
+    def __init__(self, cap: int, max_age_s: float = 0):
         self.cap = cap
+        self.max_age_s = max_age_s    # 0 = keep until cap; else drop events older than this (the demo keeps an hour)
         self.events: dict[str, dict] = {}
         self.order: list[str] = []
         self.alerts: dict[str, dict] = {}
@@ -202,6 +216,21 @@ class Index:
                 self.events.pop(old, None)
                 self.alerts.pop(old, None)
             del self.order[: len(self.order) - self.cap]
+        if self.max_age_s:
+            self.trim_age()
+
+    def trim_age(self, now: float | None = None) -> None:
+        """Drop events older than max_age_s from the front (they arrive roughly in time order)."""
+        if not self.max_age_s:
+            return
+        cut = dt.datetime.fromtimestamp((now or time.time()) - self.max_age_s, dt.timezone.utc).isoformat()
+        n = 0
+        while n < len(self.order) and str(self.events.get(self.order[n], {}).get("ts") or "") < cut:
+            self.events.pop(self.order[n], None)
+            self.alerts.pop(self.order[n], None)
+            n += 1
+        if n:
+            del self.order[:n]
 
     def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
               since: str = "", until: str = "", before: str = "", limit: int = 100,
@@ -333,7 +362,7 @@ def snapshot_bbox(headers) -> list[float] | None:
 class Console:
     def __init__(self, cfg: ConsoleConfig):
         self.cfg = cfg
-        self.index = Index(cfg.max_events)
+        self.index = Index(cfg.max_events, cfg.keep_events_h * 3600)
         self.index.fallback = cfg.fallback_model
         self.index.sites = set(cfg.sites)
         self.events_from = "verified"   # or "detect": no VERIFIED stream here (an edge's own NATS), see connect()
@@ -346,7 +375,10 @@ class Console:
         self.counts = Counts(cfg.sites)
         self.edge_status: dict[tuple[str, str], dict] = {}   # (site, edge) -> last edge.status heartbeat
         self.zooms: OrderedDict[str, tuple[bytes, str, bytes]] = OrderedDict()   # (super-res, method, box)
+        self.region_zooms: OrderedDict[tuple, tuple[bytes, str]] = OrderedDict()  # (eid, t, box) -> (super-res, method)
+        self.sr_busy = 0            # super-resolutions running now (run_superres)
         self.seen: dict[tuple[str, str], dict] = {}     # (site, camera) -> first, last_hb, last_ok, state, edge
+        self.seen_forgotten: set[tuple[str, str]] = set()   # dropped by forget_stale, to delete from KV
         self.seen_dirty: set[tuple[str, str]] = set()
         self.seen_kv = None
         self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
@@ -541,10 +573,37 @@ class Console:
             except Exception:  # noqa: BLE001
                 continue
 
+    def forget_cutoff(self) -> float | None:
+        h = self.cfg.forget_cameras_after_h
+        return time.time() - h * 3600 if h and h > 0 else None
+
+    def forget_stale(self) -> None:
+        """With forget_cameras_after_h set, drop edge heartbeats and cameras not heard of since the cutoff."""
+        cut = self.forget_cutoff()
+        if cut is None:
+            return
+        for k, doc in list(self.edge_status.items()):
+            if doc.get("_received", 0) < cut:
+                del self.edge_status[k]
+        for k, s in list(self.seen.items()):
+            if s.get("last_hb", s.get("first", 0)) < cut:
+                del self.seen[k]
+                self.seen_dirty.discard(k)
+                self.seen_forgotten.add(k)
+
     async def seen_loop(self) -> None:
         """Write changed last-seen records once a minute (a heartbeat per edge every few seconds is too often)."""
         while True:
             await asyncio.sleep(60)
+            self.forget_stale()
+            self.index.trim_age()
+            gone, self.seen_forgotten = self.seen_forgotten, set()
+            for k in gone:
+                try:
+                    if self.seen_kv is not None:
+                        await self.seen_kv.delete(f"{k[0]}.{k[1]}")
+                except Exception:  # noqa: BLE001  already gone, or NATS restarting (it's dropped from memory anyway)
+                    pass
             dirty, self.seen_dirty = self.seen_dirty, set()
             for k in dirty:
                 if self.seen_kv is None or k not in self.seen:
@@ -556,6 +615,7 @@ class Console:
 
     def seen_list(self) -> list[dict]:
         """Every camera ever reported, with its state now: streaming, reconnecting/stopped, or no heartbeat."""
+        self.forget_stale()
         now, last_ev = time.time(), {}
         for eid in reversed(self.index.order):
             d = self.index.events[eid]
@@ -626,6 +686,9 @@ class Console:
                                      not in (None, "", "none") else (d.get("claim") or {}).get("label"))}
         out, seen = [], set()
         now = time.time()
+        self.forget_stale()
+        cut = self.forget_cutoff()
+        since = dt.datetime.fromtimestamp(cut if cut is not None else now - 2 * 86400, dt.timezone.utc)
         for (site, edge), doc in sorted(self.edge_status.items()):
             for cam, c in sorted((doc.get("cameras") or {}).items()):
                 seen.add((site, cam))
@@ -638,8 +701,8 @@ class Console:
                 out.append({"site": e.site, "edge": e.name, "camera": f"{e.name} (emd)", "live": False,
                             "state": "see Health", "last_event": None})
         for (site, cam), ev in sorted(last.items()):
-            if (site, cam) not in seen and ev.get("ts", "") >= (dt.datetime.now(dt.timezone.utc)
-                                                               - dt.timedelta(days=2)).isoformat():
+            if (site, cam) not in seen and ev.get("ts", "") >= max(since, dt.datetime.now(dt.timezone.utc)
+                                                                   - dt.timedelta(days=2)).isoformat():
                 out.append({"site": site, "edge": "", "camera": cam, "name": names.label(self.names, site, cam),
                             "live": False, "state": "no heartbeat",
                             "last_event": ev})
@@ -652,6 +715,24 @@ class Console:
         if err or not m.data:
             raise LookupError(err or "empty reply")
         return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
+
+    async def run_superres(self, fn, *args):
+        """Run a super-resolution in a worker thread, at most superres_at_once at a time. Past that the caller gets
+        429 (try again) rather than a queue: on the public demo a crowd clicking zoom mustn't pile up CPU work. A
+        run that outlasts superres_timeout_s answers 504, but still counts against the limit until it finishes."""
+        if self.sr_busy >= max(1, self.cfg.superres_at_once):
+            raise web.HTTPTooManyRequests(text="busy enlarging other pictures: try again in a moment",
+                                          headers={"Retry-After": "5"})
+        self.sr_busy += 1
+        fut = asyncio.get_running_loop().run_in_executor(None, fn, *args)
+
+        def done(_):
+            self.sr_busy -= 1
+        fut.add_done_callback(done)
+        try:
+            return await asyncio.wait_for(asyncio.shield(fut), self.cfg.superres_timeout_s)
+        except asyncio.TimeoutError:
+            raise web.HTTPGatewayTimeout(text="enlarging took too long: try a smaller region") from None
 
     async def zoom(self, eid: str) -> tuple[bytes, str, bytes] | None:
         if eid in self.zooms:
@@ -674,7 +755,7 @@ class Console:
         if not jpeg or not bbox:
             return None
         loop = asyncio.get_running_loop()
-        sr, how = await loop.run_in_executor(None, superres.zoom, jpeg, bbox)
+        sr, how = await self.run_superres(superres.zoom, jpeg, bbox)
         res = (sr, how, await loop.run_in_executor(None, superres.crop, jpeg, bbox))
         self.zooms[eid] = res
         while len(self.zooms) > 64:
@@ -957,7 +1038,22 @@ class Console:
                            "dropped": t1.get("dropped"), "queued_total": t1.get("denied", 0),
                            "behind": [{"camera": n, "s": s} for n, s in behind[:5]],
                            "age_s": round(time.time() - doc.get("_received", time.time()))})
-        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "seen": self.seen_list()}
+        perf = []       # what each edge box is doing and what it costs, from the same heartbeat
+        for (site, edge), doc in sorted(self.edge_status.items()):
+            cs = list((doc.get("cameras") or {}).values())
+            if not self.site_ok(site) or not cs:
+                continue
+            duty = [c["gate_duty"] for c in cs if isinstance(c.get("gate_duty"), (int, float))]
+            perf.append({"site": site, "edge": edge, "cameras": len(cs),
+                         "playing": sum(1 for c in cs if c.get("state") == "playing"),
+                         "fps": round(sum(float(c.get("fps") or 0) for c in cs), 1),
+                         "tier1_fps": round(sum(float(c.get("tier1_fps") or 0) for c in cs), 1),
+                         "gate_duty": round(sum(duty) / len(duty), 3) if duty else None,
+                         "model": doc.get("model"), "host": doc.get("host") or {},
+                         "uptime_s": doc.get("uptime_s"), "published": doc.get("published"),
+                         "age_s": round(time.time() - doc.get("_received", time.time()))})
+        return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "perf": perf,
+                "seen": self.seen_list()}
 
     async def admin_sites(self) -> dict:
         """The Admin tab's sites table: every configured site (and any other that has sent something), with its edge
@@ -1093,6 +1189,7 @@ class Console:
             us = self.user_sites(req)
             ident = req.get("ident") or {}
             return web.json_response({"role": self.role_of(req), "events_from": self.events_from,
+                                      "zoom": self.role_of(req) != "viewer" or self.cfg.viewer_zoom,
                                       "sites": [x for x in self.site_list() if us is None or x in us],
                                       "cloud": self.events_from == "verified" and self.vkv is not None,
                                       "leafs": bool(self.cfg.nats_monitor), "auth": self.cfg.auth.mode,
@@ -1238,15 +1335,63 @@ class Console:
             return web.json_response({"start": meta.get("start"), "end": meta.get("end"), "source": meta.get("source"),
                                       "times": f["times"], "keys": f["keys"]})
 
+        @r.get("/api/events/{eid}/clip/zoom")
+        async def clip_zoom(req):
+            """4x super-resolution of a region of the clip's frame at t seconds (?t=<s>&box=x0,y0,x1,y1, fractions of
+            the frame). The edge box decodes that frame from the clip it holds: nothing is uploaded, so a read-only
+            viewer can use it (with viewer_zoom)."""
+            eid = req.match_info["eid"]
+            try:
+                t = round(float(req.query.get("t", "")), 2)
+                x0, y0, x1, y1 = (float(v) for v in req.query.get("box", "").split(","))
+                if not (0 <= t <= 3600 and all(0 <= v <= 1 for v in (x0, y0, x1, y1)) and x0 < x1 and y0 < y1):
+                    raise ValueError
+            except ValueError:
+                raise web.HTTPBadRequest(text="need t=<seconds into the clip>&box=x0,y0,x1,y1 (0-1, x0<x1, y0<y1)") from None
+            # Grow a tiny box to ZOOM_MIN_BOX about its centre (a 4x of a few pixels is noise), and keep it in frame.
+            box = []
+            for a, b in ((x0, x1), (y0, y1)):
+                if b - a < ZOOM_MIN_BOX:
+                    c = min(max((a + b) / 2, ZOOM_MIN_BOX / 2), 1 - ZOOM_MIN_BOX / 2)
+                    a, b = c - ZOOM_MIN_BOX / 2, c + ZOOM_MIN_BOX / 2
+                box.append((round(a, 3), round(b, 3)))
+            (x0, x1), (y0, y1) = box
+            key = (eid, t, x0, y0, x1, y1)
+            if key in self.region_zooms:
+                self.region_zooms.move_to_end(key)
+                sr, how = self.region_zooms[key]
+            else:
+                _, meta = await clip_for(eid)
+                d = self.index.events.get(eid) or {}
+                try:
+                    m = await edge_request(f"edge.frame.{d.get('site', '')}.{d.get('camera', '')}",
+                                           {"file": meta.get("file", ""), "t": t}, timeout=15)
+                except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                    raise web.HTTPGatewayTimeout(text="the edge box didn't answer (offline, or older software)") from None
+                err = (m.headers or {}).get("Cvkit-Error")
+                if err or not m.data:
+                    raise web.HTTPBadGateway(text=f"the edge box couldn't give that frame: {err or 'empty'}")
+                loop = asyncio.get_running_loop()
+                try:
+                    cut = await loop.run_in_executor(None, superres.crop, m.data, [x0, y0, x1, y1])
+                except ValueError as ex:      # under 8 pixels on a side
+                    raise web.HTTPBadRequest(text=str(ex)) from None
+                sr, how = await self.run_superres(superres.zoom, cut, [0.0, 0.0, 1.0, 1.0], superres.MAX_IN_FRAME)
+                self.region_zooms[key] = (sr, how)
+                while len(self.region_zooms) > 64:
+                    self.region_zooms.popitem(last=False)
+            return web.Response(body=sr, content_type="image/jpeg",
+                                headers={"X-Zoom-Method": how, "X-Zoom-Box": f"{x0},{y0},{x1},{y1}",
+                                         "Cache-Control": "private, max-age=3600"})
+
         @r.post("/api/superres")
         async def superres_any(req):
             """4x super-resolution of a picture the browser cut out (a region of a paused video frame)."""
             body = await req.read()
             if not body or len(body) > 900_000:
                 raise web.HTTPBadRequest(text="send one JPEG or PNG under 900 kB")
-            loop = asyncio.get_running_loop()
             try:
-                sr, how = await loop.run_in_executor(None, superres.zoom, body, [0.0, 0.0, 1.0, 1.0], superres.MAX_IN_FRAME)
+                sr, how = await self.run_superres(superres.zoom, body, [0.0, 0.0, 1.0, 1.0], superres.MAX_IN_FRAME)
             except ValueError as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
             except Exception as ex:  # noqa: BLE001  not a picture Pillow can read
@@ -1822,7 +1967,7 @@ class Console:
             if role_ == "viewer":
                 if not read:
                     raise web.HTTPForbidden(text="this console is read-only")
-                if VIEWER_DENIED_READS.match(req.path):
+                if VIEWER_DENIED_READS.match(req.path) or (VIEWER_ZOOM_READS.match(req.path) and not self.cfg.viewer_zoom):
                     raise web.HTTPForbidden(text="not available on this read-only console")
             elif (role_ != "owner" and not read
                     and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
