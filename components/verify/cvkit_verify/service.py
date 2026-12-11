@@ -76,6 +76,13 @@ class Config:
     # gets its own verdict. Off: the one-box path (one call on the highest-scoring box, its verdict copied).
     multi_box: bool = True
     max_boxes: int = vision.MAX_BOXES   # per call; more boxes in a window take another call
+    # The model for multi-box calls; "" = the one in use for one-box checks (KV ``model``, else ``model``). Kept apart
+    # because a multi-box answer is several times longer: a model that thinks at length is fine for one box and far
+    # too slow for eight. ``multibox_reasoning``: "off", "low", "medium", "high" or "" (the model's default).
+    multibox_model: str = ""
+    multibox_reasoning: str = ""
+    # Multi-box calls go only to providers that neither keep nor train on the frames (OpenRouter data_collection=deny).
+    private_providers: bool = True
     max_usd_day: float = 2.0
     min_tier1_confidence: float = 0.0
     tz: str = "Australia/Hobart"
@@ -317,22 +324,24 @@ class Verifier:
 
     def _check_multi(self, frames: list[vision.Frame], claim: vision.Claim) -> vision.MultiVerdict:
         """``_check`` for every box at once: a stale connection is retried, a failure goes to the fallback model."""
-        def ask(model):
-            return vision.verify_multi(self.key, model, frames, claim, timeout=60, max_tokens=4000,
-                                       session=self.session)
-        v = ask(self.model)
+        model = self.cfg.multibox_model or self.model
+
+        def ask(m, reasoning=""):
+            return vision.verify_multi(self.key, m, frames, claim, timeout=60, max_tokens=4000, session=self.session,
+                                       extra=vision.body_extra(reasoning, self.cfg.private_providers))
+        v = ask(model, self.cfg.multibox_reasoning)
         if not v.ok and v.error.startswith(STALE_CONN):
-            log.info("%s: %s; retrying", self.model, v.error.split(":")[0])
-            v1 = ask(self.model)
+            log.info("%s: %s; retrying", model, v.error.split(":")[0])
+            v1 = ask(model, self.cfg.multibox_reasoning)
             v1.cost += v.cost
             v = v1
         if not v.ok and v.error.startswith(NO_CREDIT):
             return v
-        if not v.ok and self.cfg.fallback and self.cfg.fallback != self.model:
-            log.warning("%s failed (%s); trying %s", self.model, v.error, self.cfg.fallback)
+        if not v.ok and self.cfg.fallback and self.cfg.fallback != model:
+            log.warning("%s failed (%s); trying %s", model, v.error, self.cfg.fallback)
             v2 = ask(self.cfg.fallback)
             v2.cost += v.cost
-            v2.fallback_from = self.model
+            v2.fallback_from = model
             v = v2
         return v
 
@@ -716,6 +725,9 @@ class Verifier:
         sub = await js.pull_subscribe(self.cfg.subject, durable=self.cfg.durable, stream=self.cfg.source_stream,
                                       config=ConsumerConfig(deliver_policy=DeliverPolicy.NEW, ack_wait=120,
                                                             max_ack_pending=2000))
+        log.info("multi-box: %s", f"{self.cfg.multibox_model or 'the main model'}"
+                 + (f", reasoning {self.cfg.multibox_reasoning}" if self.cfg.multibox_reasoning else "")
+                 if self.cfg.multi_box else "off (one box per call)")
         log.info("verifying %s from %s with %s (budget $%.2f/day, %d group(s), %d rule(s))", self.cfg.subject,
                  self.cfg.source_stream, self.model, self.cfg.max_usd_day, len(self.cfg.groups), len(self.cfg.rules))
         stop = asyncio.Event()

@@ -25,6 +25,14 @@ Tier 2  only Tier 1 start events    vision model via OpenRouter (nas01)   <- thi
      `max_checks_per_group` calls per group and window. A box the model leaves out gets a one-box check while that
      limit allows, else it is published unverified ("the model skipped this box").
 
+   The multi-box call can use its own model: `multibox_model` (empty = the model in use for one-box checks) and
+   `multibox_reasoning` (`"off"`, `"low"`, ... or empty for the model's default). A multi-box answer is several times
+   longer than a one-box one, so a model that reasons at length is fine for one box and far too slow for eight.
+   The site config uses `qwen/qwen3.7-flash` with reasoning off: on the multi-box comparison below it was as accurate
+   as anything tried, at about a seventh of Claude Haiku's cost per call and 5 s median latency.
+   `private_providers = true` (the default) sends multi-box calls only to providers that neither keep nor train on
+   the frames (OpenRouter `provider.data_collection = "deny"`). A failed multi-box call goes to `fallback` as before.
+
    With `multi_box = false`, the older one-box path: per (camera group, label family) one call on the
    highest-scoring box, a real verdict copied to the rest (`dedupe_of`), a rejection moving on to the next event.
    The three hall cameras at the first site see one worker as one check and one alert either way.
@@ -124,7 +132,31 @@ multi-box prompt is compared with it separately on public multi-object frames wi
 
 ```sh
 OPENROUTER_API_KEY=... python -m evals.multibox --models xiaomi/mimo-v2.6-flash,anthropic/claude-haiku-5.5 --frames 12
+# candidates for multibox_model: multi-box calls only, private providers, "#off" = reasoning off
+OPENROUTER_API_KEY=... python -m evals.multibox --multi-only --private --frames 12 \
+    --models 'z-ai/glm-5.3-flash,xiaomi/mimo-v2.6-flash#off,deepseek/deepseek-v4.1-flash#off'
 ```
+
+Multi-box models, Dec 2026 (12 frames, 52 Tier 1 boxes, private providers; three runs for the top four, else one):
+
+| Model | Box accuracy | Boxes answered | $ per call | p50 / p95 | Failed calls |
+|---|---|---|---|---|---|
+| qwen/qwen3.7-flash, reasoning off | 69.9% (69-71) | 100% | 0.00010 | 5.4 / 12.0 s | 0/36 |
+| qwen/qwen4-35b-a3b, reasoning off | 68.6% (65-71) | 100% | 0.00018 | 5.3 / 10.3 s | 0/36 |
+| deepseek/deepseek-v4.1-flash, reasoning off | 67.9% (65-69) | 100% | 0.00013 | 4.4 / 7.9 s | 0/36 |
+| openai/gpt-6-luna, reasoning off | 66.0% (62-71) | 100% | 0.00013 | 3.8 / 6.8 s | 0/36 |
+| anthropic/claude-haiku-5.5 | 69.2% | 100% | 0.00072 | 6.1 / 12.1 s | 0/12 |
+| mistralai/mistral-small-3.2-24b-instruct | 67.3% | 100% | 0.00023 | 10.6 / 15.3 s | 0/12 |
+| amazon/nova-lite-v1 | 65.4% | 100% | 0.00030 | 5.0 / 7.2 s | 0/12 |
+| xiaomi/mimo-v2.6-flash, reasoning off | 61.5% | 100% | 0.00034 | 7.9 / 13.0 s | 0/12 |
+| google/gemma-4-26b-a4b-it | 51.9% | 73% | 0.00015 | 4.7 / 9.1 s | 3/12 |
+| openai/gpt-5-nano, minimal reasoning | 51.9% | 100% | 0.00021 | 4.6 / 7.1 s | 0/12 |
+| meta-llama/llama-4-scout | 42.3% | 79% | 0.00045 | 9.6 / 14.9 s | 3/12 |
+| z-ai/glm-5.3-flash (can't turn reasoning off) | 34.6% | 52% | 0.00095 | 12.4 / 35.6 s | 5/12 |
+| deepseek/deepseek-v4.1-flash, reasoning on | 30.8% | 40% | 0.00102 | 25.9 / 32.6 s | 6/12 |
+
+For reference, the one-box path on the same boxes: mimo-v2.6-flash 65-71%, Haiku 71%. Models that reason by
+default spend thousands of tokens on eight boxes and often run out before writing the JSON.
 
 ## Deploy
 

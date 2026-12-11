@@ -126,6 +126,13 @@ def test_parse_multi_partial_and_mislabelled_answers():
     assert mv.boxes[1].description == "all quiet"
 
 
+def test_parse_multi_takes_the_first_object_when_more_follow():
+    text = '{"boxes": [{"id": 1, "real": true, "label": "person"}]}\n{"boxes": [{"id": 1, "real": false}]}'
+    mv = vision.parse_multi("m", text, 1)
+    assert mv.ok and mv.boxes[1].real
+    assert vision.parse("m", '{"real": true, "label": "person"} (note: {unsure})').real
+
+
 def test_parse_multi_garbled():
     for text in ("I can't see the image", "", '{"boxes": [', '["a"]', '{"boxes": []}', '{"boxes": "none"}'):
         mv = vision.parse_multi("m", text, 2)
@@ -216,11 +223,11 @@ class Model:
         self.answer, self.single, self.cost, self.fail = answer, single, cost, set(fail_models)
         self.calls = []
 
-    def __call__(self, key, model, msgs, timeout, max_tokens, session):
+    def __call__(self, key, model, msgs, timeout, max_tokens, session, extra=None):
         multi = msgs[0]["content"] == vision.SYSTEM_MULTI
         text = msgs[1]["content"][0]["text"]
         images = sum(p["type"] == "image_url" for p in msgs[1]["content"])
-        self.calls.append({"model": model, "multi": multi, "text": text, "images": images})
+        self.calls.append({"model": model, "multi": multi, "text": text, "images": images, "extra": extra or {}})
         usage = {"cost": self.cost, "prompt_tokens": 1500, "completion_tokens": 120}
         if model in self.fail:
             return "garbled", usage, 1.0, ""
@@ -430,3 +437,42 @@ def test_out_of_credit_goes_hailo_only(monkeypatch):
     js = FakeJS()
     asyncio.run(v.process(js, [start("camA", "person", 0.9, "a"), start("camA", "car", 0.8, "b")]))
     assert {d["status"] for d in js.verified().values()} == {"hailo"} and v._no_credit()
+
+
+def test_body_extra():
+    assert vision.body_extra() == {}
+    assert vision.body_extra("off") == {"reasoning": {"enabled": False}}
+    assert vision.body_extra("low", private=True) == {"reasoning": {"effort": "low"},
+                                                      "provider": {"data_collection": "deny"}}
+
+
+def test_multibox_model_and_reasoning_apply_to_multi_box_calls_only(monkeypatch):
+    def only_first(boxes):
+        return {"boxes": [{"id": 1, "real": True, "label": "person"}]}
+    model = Model(only_first, single=lambda text: {"real": True, "label": "person"})
+    v, _ = verifier(monkeypatch, model, multibox_model="cheap/vision", multibox_reasoning="off")
+    v.model = "main/model"
+    js = FakeJS()
+    asyncio.run(v.process(js, [start("camA", "person", 0.9, "a"), start("camA", "person", 0.5, "b")]))
+    multi, single = model.calls
+    assert multi["model"] == "cheap/vision" and multi["extra"] == {"reasoning": {"enabled": False},
+                                                                   "provider": {"data_collection": "deny"}}
+    assert single["model"] == "main/model" and single["extra"] == {}     # the skipped box's one-box check
+    assert js.verified()["a"]["model"] == "cheap/vision"
+
+
+def test_multibox_model_defaults_to_the_main_model_and_falls_back(monkeypatch):
+    model = Model(real_unless_vest, fail_models={"cheap/vision"})
+    v, _ = verifier(monkeypatch, model, multibox_model="cheap/vision", multibox_reasoning="off",
+                    fallback="safe/model", private_providers=False)
+    js = FakeJS()
+    asyncio.run(v.process(js, [start("camA", "person", 0.9, "a")]))
+    assert [(c["model"], c["extra"]) for c in model.calls] == [("cheap/vision", {"reasoning": {"enabled": False}}),
+                                                                ("safe/model", {})]
+    ver = js.verified()["a"]
+    assert ver["model"] == "safe/model" and ver["fallback_from"] == "cheap/vision"
+    model = Model(real_unless_vest)
+    v, _ = verifier(monkeypatch, model)
+    v.model = "kv/pick"
+    asyncio.run(v.process(FakeJS(), [start("camA", "person", 0.9, "a")]))
+    assert model.calls[0]["model"] == "kv/pick"

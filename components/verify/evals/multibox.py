@@ -6,7 +6,10 @@ with the same rules as the benchmark cases (``build.judge``); frames with at lea
 are used, up to 8 boxes each (the highest-scoring, as the service would send).
 
   OPENROUTER_API_KEY=... python -m evals.multibox --models xiaomi/mimo-v2.6-flash,anthropic/claude-haiku-5.5 \
-      --frames 10 --out /tmp/multibox.json
+      --frames 12 --out /tmp/multibox.json
+  OPENROUTER_API_KEY=... python -m evals.multibox --multi-only --private --models z-ai/glm-5.3-flash,xiaomi/mimo-v2.6-flash#off
+
+A model ending in "#off" (or "#low") is asked with reasoning off (low effort).
 """
 
 from __future__ import annotations
@@ -73,7 +76,11 @@ def score(b: dict, v: vision.Verdict | None) -> dict:
             "label": ok and b["truth"] and v.label in b["labels"]}
 
 
-def run_model(key: str, model: str, fr: list[dict], workers: int = 6) -> dict:
+def run_model(key: str, model: str, fr: list[dict], workers: int = 6, single_too: bool = True,
+              private: bool = False) -> dict:
+    """``model`` may end in "#off" or "#low" (reasoning off / low effort, multi-box calls only)."""
+    model, _, reasoning = model.partition("#")
+    extra = vision.body_extra(reasoning, private)
     single, multi = [], []
 
     def one_box(args):
@@ -91,7 +98,8 @@ def run_model(key: str, model: str, fr: list[dict], workers: int = 6) -> dict:
         base = snapshot(img, top["bbox"], top["label"], top["confidence"])
         boxes = [vision.Box(str(i), b["label"], b["confidence"], b["bbox"],
                             jpeg=snapshot(img, b["bbox"], b["label"], b["confidence"])) for i, b in enumerate(f["boxes"])]
-        mv = vision.verify_multi(key, model, [vision.Frame(f["source"], base, boxes)], timeout=120, max_tokens=4000)
+        mv = vision.verify_multi(key, model, [vision.Frame(f["source"], base, boxes)], timeout=120, max_tokens=4000,
+                                 extra=extra)
         rows = [{"frame": f["id"], **score(b, mv.boxes.get(i + 1)), "real": (mv.boxes[i + 1].real if i + 1 in mv.boxes
                                                                              else None)}
                 for i, b in enumerate(f["boxes"])]
@@ -100,35 +108,43 @@ def run_model(key: str, model: str, fr: list[dict], workers: int = 6) -> dict:
                 "rows": rows, "description": mv.description}
 
     with ThreadPoolExecutor(workers) as ex:
-        single = list(ex.map(one_box, [(f, b) for f in fr for b in f["boxes"]]))
+        if single_too:
+            single = list(ex.map(one_box, [(f, b) for f in fr for b in f["boxes"]]))
         multi = list(ex.map(all_boxes, fr))
-    return {"model": model, "single": single, "multi": multi}
+    return {"model": model + (f"#{reasoning}" if reasoning else ""), "single": single, "multi": multi}
+
+
+def _pct(xs: list[float], q: float) -> float:
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, round(q * (len(xs) - 1)))] if xs else 0.0
 
 
 def summary(r: dict) -> dict:
     s, m = r["single"], r["multi"]
     mrows = [x for c in m for x in c["rows"]]
-    real_s = [x for x in s if x.get("real") is not None]
-    nreal = lambda rows, fr: sum(1 for x, b in zip(rows, fr) if b)  # noqa: E731
-    del nreal, real_s
 
     def acc(rows, k):
         return round(sum(x[k] for x in rows) / len(rows), 3) if rows else None
 
-    return {
-        "model": r["model"], "boxes": len(s), "frames": len(m),
-        "one_box": {"answered": acc(s, "answered"), "verdict": acc(s, "verdict"), "calls": len(s),
-                    "cost": round(sum(x["cost"] for x in s), 5),
-                    "tokens_in_per_call": round(statistics.mean(x["tokens_in"] for x in s)),
-                    "tokens_out_per_call": round(statistics.mean(x["tokens_out"] for x in s)),
-                    "p50_s": round(statistics.median(x["seconds"] for x in s), 1)},
-        "multi_box": {"answered": acc(mrows, "answered"), "verdict": acc(mrows, "verdict"), "calls": len(m),
-                      "cost": round(sum(x["cost"] for x in m), 5),
-                      "tokens_in_per_call": round(statistics.mean(x["tokens_in"] for x in m)),
-                      "tokens_out_per_call": round(statistics.mean(x["tokens_out"] for x in m)),
-                      "p50_s": round(statistics.median(x["seconds"] for x in m), 1),
-                      "errors": [x["error"] for x in m if x["error"]]},
-    }
+    out = {"model": r["model"], "boxes": len(mrows), "frames": len(m)}
+    if s:
+        out["one_box"] = {"answered": acc(s, "answered"), "verdict": acc(s, "verdict"), "calls": len(s),
+                          "cost": round(sum(x["cost"] for x in s), 5),
+                          "tokens_in_per_call": round(statistics.mean(x["tokens_in"] for x in s)),
+                          "tokens_out_per_call": round(statistics.mean(x["tokens_out"] for x in s)),
+                          "p50_s": round(statistics.median(x["seconds"] for x in s), 1),
+                          "p95_s": round(_pct([x["seconds"] for x in s], 0.95), 1)}
+    secs = [x["seconds"] for x in m]
+    out["multi_box"] = {"answered": acc(mrows, "answered"), "verdict": acc(mrows, "verdict"), "calls": len(m),
+                        "cost": round(sum(x["cost"] for x in m), 5),
+                        "cost_per_call": round(sum(x["cost"] for x in m) / len(m), 6) if m else None,
+                        "tokens_in_per_call": round(statistics.mean(x["tokens_in"] for x in m)) if m else 0,
+                        "tokens_out_per_call": round(statistics.mean(x["tokens_out"] for x in m)) if m else 0,
+                        "p50_s": round(statistics.median(secs), 1) if secs else None,
+                        "p95_s": round(_pct(secs, 0.95), 1), "max_s": round(max(secs), 1) if secs else None,
+                        "failed_calls": sum(1 for x in m if not x["ok"]),
+                        "errors": [x["error"] for x in m if x["error"]]}
+    return out
 
 
 def main(argv=None) -> None:
@@ -139,6 +155,9 @@ def main(argv=None) -> None:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--out", default="")
     ap.add_argument("--list", action="store_true", help="only list the frames")
+    ap.add_argument("--multi-only", action="store_true", help="skip the one-box calls")
+    ap.add_argument("--private", action="store_true",
+                    help="only providers that neither keep nor train on prompts (OpenRouter data_collection=deny)")
     a = ap.parse_args(argv)
     fr = frames(a.frames, a.min_boxes, a.seed)
     print(f"{len(fr)} frames, {sum(len(f['boxes']) for f in fr)} boxes "
@@ -148,7 +167,7 @@ def main(argv=None) -> None:
     if a.list:
         return
     key = os.environ["OPENROUTER_API_KEY"]
-    results = [run_model(key, m, fr) for m in a.models.split(",")]
+    results = [run_model(key, m, fr, single_too=not a.multi_only, private=a.private) for m in a.models.split(",")]
     sums = [summary(r) for r in results]
     print(json.dumps(sums, indent=1))
     if a.out:

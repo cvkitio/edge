@@ -247,8 +247,15 @@ def _box_verdict(model: str, d: dict, claim: Claim | None, raw: str = "") -> Ver
 
 
 def _json(text: str):
+    """The answer's JSON object: from the first "{" to the last "}", else the first complete object (a model that
+    writes the object twice, or adds a second one or notes in braces after it). Raises ValueError when neither parses."""
     m = re.search(r"\{.*\}", text or "", re.S)
-    return json.loads(m.group(0)) if m else None
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except ValueError:
+        return json.JSONDecoder().raw_decode(m.group(0))[0]
 
 
 def parse(model: str, text: str, claim: Claim | None = None) -> Verdict:
@@ -267,9 +274,11 @@ def parse(model: str, text: str, claim: Claim | None = None) -> Verdict:
 
 
 def _post(key: str, model: str, msgs: list[dict], timeout: float, max_tokens: int,
-          session: requests.Session | None) -> tuple[str | None, dict, float, str]:
-    """One chat completion: (answer text or None, usage, seconds, error). Never raises."""
-    body = {"model": model, "messages": msgs, "max_tokens": max_tokens, "temperature": 0, "usage": {"include": True}}
+          session: requests.Session | None, extra: dict | None = None) -> tuple[str | None, dict, float, str]:
+    """One chat completion: (answer text or None, usage, seconds, error). Never raises. ``extra``: more body fields
+    (OpenRouter ``reasoning``, ``provider``)."""
+    body = {"model": model, "messages": msgs, "max_tokens": max_tokens, "temperature": 0, "usage": {"include": True},
+            **(extra or {})}
     t0 = time.monotonic()
     try:
         r = (session or requests).post(API, json=body, timeout=timeout, headers={
@@ -553,11 +562,26 @@ def parse_multi(model: str, text: str, n: int, claim: Claim | None = None) -> Mu
     return mv
 
 
+def body_extra(reasoning: str = "", private: bool = False) -> dict:
+    """OpenRouter body fields: ``reasoning`` "off" (no thinking: reasoning models answer in seconds, not tens of
+    seconds), "low"/"medium"/"high", or "" for the model's default; ``private`` routes only to providers that neither
+    keep nor train on the prompts (camera frames)."""
+    out: dict = {}
+    if reasoning == "off":
+        out["reasoning"] = {"enabled": False}
+    elif reasoning:
+        out["reasoning"] = {"effort": reasoning}
+    if private:
+        out["provider"] = {"data_collection": "deny"}
+    return out
+
+
 def verify_multi(key: str, model: str, frames: list[Frame], claim: Claim | None = None, timeout: float = 60,
-                 max_tokens: int = 4000, session: requests.Session | None = None) -> MultiVerdict:
+                 max_tokens: int = 4000, session: requests.Session | None = None,
+                 extra: dict | None = None) -> MultiVerdict:
     """One call about every box in ``frames`` (at most MAX_BOXES). Never raises."""
     n = len(numbered(frames))
-    text, u, secs, err = _post(key, model, messages_multi(frames, claim), timeout, max_tokens, session)
+    text, u, secs, err = _post(key, model, messages_multi(frames, claim), timeout, max_tokens, session, extra)
     if text is None:
         return MultiVerdict(model, False, seconds=secs, error=err)
     mv = parse_multi(model, text, n, claim)
