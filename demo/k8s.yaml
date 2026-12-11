@@ -139,6 +139,8 @@ spec:
           image: VERIFY_IMAGE
           imagePullPolicy: IfNotPresent
           command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
+          env:   # optional: names new feeds (auto_describe); without it the console runs as before
+            - {name: OPENROUTER_API_KEY, valueFrom: {secretKeyRef: {name: cvkit-demo-describe, key: OPENROUTER_API_KEY, optional: true}}}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]

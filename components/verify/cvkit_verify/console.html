@@ -317,7 +317,9 @@ body.kiosk main { max-width: none; padding: 6px; }
 
   <section id="cameras" hidden>
     <div class="filters"><span class="muted" id="cam-note">Stills refresh every 5 s while this tab is open. They're decoded on the edge
-      box only when someone is looking.</span></div>
+      box only when someone is looking.</span>
+      <button class="btn owner-only" id="cam-describe-all" title="Ask the vision model to name and describe every camera that has no name yet">Name unnamed cameras</button>
+      <span class="muted" id="cam-describe-msg" style="font-size:13px"></span></div>
     <div class="cams" id="cam-grid"></div>
   </section>
 
@@ -1190,9 +1192,12 @@ async function loadCameras() {
       <div class="body">
         <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
           <button class="btn rename owner-only" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
+          ${c.live ? `<button class="btn suggest owner-only" title="Ask the vision model for a name and description from the live picture (a fraction of a cent)" style="padding:2px 8px;font-size:12.5px">Suggest name</button>` : ""}
           ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
         <form class="rename-form row owner-only" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
-          <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
+          <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button>
+          <textarea name="d" maxlength="300" rows="2" placeholder="Description (optional)" aria-label="Camera description" style="flex-basis:100%;min-width:0">${esc(c.description || "")}</textarea></form>
+        ${c.description ? `<div class="cam-desc" style="font-size:13px">${esc(c.description)}</div>` : ""}
         ${c.name && c.name !== c.camera ? `<div class="muted mono" style="font-size:12px">${esc(c.camera)}</div>` : ""}
         <div class="row">${st}${c.gate === "open" ? `<span class="pill mark">motion</span>` : ""}
           ${c.fps != null ? `<span class="muted" style="font-size:13px">${c.fps} fps</span>` : ""}
@@ -1205,13 +1210,28 @@ async function loadCameras() {
     dbgBtn.style.cssText = "padding:2px 8px;font-size:12.5px"; dbgBtn.onclick = () => openDebug(c.site, c.camera, c.name);
     if (c.live) $(".rename", t).after(dbgBtn);
     const form = $(".rename-form", t);
+    let suggested = null;   // the model's name, if the form holds one: saved unchanged it stays a model name
     $(".rename", t).onclick = () => { form.hidden = false; $("input", form).focus(); };
     $("[data-cancel]", form).onclick = () => { form.hidden = true; };
+    const sb = $(".suggest", t);
+    if (sb) sb.onclick = async () => {
+      sb.disabled = true; sb.textContent = "Asking…";
+      try {
+        const r = await api(`api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}/describe`, {method: "POST"});
+        suggested = r.suggestion.name;
+        $("input", form).value = r.suggestion.name; $("textarea", form).value = r.suggestion.description || "";
+        form.hidden = false; $("input", form).focus();
+        sb.textContent = `Suggest again ($${(r.suggestion.cost || 0).toFixed(4)})`;
+      } catch (err) { sb.textContent = "Suggest name"; sb.title = err.message; alert("No suggestion: " + err.message); }
+      sb.disabled = false;
+    };
     form.onsubmit = async ev => {
       ev.preventDefault();
+      const name = $("input", form).value;
       try {
         await api(`api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}/name`, {method: "PUT",
-          headers: {"Content-Type": "application/json"}, body: JSON.stringify({name: $("input", form).value})});
+          headers: {"Content-Type": "application/json"}, body: JSON.stringify({name, description: $("textarea", form).value,
+            ...(suggested && name.trim() === suggested ? {source: "model"} : {})})});
         FACETS = await api("api/facets"); fillCameraSelects(); loadCameras();
       } catch (err) { $("input", form).setCustomValidity(err.message); $("input", form).reportValidity(); }
     };
@@ -1689,6 +1709,23 @@ async function loadStorage(_, refresh) {
   }).join("");
 }
 $("#st-refresh").onclick = () => loadStorage(true, true);
+$("#cam-describe-all").onclick = async () => {
+  const b = $("#cam-describe-all"), msg = $("#cam-describe-msg"), q = SITE() ? "&site=" + encodeURIComponent(SITE()) : "";
+  try {
+    const p = await api("api/cameras/describe?dry=1" + q, {method: "POST"});
+    if (!p.available) { msg.textContent = "Needs an OpenRouter key on this console."; return; }
+    if (!p.count) { msg.textContent = "Every streaming camera has a name."; return; }
+    if (!confirm(`Ask the vision model to name and describe ${p.count} camera${p.count > 1 ? "s" : ""} with no name yet?\n` +
+      `About $${p.cost_per_call.toFixed(4)} a call, $${p.cost_estimate.toFixed(3)} in all. Names people typed are never changed.`)) return;
+    b.disabled = true; msg.textContent = `Describing ${p.count} camera${p.count > 1 ? "s" : ""}…`;
+    const r = await api("api/cameras/describe?x=1" + q, {method: "POST"});
+    const named = r.cameras.filter(x => x.name).length, failed = r.cameras.length - named;
+    msg.textContent = `Named ${named} for $${r.cost.toFixed(4)}` + (failed ? `; ${failed} couldn't be: ${r.cameras.find(x => x.error).error}` : "") +
+      (r.stopped ? ` (stopped: ${r.stopped})` : "") + ".";
+    FACETS = await api("api/facets"); fillCameraSelects(); loadCameras();
+  } catch (err) { msg.textContent = err.message; }
+  b.disabled = false;
+};
 
 // ---- health
 async function loadHealth() {
@@ -1703,7 +1740,7 @@ async function loadHealth() {
     ". \"Last seen\" is the last time the edge box was receiving its video." : "No edge box has reported its cameras yet.";
   const at = s => s ? new Date(s * 1000).toISOString() : null;
   $("#h-seen").innerHTML = `<tr><th>Site</th><th>Camera</th><th>Status</th><th>Last seen</th><th>Last event</th><th>Edge box</th><th class="num">fps</th></tr>` +
-    seen.map(c => `<tr><td>${esc(c.site)}</td><td>${esc(c.name || c.camera)}${c.name && c.name !== c.camera ? ` <span class="muted" style="font-size:12px">${esc(c.camera)}</span>` : ""}</td>
+    seen.map(c => `<tr><td>${esc(c.site)}</td><td>${esc(c.name || c.camera)}${c.name && c.name !== c.camera ? ` <span class="muted" style="font-size:12px">${esc(c.camera)}</span>` : ""}${c.description ? `<div class="muted cam-desc" style="font-size:12px;max-width:46ch">${esc(c.description)}</div>` : ""}</td>
       <td><span class="pill ${c.status === "streaming" ? "real" : c.status === "reconnecting" ? "unverified" : "alert"}">${esc(c.status)}</span>${c.error && c.status !== "streaming" ? ` <span class="muted" style="font-size:12px">${esc(c.error).slice(0, 80)}</span>` : ""}</td>
       <td title="${c.last_ok ? esc(fmtTime(at(c.last_ok))) : ""}">${c.last_ok ? (c.status === "streaming" ? "now" : esc(ago(at(c.last_ok)))) : `<span class="muted">never</span>`}</td>
       <td title="${c.last_event ? esc(fmtTime(c.last_event)) : ""}">${c.last_event ? esc(ago(c.last_event)) : `<span class="muted">–</span>`}</td>
