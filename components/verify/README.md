@@ -181,6 +181,15 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   storage from each emd-agent's metrics, and nas01's data disk; growth per day, where streams level off, days
   left for clips and disks. Anything over `warn_pct` (80%) alerts the sinks once a day.
 - **Health**: leaf links, emd agents' camera connections, and when each camera last produced an event.
+- **Camera names**: Rename, or **Suggest name**: the camera's latest keyframe goes to the vision model
+  (`describe_model`, else the model cvkit-verify uses; needs `OPENROUTER_API_KEY`), which answers with a short
+  name ("Car park entrance") and a 1-2 sentence description of the view, never identifying people or plates.
+  The description shows under the name on Cameras and Health. **Name unnamed cameras** does every camera with
+  no name yet and says the cost first (about $0.0002 a call with a flash model). Stored in KV `cvkit_cameras`
+  with `name_source` "user" or "model": a typed name is never replaced except by the owner's apply.
+  `auto_describe = true` (default off) names a camera when it first heartbeats, one call every
+  `describe_every_s` (20), up to `describe_max_usd_day` ($0.50), and not once cvkit-verify's budget is used.
+  API: `POST /api/cameras/{site}/{camera}/describe[?apply=1]`, `POST /api/cameras/describe[?dry=1]` (owner).
 
 Configured by the `[console]` table in the config (edges, disks, threshold). It is reachable only on the
 tailnet: the Service is ClusterIP and nas01 proxies it with

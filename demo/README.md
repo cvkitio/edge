@@ -68,6 +68,16 @@ offline over 10 minutes of every feed, with YOLOX-tiny as ground truth (`calibra
 Still open most of the time: the 2 CAVIAR lobbies, the Montréal street corners at night and the Vancouver
 intersection (there's always a car moving), and the three busiest MEVA school scenes.
 
+## Camera names
+
+Each feed gets a short name and a one-line description from the vision model (cvkit-console's describe feature,
+KV `cvkit_cameras`): one call per feed from its live still, about $0.0002 each with `xiaomi/mimo-v2.6-flash`.
+The demo's console is read-only to visitors, so the names are written once by the owner (the bulk "Name unnamed
+cameras" on an owner console pointed at the demo's NATS, or a one-off script using `cvkit_verify.describe`).
+`console.toml` also sets `auto_describe` for feeds added later; it only acts when the console has a key
+(secret `cvkit-demo-describe`, field `OPENROUTER_API_KEY`) and HTTPS egress, which `public.yaml` doesn't
+allow today.
+
 ## Public access
 
 The demo runs on nas01 (k3s, namespace `cvkit-demo`) and is public at `https://<host>/cvkit-demo/` through a

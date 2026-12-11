@@ -21,6 +21,13 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
   Plain-English rules  ``POST /api/rules/draft`` turns a sentence into rule edits (ruletools.py, OpenRouter, needs
             OPENROUTER_API_KEY and the config's ``model``); ``POST /api/mcp`` offers the same tools to an AI assistant
             over MCP (JSON-RPC), saving straight away. Both owner only.
+  Camera names  KV ``cvkit_cameras`` (names.py): the name and a short description of each camera's view.
+            ``POST /api/cameras/{site}/{camera}/describe`` sends its latest keyframe to the vision model
+            (describe.py; OPENROUTER_API_KEY, ``describe_model``) for a suggested name and description, saved only
+            with ``?apply=1``; ``POST /api/cameras/describe`` names every camera with no name yet. Owner only.
+            ``auto_describe`` (default off) does the same for a camera when it first heartbeats, one call every
+            ``describe_every_s``, within ``describe_max_usd_day`` and never once cvkit-verify's daily budget is
+            used. A name a person typed always wins: only apply replaces it.
 
 It also runs straight against one edge box's own NATS (deploy/k8s-site.yaml), with no hub and no cvkit-verify:
 set ``detect_stream`` to the edge's stream (``EDGE_DETECT``) and leave ``verified_stream`` empty, or name one that
@@ -68,7 +75,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
+from . import auth as auth_, describe as describelib, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -115,6 +122,10 @@ class ConsoleConfig:
     hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
     detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
     assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
+    describe_model: str = ""        # camera names: the model cvkit-verify uses (KV cvkit_verify.model) unless set
+    auto_describe: bool = False     # name and describe a camera when it first heartbeats (needs OPENROUTER_API_KEY)
+    describe_every_s: float = 20.0  # at most one automatic describe call this often
+    describe_max_usd_day: float = 0.5   # automatic and bulk describe calls stop for the day after this
 
 
 def load(path: str) -> ConsoleConfig:
@@ -353,6 +364,10 @@ class Console:
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
+        self.cam_info: dict[str, dict] = {}   # "<site>.<camera>" -> its whole record: name, description, name_source
+        self.describe_queue: asyncio.Queue | None = None   # cameras to describe automatically (auto_describe)
+        self.describe_tried: set[str] = set()   # queued once per run, whatever the outcome
+        self.describe_day, self.describe_spent, self.describe_costs = dt.date.today(), 0.0, []
         self.subjects: dict[str, dict] = {}   # KV cvkit_subjects key -> known subject (subjects.py)
         self.subjects_kv = None
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
@@ -367,6 +382,10 @@ class Console:
         self.index.sites = allowed
         self.counts.sites = allowed
 
+    async def load_names(self) -> None:
+        self.cam_info = await names.load_all(self.names_kv)
+        self.names = names.names_of(self.cam_info)
+
     def site_list(self) -> list[str]:
         """Every configured site, whether or not it has sent anything yet."""
         return sitelib.merged(self.cfg.sites, self.kv_sites)
@@ -378,6 +397,7 @@ class Console:
             try:
                 self.kv_sites = await self.site_store.load()
                 self.refresh_sites()
+                await self.load_names()   # names another console replica, or a script, wrote
                 info = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).info()
                 self.detect_domains = {d for d in sitelib.source_states(info or {}) if d}
             except Exception as ex:  # noqa: BLE001  NATS restarting
@@ -409,7 +429,7 @@ class Console:
                                                           description="when each camera was last seen streaming")
         await self.load_seen()
         self.names_kv = await names.bucket(self.js)
-        self.names = await names.load(self.names_kv)
+        await self.load_names()
         self.subjects_kv = await subjectlib.bucket(self.js)
         self.subjects = {subjectlib.key(s["site"], s["name"]): s for s in await subjectlib.load_all(self.subjects_kv)}
         self.site_store = await sitelib.SiteStore.open(self.js, self.cfg.sites_kv)
@@ -527,6 +547,7 @@ class Console:
             s.update(edge=edge, last_hb=now, state=c.get("state"), fps=c.get("fps"), error=c.get("last_error") or "")
             if c.get("state") == "playing" and (c.get("fps") or 0) > 0:
                 s["last_ok"] = now
+                self.maybe_autodescribe(site, cam)
             self.seen_dirty.add((site, cam))
 
     async def load_seen(self) -> None:
@@ -567,7 +588,8 @@ class Console:
             hb_age = now - s.get("last_hb", 0)
             status = ("no heartbeat" if hb_age > 180 else "streaming" if s.get("state") == "playing" and (s.get("fps") or 0) > 0
                       else "no frames" if s.get("state") == "playing" else s.get("state") or "unknown")
-            out.append({"site": site, "camera": cam, "name": names.label(self.names, site, cam), "edge": s.get("edge", ""),
+            out.append({"site": site, "camera": cam, "name": names.label(self.names, site, cam),
+                        "description": self.description(site, cam), "edge": s.get("edge", ""),
                         "status": status, "last_ok": s.get("last_ok"), "last_hb": s.get("last_hb"), "first": s.get("first"),
                         "fps": s.get("fps"), "error": s.get("error", ""), "last_event": last_ev.get((site, cam))})
         return out
@@ -630,6 +652,7 @@ class Console:
             for cam, c in sorted((doc.get("cameras") or {}).items()):
                 seen.add((site, cam))
                 out.append({"site": site, "edge": edge, "camera": cam, "name": names.label(self.names, site, cam), "live": True,
+                            "description": self.description(site, cam), "name_source": self.name_source(site, cam),
                             "state": c.get("state"), "fps": c.get("fps"), "gate": c.get("gate"),
                             "gate_duty": c.get("gate_duty"), "last_error": c.get("last_error"),
                             "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam))})
@@ -641,6 +664,7 @@ class Console:
             if (site, cam) not in seen and ev.get("ts", "") >= (dt.datetime.now(dt.timezone.utc)
                                                                - dt.timedelta(days=2)).isoformat():
                 out.append({"site": site, "edge": "", "camera": cam, "name": names.label(self.names, site, cam),
+                            "description": self.description(site, cam), "name_source": self.name_source(site, cam),
                             "live": False, "state": "no heartbeat",
                             "last_event": ev})
         return out
@@ -652,6 +676,106 @@ class Console:
         if err or not m.data:
             raise LookupError(err or "empty reply")
         return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
+
+    # -- camera names and descriptions (describe.py) -------------------------------------------------------------
+    def description(self, site: str, cam: str) -> str:
+        return (self.cam_info.get(names.key(site, cam)) or {}).get("description", "")
+
+    def name_source(self, site: str, cam: str) -> str:
+        k = names.key(site, cam)
+        return (self.cam_info.get(k) or {}).get("name_source") or ("user" if k in self.names else "")
+
+    async def describe_model(self) -> str:
+        """The config's ``describe_model``, else the model cvkit-verify uses now, else the plain-English one."""
+        if self.cfg.describe_model:
+            return self.cfg.describe_model
+        try:
+            m = (await self.vkv.get("model")).value.decode().strip() if self.vkv is not None else ""
+        except Exception:  # noqa: BLE001  no model written yet
+            m = ""
+        return m or str(self.verify_status.get("model") or "") or self.cfg.assist_model
+
+    def describe_cost_estimate(self) -> float:
+        """USD a describe call costs, from this console's recent calls (about $0.0002 with a flash model)."""
+        c = self.describe_costs[-20:]
+        return sum(c) / len(c) if c else 0.0005
+
+    def describe_budget_left(self) -> str:
+        """Why automatic and bulk describe calls must wait ("" when they may go ahead)."""
+        if self.describe_day != dt.date.today():
+            self.describe_day, self.describe_spent = dt.date.today(), 0.0
+        if self.describe_spent >= self.cfg.describe_max_usd_day:
+            return f"describe budget of ${self.cfg.describe_max_usd_day:.2f} used today"
+        vs = self.verify_status
+        if vs.get("budget") and float(vs.get("spent_today") or 0) >= float(vs["budget"]):
+            return "cvkit-verify's daily budget is used up"
+        return ""
+
+    async def suggest_for(self, site: str, cam: str) -> describelib.Suggestion:
+        """The model's name and description for the camera's latest keyframe. Raises LookupError with no key or
+        no still."""
+        key = os.environ.get("OPENROUTER_API_KEY", "")
+        if not key:
+            raise LookupError("camera descriptions need an OpenRouter key on this console (OPENROUTER_API_KEY)")
+        try:
+            jpeg, _ = await self.live(site, cam, describelib.MAX_WIDTH)
+        except Exception as ex:  # noqa: BLE001  edge offline, camera down
+            raise LookupError(f"no picture from the camera: {ex or type(ex).__name__}") from None
+        model = await self.describe_model()
+        sug = await asyncio.get_running_loop().run_in_executor(None, lambda: describelib.suggest(key, model, jpeg))
+        if self.describe_day != dt.date.today():
+            self.describe_day, self.describe_spent = dt.date.today(), 0.0
+        self.describe_spent += sug.cost
+        if sug.ok and sug.cost:
+            self.describe_costs = (self.describe_costs + [sug.cost])[-50:]
+        log.info("describe %s/%s (%s, $%.5f): %s", site, cam, model, sug.cost,
+                 f"{sug.name!r}" if sug.ok else sug.error)
+        return sug
+
+    async def save_suggestion(self, site: str, cam: str, sug: describelib.Suggestion, force: bool) -> dict:
+        """Fold the suggestion into the camera's record (names.merge: a typed name stays unless ``force``); the
+        name is made unique within the site."""
+        k = names.key(site, cam)
+        others = {n for kk, n in self.names.items() if kk != k and kk.startswith(site + ".")}
+        rec, _ = names.merge(self.cam_info.get(k), names.unique(sug.name, others), sug.description, force,
+                             setting=sug.setting, light=sug.light, described_by=sug.model,
+                             described_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+        await self.names_kv.put(k, json.dumps(rec).encode())
+        self.cam_info[k] = rec
+        if rec["name"]:
+            self.names[k] = rec["name"]
+        return rec
+
+    def maybe_autodescribe(self, site: str, cam: str) -> None:
+        """Queue a streaming camera with no name and no description, once per run (``auto_describe``)."""
+        k = names.key(site, cam)
+        if (not self.cfg.auto_describe or self.describe_queue is None or k in self.describe_tried
+                or k in self.names or k in self.cam_info):
+            return
+        self.describe_tried.add(k)
+        self.describe_queue.put_nowait((site, cam))
+
+    async def describe_loop(self) -> None:
+        """Automatic describe: one camera at a time, ``describe_every_s`` apart, within the budgets."""
+        while True:
+            site, cam = await self.describe_queue.get()
+            k = names.key(site, cam)
+            if k in self.names or not os.environ.get("OPENROUTER_API_KEY"):
+                continue
+            why = self.describe_budget_left()
+            if why:
+                log.info("not describing %s/%s: %s", site, cam, why)
+                continue
+            try:
+                sug = await self.suggest_for(site, cam)
+                if sug.ok and k not in self.names:   # a person may have typed one meanwhile
+                    await self.save_suggestion(site, cam, sug, force=False)
+            except LookupError as ex:   # no still yet (nothing spent): try again at a later heartbeat
+                self.describe_tried.discard(k)
+                log.info("auto describe %s/%s: %s", site, cam, ex)
+            except Exception as ex:  # noqa: BLE001  NATS restarting: it stays unnamed this run
+                log.info("auto describe %s/%s: %s", site, cam, ex)
+            await asyncio.sleep(self.cfg.describe_every_s)
 
     async def zoom(self, eid: str) -> tuple[bytes, str, bytes] | None:
         if eid in self.zooms:
@@ -1261,19 +1385,94 @@ class Console:
                 raise web.HTTPBadRequest(text="bad site or camera")
             if not self.site_ok(site):
                 raise web.HTTPNotFound(text="no such site here")
-            name = " ".join(str((await req.json()).get("name", "")).split())[:60]
+            body = await req.json()
+            name = " ".join(str(body.get("name", "")).split())[:60]
             k = names.key(site, cam)
-            if name and name != cam:
-                await self.names_kv.put(k, json.dumps({"name": name}).encode())
-                self.names[k] = name
+            rec = names.clean(self.cam_info.get(k))
+            if "description" in body:      # the owner edited the description too
+                rec["description"] = " ".join(str(body.get("description") or "").split())[:300]
+            # "model": the owner saved the model's suggestion as it was; anything typed is the person's own
+            rec["name"], rec["name_source"] = ((name, "model" if body.get("source") == "model" else "user")
+                                               if name and name != cam else ("", ""))
+            if rec["name"] or rec["description"]:
+                await self.names_kv.put(k, json.dumps(rec).encode())
+                self.cam_info[k] = rec
             else:
                 try:
                     await self.names_kv.delete(k)
                 except Exception:  # noqa: BLE001
                     pass
+                self.cam_info.pop(k, None)
+            if rec["name"]:
+                self.names[k] = rec["name"]
+            else:
                 self.names.pop(k, None)
             log.info("camera %s/%s named %r", site, cam, name)
-            return web.json_response({"site": site, "camera": cam, "name": names.label(self.names, site, cam)})
+            return web.json_response({"site": site, "camera": cam, "name": names.label(self.names, site, cam),
+                                      "description": rec["description"], "name_source": rec["name_source"]})
+
+        @r.post("/api/cameras/{site}/{camera}/describe")
+        async def describe_one(req):
+            """The vision model's name and description for the camera's view; saved only with ?apply=1, and then
+            they replace whatever is there (the owner asked for it)."""
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
+            try:
+                sug = await self.suggest_for(site, cam)
+            except LookupError as ex:
+                raise web.HTTPServiceUnavailable(text=str(ex)) from None
+            if not sug.ok:
+                raise web.HTTPBadGateway(text=f"the model gave no usable answer: {sug.error}")
+            saved = None
+            if req.query.get("apply") in ("1", "true", "yes"):
+                saved = await self.save_suggestion(site, cam, sug, force=True)
+            return web.json_response({"site": site, "camera": cam, "suggestion": sug.to_dict(), "saved": saved,
+                                      "name": names.label(self.names, site, cam),
+                                      "description": self.description(site, cam)})
+
+        @r.post("/api/cameras/describe")
+        async def describe_unnamed(req):
+            """Name and describe every streaming camera with no name yet (of ?site=, or every site this person sees).
+            ?dry=1 only counts them and estimates the cost. Stops at the daily describe budget."""
+            us, only = self.user_sites(req), req.query.get("site", "")
+            todo = [(c["site"], c["camera"]) for c in self.cameras()
+                    if c.get("live") and names.key(c["site"], c["camera"]) not in self.names
+                    and (us is None or c["site"] in us) and (not only or c["site"] == only)]
+            each = self.describe_cost_estimate()
+            plan = {"count": len(todo), "cost_per_call": round(each, 6), "cost_estimate": round(each * len(todo), 4),
+                    "budget_per_day": self.cfg.describe_max_usd_day, "spent_today": round(self.describe_spent, 5),
+                    "available": bool(os.environ.get("OPENROUTER_API_KEY"))}
+            if req.query.get("dry") in ("1", "true", "yes"):
+                return web.json_response(plan)
+            if not plan["available"]:
+                raise web.HTTPServiceUnavailable(text="camera descriptions need an OpenRouter key on this console "
+                                                      "(OPENROUTER_API_KEY)")
+            sem, stopped = asyncio.Semaphore(4), []
+
+            async def one(site, cam):
+                async with sem:   # four calls at a time; the budget is checked before each
+                    why = self.describe_budget_left()
+                    if why:
+                        stopped.append(why)
+                        return site, cam, None, why
+                    try:
+                        return site, cam, await self.suggest_for(site, cam), ""
+                    except LookupError as ex:
+                        return site, cam, None, str(ex)
+
+            done, cost = [], 0.0
+            for site, cam, sug, err in await asyncio.gather(*[one(s_, c_) for s_, c_ in todo]):
+                cost += sug.cost if sug else 0.0
+                if sug is None or not sug.ok:
+                    done.append({"site": site, "camera": cam, "error": err or sug.error})
+                elif names.key(site, cam) not in self.names:   # named by a person meanwhile: keep theirs
+                    rec = await self.save_suggestion(site, cam, sug, force=False)   # one at a time: unique names
+                    done.append({"site": site, "camera": cam, "name": rec["name"], "description": rec["description"]})
+            return web.json_response({**plan, "cameras": done, "cost": round(cost, 6),
+                                      "stopped": stopped[0] if stopped else ""})
 
         @r.get("/api/live/{site}/{camera}")
         async def live(req):
@@ -1943,6 +2142,9 @@ class Console:
         asyncio.create_task(self.storage_loop())
         asyncio.create_task(self.seen_loop())
         asyncio.create_task(self.sites_loop())
+        if self.cfg.auto_describe:
+            self.describe_queue = asyncio.Queue()
+            asyncio.create_task(self.describe_loop())
         host, port = self.cfg.listen.rsplit(":", 1)
         runner = web.AppRunner(self.app(), access_log=None)
         await runner.setup()

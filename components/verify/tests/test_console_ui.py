@@ -855,3 +855,39 @@ def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
     r = next(x for x in saved if x["name"] == "Delivery")
     assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
     assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()
+
+
+def test_owner_suggests_a_camera_name_and_the_description_shows(server, page, monkeypatch):
+    from cvkit_verify import describe
+    c, url = server
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr(describe, "suggest", lambda key, model, jpg, **k: describe.Suggestion(
+        model, True, name="Car park entrance", description="Outdoor view of the car park gate; cars come and go.",
+        cost=0.0002))
+
+    async def live(site, cam, width):
+        return _snap(), time.time()
+    monkeypatch.setattr(c, "live", live)
+    page.goto(url + "/#cameras")
+    page.wait_for_selector(".cam")
+    tile = page.locator(".cam", has_text="Parking area")
+    tile.get_by_role("button", name="Suggest name").click()
+    page.wait_for_function("[...document.querySelectorAll('.rename-form input')].some(i => i.value === 'Car park entrance')")
+    assert c.names["home.tapo-parking"] == "Parking area"                # a suggestion, not saved yet
+    assert "cars come and go" in tile.locator(".rename-form textarea").input_value()
+    tile.locator(".rename-form button[type=submit]").click()
+    page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('cars come and go')")
+    assert c.names["home.tapo-parking"] == "Car park entrance"
+    assert c.cam_info["home.tapo-parking"]["name_source"] == "model"     # saved as suggested
+    page.click('nav button[data-tab="health"]')
+    page.wait_for_function("document.querySelector('#h-seen').innerText.includes('cars come and go')")
+
+
+def test_viewer_sees_descriptions_but_no_suggest_buttons(demo_server, page):
+    c, url = demo_server
+    c.cam_info["home.hik-2386"] = {"name": "Lobby", "description": "Indoor lobby by the front desk.", "name_source": "model"}
+    c.names["home.hik-2386"] = "Lobby"
+    page.goto(url + "/#cameras")
+    page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('front desk')")
+    assert not page.get_by_role("button", name="Suggest name").first.is_visible()
+    assert not page.locator("#cam-describe-all").is_visible()
