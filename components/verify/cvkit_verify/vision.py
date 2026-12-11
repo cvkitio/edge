@@ -84,10 +84,12 @@ class Verdict:
     detail: str = ""                                           # the specific kind it saw ("forest raven", "possum")
     raw: str = field(default="", repr=False)
     fallback_from: str | None = field(default=None, repr=False)   # set when the fallback model answered
+    cached: dict | None = field(default=None, repr=False)          # replayed from a recording (replay.py), not asked
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("raw")
+        d.pop("cached")
         return d
 
 

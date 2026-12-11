@@ -158,3 +158,35 @@ metadata:
 spec:
   selector: {app: cvkit-demo-console}
   ports: [{port: 80, targetPort: http, name: http}]
+---
+# cvkit-verify in replay mode (demo/verify_config.py): every detection gets the vision model's verdict recorded on an
+# earlier pass of the same looped feed (NATS object store cvkit_vision_cache, uploaded by deploy.sh), watch rules
+# from its config and alerts to NATS only. It never calls a model and has no key; public.yaml gives it no internet.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-demo-verify
+  namespace: NAMESPACE
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cvkit-demo-verify}}
+  template:
+    metadata:
+      labels: {app: cvkit-demo-verify}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true}
+      automountServiceAccountToken: false
+      containers:
+        - name: verify
+          image: VERIFY_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: ["cvkit-verify", "-c", "/etc/cvkit-verify/config.toml"]
+          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}
+          resources:
+            requests: {cpu: 20m, memory: 96Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+      volumes:
+        - {name: config, configMap: {name: cvkit-demo-verify}}
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}

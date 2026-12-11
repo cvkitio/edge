@@ -19,6 +19,9 @@ score, and nothing is spent, except that ``sample_pct`` of them are still sent t
 decision, purely to measure how often the Hailo is right (the verdict is stored as ``shadow`` on the event and
 changes nothing). The console's Analytics compares the two modes.
 
+Replay (``[vision_cache]``, replay.py): for looped footage such as the public demo, record each verdict once, then
+answer from the recording and never call the model. Replayed verdicts say so on the event (``replayed``).
+
 The model comes from NATS KV ``cvkit_verify.model`` (written by the monthly benchmark's best-value pick),
 else ``model`` in the config. The OpenRouter key is OPENROUTER_API_KEY.
 
@@ -47,7 +50,7 @@ from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
 import base64
 
-from . import fcm, names, subjects as subjectlib, vision
+from . import fcm, names, replay, subjects as subjectlib, vision
 from .alerts import Alerter, Rule, dump_rules, parse_rules
 
 log = logging.getLogger("cvkit_verify")
@@ -66,6 +69,7 @@ class Config:
     subject: str = "events.detect.>"
     durable: str = "verify"
     out_stream: str = "VERIFIED"
+    out_max_age_s: float = 30 * 86400   # how long VERIFIED keeps verdicts and alerts (the public demo: an hour)
     kv_bucket: str = "cvkit_verify"
     model: str = "anthropic/claude-haiku-5.5"
     fallback: str = ""
@@ -80,13 +84,21 @@ class Config:
     # events say who it was; "rules" only when a rule names subjects or wants unknown ones; "off" never.
     identify: str = "always"
     rules: list[Rule] = field(default_factory=list)
+    # The config's [[alert]] rules replace KV ``rules`` at every start (a deployment whose rules live in its config,
+    # such as the read-only public demo), instead of only seeding KV the first time.
+    rules_from_config: bool = False
+    # Push sinks (Telegram, webhook, ntfy, app push) for alerts; off: alerts go to NATS only, whatever the env says.
+    push: bool = True
+    vision_cache: replay.CacheConfig = field(default_factory=replay.CacheConfig)
 
 
 def load(path: str) -> Config:
     d = tomllib.load(open(path, "rb")) if path and os.path.exists(path) else {}
-    rules = [Rule(**r) for r in d.pop("alert", [])]
+    rules = [Rule.from_dict(r) for r in d.pop("alert", [])]
+    cache = replay.CacheConfig.from_dict(d.pop("vision_cache", None))
     cfg = Config(**{k: v for k, v in d.items() if k in Config.__dataclass_fields__})
     cfg.rules = rules or [Rule()]
+    cfg.vision_cache = cache
     return cfg
 
 
@@ -111,8 +123,11 @@ class Verifier:
         self.cloud = {"enabled": True, "sample_pct": 0.0}   # from KV ``cloud``; see the module doc
         self.no_credit_until = 0.0                          # monotonic; > now while the key is out of credit
         self.tasks: set[asyncio.Task] = set()
-        self.alerter.fcm = fcm.FCM.from_env()
+        self.alerter.fcm = fcm.FCM.from_env() if cfg.push else None
         self.names: dict[str, str] = {}
+        self.cache = replay.VisionCache(cfg.vision_cache)
+        if self.cache.mode == "replay":
+            self.key = ""   # replay never calls the model: without a key no path (shadow checks included) can
 
     def group_of(self, site: str, cam: str) -> str:
         return f"{site}.{self.cam_group.get(cam, cam)}"
@@ -139,7 +154,7 @@ class Verifier:
     # -- NATS --------------------------------------------------------------
     async def setup(self, js) -> None:
         sc = StreamConfig(name=self.cfg.out_stream, subjects=["events.verified.>", "alerts.>"],
-                          storage=StorageType.FILE, max_age=30 * 86400, max_bytes=512 << 20,  # small JSON; the hub reserves bytes per stream
+                          storage=StorageType.FILE, max_age=self.cfg.out_max_age_s, max_bytes=512 << 20,  # small JSON; the hub reserves bytes per stream
                           discard=DiscardPolicy.OLD, duplicate_window=300,
                           description="cvkit-verify: Tier 2 verdicts and alerts")
         try:
@@ -151,11 +166,36 @@ class Verifier:
         except Exception:  # noqa: BLE001
             self.kv = await js.create_key_value(bucket=self.cfg.kv_bucket, history=10,
                                                 description="cvkit-verify settings (model, rules)")
-        try:
-            await self.kv.create("rules", dump_rules(self.cfg.rules))   # seed once; afterwards KV wins
-            log.info("seeded KV rules from the config (%d rule(s))", len(self.cfg.rules))
-        except Exception:  # noqa: BLE001  already there
-            pass
+        if self.cfg.rules_from_config:
+            await self.kv.put("rules", dump_rules(self.cfg.rules))
+            log.info("KV rules set from the config (%d rule(s))", len(self.cfg.rules))
+        else:
+            try:
+                await self.kv.create("rules", dump_rules(self.cfg.rules))   # seed once; afterwards KV wins
+                log.info("seeded KV rules from the config (%d rule(s))", len(self.cfg.rules))
+            except Exception:  # noqa: BLE001  already there
+                pass
+        if self.cache.mode != "off":
+            self.cache.load_file()
+            await self.refresh_cache(js)
+            log.info("vision cache (%s): %d recording(s) for %d camera/family/prompt key(s), recorded for $%.4f",
+                     self.cache.mode, self.cache.count, len(self.cache.entries), self.cache.spent)
+
+    async def refresh_cache(self, js) -> None:
+        """Replay from the NATS object store: load it again when a new recording was uploaded (deploy.sh)."""
+        ref = self.cfg.vision_cache.object
+        if self.cache.mode != "replay" or not ref or self.cfg.vision_cache.path:
+            return
+        digest = await replay.object_digest(js, ref)
+        if digest is None or digest == getattr(self, "cache_digest", None):
+            return
+        data = await replay.load_object(js, ref)
+        if data is None:
+            return
+        fresh = replay.VisionCache(self.cfg.vision_cache)
+        fresh.load_lines(data.splitlines())
+        self.cache, self.cache_digest = fresh, digest
+        log.info("vision cache: %d recording(s) from %s", fresh.count, ref)
         try:
             self.push_kv = await js.key_value(fcm.BUCKET)
         except Exception:  # noqa: BLE001
@@ -278,9 +318,9 @@ class Verifier:
         return questions, subs
 
     def _check(self, jpeg: bytes, doc: dict) -> vision.Verdict:
-        questions, subs = self.extras(doc)
-        claim = vision.Claim(doc["label"], float(doc.get("max_confidence") or doc.get("confidence") or 0),
-                             doc["bbox"], doc["camera"], questions=questions, subjects=subs)
+        if self.cache.mode == "replay":
+            raise RuntimeError("replay mode never calls the model")
+        claim = self._claim(doc)
         v = vision.verify(self.key, self.model, jpeg, claim, timeout=45, max_tokens=2000, session=self.session)
         if not v.ok and v.error.startswith(STALE_CONN):
             # Usually a pooled keep-alive connection OpenRouter closed while idle: the request never reached the
@@ -299,6 +339,47 @@ class Verifier:
             v2.fallback_from = self.model
             v = v2
         return v
+
+    def _claim(self, doc: dict) -> vision.Claim:
+        questions, subs = self.extras(doc)
+        return vision.Claim(doc["label"], float(doc.get("max_confidence") or doc.get("confidence") or 0),
+                            doc["bbox"], doc["camera"], questions=questions, subjects=subs)
+
+    async def cached_check(self, jpeg: bytes, doc: dict) -> tuple[vision.Verdict | None, str, int]:
+        """``[vision_cache]``: the recorded verdict nearest this detection. Replay never calls the model (a miss is
+        unverified); record calls it on a miss, under the recording's ``max_usd``, and keeps the answer.
+        Returns (verdict or None, reason when None, model calls made)."""
+        claim = self._claim(doc)
+        fam = vision.FAMILY.get(doc["label"], doc["label"])
+        prompt = replay.prompt_key(claim)
+        try:
+            feats = await asyncio.to_thread(replay.features, jpeg, doc["bbox"])
+        except Exception as ex:  # noqa: BLE001  an unreadable snapshot
+            return None, f"replay: {type(ex).__name__}", 0
+        e, kind, dist = self.cache.lookup(doc["camera"], fam, prompt, feats, doc.get("ts"))
+        self.stats[f"replay_{kind}"] += 1
+        if e is not None and (kind == "hit" or self.cache.mode == "replay"):   # record: only a close one saves a call
+            return replay.verdict_from(e, claim, kind, dist), "", 0
+        if self.cache.mode == "replay":
+            return None, "no recorded verdict", 0
+        if self.cache.over_budget():
+            if not self.budget_warned:
+                self.budget_warned = True
+                log.warning("vision cache: recording has cost $%.4f, cap $%.2f; not calling the model",
+                            self.cache.spent, self.cfg.vision_cache.max_usd)
+            return None, "recording budget used", 0
+        if not self.key:
+            return None, "no API key", 0
+        if not self._budget_left():
+            return None, "daily budget used", 0
+        v = await asyncio.to_thread(self._check, jpeg, doc)
+        if self._note_no_credit(v):
+            return None, "cloud credit used up", 1
+        if v.ok:
+            self.cache.add(replay.entry(doc["camera"], fam, prompt, feats, v, doc.get("event_id", ""), doc.get("ts", "")))
+        else:
+            self.cache.spent += v.cost
+        return v, "", 1
 
     async def process(self, js, batch: list[dict]) -> None:
         """Dedupe a window of start events by (camera group, label family) and verify one per group."""
@@ -329,6 +410,14 @@ class Verifier:
                 status = "unverified"
                 if jpeg is None:
                     reason = "no snapshot"
+                elif self.cache.mode != "off":
+                    v, reason, called = await self.cached_check(jpeg, rep)
+                    checks += called
+                    if v is not None:
+                        self.stats["calls"] += called
+                        self.spent += v.cost
+                        status = "verified" if v.ok else "unverified"
+                        reason = "" if v.ok else v.error
                 elif not self.key:
                     reason = "no API key"
                 elif not self._budget_left():
@@ -399,6 +488,11 @@ class Verifier:
                 "description": v.description, "others": v.others, "detail": v.detail or None, "subject": v.subject,
                 "checks": v.answers or None, "matches": v.matches or None}
 
+    @staticmethod
+    def replayed(v: vision.Verdict | None) -> dict | None:
+        """How a replayed verdict was found (replay.py), so the console can say it wasn't asked live."""
+        return v.cached if (v is not None and v.ok and v.cached) else None
+
     def verified_doc(self, group: str, d: dict, rep: dict, v: vision.Verdict | None, status: str, reason: str,
                      suppressed: dict | None = None) -> dict:
         ok = bool(v and v.ok)
@@ -414,6 +508,7 @@ class Verifier:
                 # the call's cost sits on the event that was sent; events deduped onto it cost nothing extra
                 "cost": round(v.cost, 6) if (v and d is rep) else 0,
                 "latency_s": round(v.seconds, 2) if v else None, "group": group,
+                "replayed": self.replayed(v),
                 "dedupe_of": None if d is rep else rep["event_id"], "snapshot": rep.get("snapshot"),
                 # why a real detection that matched a rule didn't alert (a don't-alert subject, a watch phrase
                 # still there from earlier, the rule's cooldown); None when it alerted or no rule matched
@@ -468,8 +563,9 @@ class Verifier:
         text = f"{local} {text}"
         alert = {"schema": "cvkit.alert.v1", "rule": rule.name, "site": rep["site"], "cameras": cams, "camera_names": shown,
                  "label": label, "status": status, "title": title, "text": text, "event_id": rep["event_id"], "ts": rep["ts"],
-                 "snapshot": rep.get("snapshot"), "verdict": verdict, "matched": matched[0] if matched else None}
-        sinks = await asyncio.to_thread(self.alerter.push, title, text, jpeg, alert)
+                 "snapshot": rep.get("snapshot"), "verdict": verdict, "matched": matched[0] if matched else None,
+                 "replayed": self.replayed(v)}
+        sinks = await asyncio.to_thread(self.alerter.push, title, text, jpeg, alert) if self.cfg.push else []
         alert["sinks"] = sinks
         await js.publish(f"alerts.{rep['site']}.{rep['camera']}", json.dumps(alert).encode(),
                          headers={"Nats-Msg-Id": f"{rep['event_id']}:alert"})
@@ -520,11 +616,18 @@ class Verifier:
             if now - last_model > 15:
                 last_model = now
                 await self.refresh_model()
+                try:
+                    await self.refresh_cache(js)
+                except Exception as ex:  # noqa: BLE001  keep the recordings in use
+                    log.warning("vision cache refresh: %s", ex)
             if now - last_status > self.cfg.status_interval_s:
                 last_status = now
                 self._budget_left()   # roll the day over even when idle
                 doc = {"model": self.model, "spent_today": round(self.spent, 4), "budget": self.cfg.max_usd_day,
                        "cloud": self.cloud, "no_credit": self._no_credit(), **self.stats}
+                if self.cache.mode != "off":
+                    doc["vision_cache"] = {"mode": self.cache.mode, "recordings": self.cache.count,
+                                           "recorded_usd": round(self.cache.spent, 4)}
                 log.info("status %s", json.dumps(doc))
                 await nc.publish("verify.status", json.dumps(doc).encode())
         await nc.drain()

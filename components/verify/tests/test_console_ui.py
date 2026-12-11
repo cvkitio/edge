@@ -142,7 +142,10 @@ def make_console(**cfg):
             "verdict": {"real": real, "label": label, "confidence": 0.9, "description": "test event",
                         **({"others": {"animal": 2, "kinds": ["2 dogs"]}} if cam == "hik-2386" else {})}
             if real is not None else None,
-            "model": "test/model", "cost": 0.0002, "mode": "hailo" if status == "hailo" else "cloud"})
+            "model": "test/model", "cost": 0.0002, "mode": "hailo" if status == "hailo" else "cloud",
+            # e3: a verdict replayed from a recording (the public demo's looped feeds), not asked live
+            "replayed": {"source": "replay", "match": "hit", "distance": 0.08, "of": "r1",
+                         "recorded_at": ts} if i == 2 else None})
     c.index.add("alerts.home.hik-2386", {"event_id": "e2", "rule": "person after hours", "sinks": ["app"]})
     c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
         "tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "gate_duty": 0.4},
@@ -273,6 +276,19 @@ def test_event_dialog_shows_what_else_is_in_view(server, page):
     page.locator('.ev[data-id="e1"]').click()                              # nothing else in view: no row
     page.wait_for_selector("#dlg[open]")
     assert "Also in view" not in page.locator("#d-kv").inner_text()
+
+
+def test_replayed_verdict_is_tagged_on_the_card_and_in_the_dialog(server, page):
+    _, url = server
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.wait_for_selector('.ev[data-id="e3"]')
+    assert page.locator('.ev[data-id="e3"] .pill.replayed').count() == 1
+    assert page.locator('.ev[data-id="e1"] .pill.replayed').count() == 0
+    page.locator('.ev[data-id="e3"]').click()
+    page.wait_for_selector("#dlg[open]")
+    assert page.locator("#d-pills .pill.replayed").count() == 1
+    assert "replayed (no live call)" in page.locator("#d-kv").inner_text()
 
 
 def test_review_mark_saves(server, page):
