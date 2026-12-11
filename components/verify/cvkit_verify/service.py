@@ -356,9 +356,9 @@ class Verifier:
             feats = await asyncio.to_thread(replay.features, jpeg, doc["bbox"])
         except Exception as ex:  # noqa: BLE001  an unreadable snapshot
             return None, f"replay: {type(ex).__name__}", 0
-        e, kind, dist = self.cache.lookup(doc["camera"], fam, prompt, feats)
+        e, kind, dist = self.cache.lookup(doc["camera"], fam, prompt, feats, doc.get("ts"))
         self.stats[f"replay_{kind}"] += 1
-        if e is not None:
+        if e is not None and (kind == "hit" or self.cache.mode == "replay"):   # record: only a close one saves a call
             return replay.verdict_from(e, claim, kind, dist), "", 0
         if self.cache.mode == "replay":
             return None, "no recorded verdict", 0
@@ -376,7 +376,7 @@ class Verifier:
         if self._note_no_credit(v):
             return None, "cloud credit used up", 1
         if v.ok:
-            self.cache.add(replay.entry(doc["camera"], fam, prompt, feats, v, doc.get("event_id", "")))
+            self.cache.add(replay.entry(doc["camera"], fam, prompt, feats, v, doc.get("event_id", ""), doc.get("ts", "")))
         else:
             self.cache.spent += v.cost
         return v, "", 1

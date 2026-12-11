@@ -75,7 +75,9 @@ def verify_toml(feeds: list[dict], mode: str, cache: str, nats_url: str, keep_ho
            f'out_max_age_s = {round(keep_hours * 3600)}', 'identify = "off"', 'rules_from_config = true',
            'push = false   # alerts go to NATS only: nothing in the demo may text, mail or push anyone', '',
            '[vision_cache]', f'mode = "{mode}"', (f'path = "{cache}"' if mode == "record" else f'object = "{cache}"'),
-           f'max_usd = {record_usd!r}', 'near = 0.30']
+           f'max_usd = {record_usd!r}', 'near = 0.25', 'loose = 0.60', '',
+           '# each feed\'s loop length (s): a detection is matched to the recording at the same place in the loop',
+           '[vision_cache.loops]'] + [f'"{feed_name(fd)}" = {float(fd["duration_s"])!r}' for fd in feeds if fd.get("duration_s")]
     for r in rules(feeds):
         out += ["", "[[alert]]"] + [f"{k} = {toml(v)}" for k, v in r.items()]
     return "\n".join(out) + "\n"

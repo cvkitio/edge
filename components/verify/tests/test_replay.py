@@ -230,3 +230,45 @@ def test_load_config_with_vision_cache_and_rules(tmp_path):
     cfg = service.load(str(p))
     assert cfg.vision_cache.mode == "replay" and not cfg.push and cfg.rules_from_config
     assert cfg.rules[0].watch_for == "a van" and cfg.rules[0].rearm_s == 600
+
+
+def test_residual_folds_into_half_a_loop():
+    assert replay.residual(1000.0 + 3 * 300 + 0.4, 1000.0, 300) == pytest.approx(0.4)
+    assert replay.residual(1000.0 + 2 * 300 - 0.4, 1000.0, 300) == pytest.approx(-0.4)
+    assert replay.residual(1000.0 + 150.5, 1000.0, 300) == pytest.approx(-149.5)
+
+
+def test_loop_position_picks_the_same_moment_among_lookalikes():
+    """Two people pass the same spot 40 s apart in a 300 s loop: the loop position says which one this is."""
+    c = replay.VisionCache(replay.CacheConfig(mode="replay", path="", loops={"cam1": 300.0}))
+    f = feats((300, 200))
+    c._add(replay.entry("cam1", "person", "p", f, verdict("first walker"), "e1", "2026-12-11T00:00:10+00:00"))
+    c._add(replay.entry("cam1", "person", "p", f, verdict("second walker"), "e2", "2026-12-11T00:00:50+00:00"))
+    again = feats((303, 201), noise=10)
+    e, kind, _ = c.lookup("cam1", "person", "p", again, "2026-12-11T00:25:50.3+00:00")   # 5 loops later, +0.3 s
+    assert kind == "hit" and e["event_id"] == "e2"
+    e, kind, _ = c.lookup("cam1", "person", "p", again, "2026-12-11T00:25:10.2+00:00")
+    assert kind == "hit" and e["event_id"] == "e1"
+    # half a minute off in the loop, same look: not the same moment
+    assert c.lookup("cam1", "person", "p", again, "2026-12-11T00:25:30+00:00")[1] == "miss"
+
+
+def test_phase_follows_drift_and_reanchors_after_a_restart():
+    c = replay.VisionCache(replay.CacheConfig(mode="replay", path="", loops={"cam1": 300.0}))
+    spots = [(60, 100), (300, 200), (500, 80), (200, 250)]
+    t0 = 1_800_000_000.0
+    for i, xy in enumerate(spots):
+        c._add(replay.entry("cam1", "person", "p", feats(xy), verdict(f"walker {i}"), f"e{i}",
+                            dt_iso(t0 + 60 * i)))
+    # the stream server restarted the feed: every moment now comes 97 s later in the loop
+    shift = 97.0
+    got = [c.lookup("cam1", "person", "p", feats(xy), dt_iso(t0 + 3000 + 60 * i + shift)) for i, xy in enumerate(spots)]
+    assert all(k == "miss" for _, k, _ in got[:2])                     # nothing at those loop positions...
+    assert c.phases["cam1"].drift == pytest.approx(shift, abs=0.01)   # ...but three clear lookalikes agree on the shift
+    e, kind, _ = c.lookup("cam1", "person", "p", feats(spots[3]), dt_iso(t0 + 3000 + 60 * 3 + shift + 300))
+    assert kind == "hit" and e["event_id"] == "e3"
+
+
+def dt_iso(t: float) -> str:
+    import datetime as dt
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat()

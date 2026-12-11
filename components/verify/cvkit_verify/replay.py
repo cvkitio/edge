@@ -9,17 +9,22 @@ and then answers from the recording (``replay``), so the demo shows real verdict
   path = "/data/vision-cache.jsonl"    # one JSON line per recorded verdict
   object = "cvkit_vision_cache/cache.jsonl"   # or: a NATS object store bucket/name (read at start; record writes both)
   max_usd = 1.0                        # record: stop calling the model once the recording has cost this much
-  near = 0.30                          # match score for a hit (lower is closer; see ``score``)
-  loose = 0.55                         # optional looser score for a "nearest" answer from the same camera; 0 = off
+  near = 0.25                          # match score for a hit (lower is closer; see ``score``)
+  loose = 0.60                         # optional looser score for a "nearest" answer from the same camera; 0 = off
+  loops = {"cam-a" = 300.23}           # each camera's loop length in seconds (the feed's duration), when known
 
-The events carry no playback position (no PTS or file offset, and mediamtx restarts a loop whenever its ffmpeg
-does), and the detector samples a frame or two apart on each pass, so an exact match never happens. A recorded
-verdict is found by its nearest neighbour instead, among the recordings of the same camera, label family and prompt:
+The events carry no playback position (no PTS or file offset), and on each pass the detector starts a track a frame
+or two apart, or not at all, so an exact match never happens. A recorded verdict is found by its nearest neighbour
+instead, among the recordings of the same camera, label family and prompt:
 
-  - where the box is (intersection over union of the two boxes),
-  - what is in it (a 64-bit difference hash of the box, grey, 9x8),
-  - what the whole frame looks like (a 256-bit difference hash, grey, 17x16), which tells apart two passes of
-    different objects through the same spot.
+  - where in the loop it happened: the event's time modulo the camera's loop length (``loops``). The stream server
+    plays each file in real time, so on the demo the same moment recurs within a few tenths of a second, loop after
+    loop. The phase drifts slowly, and jumps when the stream server restarts a feed, so each camera keeps a drift
+    estimate (``Phase``), corrected on every close match and re-anchored when several clear visual matches agree.
+  - where the box is (distance between box centres: the start event's box is from a later frame than its time, so
+    the same object's box moves a little between passes),
+  - what is in it (a 64-bit difference hash of the box, grey, 9x8) and, without loop lengths, what the whole frame
+    looks like (a 256-bit difference hash, grey, 17x16).
 
 The prompt key is a hash of the system prompt, the watch phrases asked on that camera and the known subjects'
 names: change a rule's phrase and that camera's recordings stop matching (record again); other cameras keep theirs.
@@ -54,8 +59,9 @@ class CacheConfig:
     path: str = ""
     object: str = ""            # "bucket/name" in the NATS object store
     max_usd: float = 1.0
-    near: float = 0.30
+    near: float = 0.25
     loose: float = 0.0
+    loops: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, d: dict | None) -> "CacheConfig":
@@ -105,10 +111,63 @@ def iou(a: list[float], b: list[float]) -> float:
     return inter / union if union > 0 else 0.0
 
 
-def score(f: dict, e: dict) -> float:
-    """How far a recording is from this detection: 0 is the same box, contents and frame; about 0.5 and up is a
-    different moment. Box overlap counts most (a looped object is at the same place), then the box's contents."""
-    return 0.45 * (1 - iou(f["bbox"], e["bbox"])) + 0.35 * hamming(f["crop"], e["crop"]) + 0.20 * hamming(f["frame"], e["frame"])
+def centre_dist(a: list[float], b: list[float]) -> float:
+    return (((a[0] + a[2]) - (b[0] + b[2])) ** 2 + ((a[1] + a[3]) - (b[1] + b[3])) ** 2) ** 0.5 / 2
+
+
+def residual(t: float, t_rec: float, loop_s: float) -> float:
+    """Seconds between two event times' positions in a loop of ``loop_s``, in -loop_s/2 .. loop_s/2."""
+    return (t - t_rec + loop_s / 2) % loop_s - loop_s / 2
+
+
+PHASE_S = 20.0    # a phase difference this large (or more) counts as a different moment
+DIST = 0.15       # so does a box centre this far away (fraction of the frame)
+
+
+def score(f: dict, e: dict, phase_s: float | None = None) -> float:
+    """How far a recording is from this detection: 0 is the same moment, place and contents; ``near`` (0.25) is
+    about 2 s and a little apart; 0.6 and up is a different moment.
+
+    With the loop position (``phase_s``: seconds between the two in the loop, drift taken off) it decides most, then
+    where the box is, then what is in it. Without it, where the box is, what is in it and the whole frame."""
+    d = min(1.0, centre_dist(f["bbox"], e["bbox"]) / DIST)
+    crop = hamming(f["crop"], e["crop"])
+    if phase_s is not None:
+        return 0.5 * min(1.0, abs(phase_s) / PHASE_S) + 0.3 * d + 0.2 * crop
+    return 0.45 * d + 0.35 * crop + 0.2 * hamming(f["frame"], e["frame"])
+
+
+def epoch(ts: str | float | None) -> float | None:
+    if ts is None or isinstance(ts, (int, float)):
+        return ts
+    try:
+        return dt.datetime.fromisoformat(ts).timestamp()
+    except ValueError:
+        return None
+
+
+@dataclass
+class Phase:
+    """One camera's loop drift: how far its loop has moved since it was recorded (s). Every close match corrects it
+    a little; when ``AGREE`` clear visual matches in a row (same place, same contents) agree on a different offset,
+    the stream server restarted the feed and the drift jumps there."""
+    drift: float = 0.0
+    recent: list[float] = field(default_factory=list)
+    AGREE = 3
+
+    def note(self, res: float, close_phase: bool, clear_visual: bool, loop_s: float) -> None:
+        if close_phase:
+            self.drift += 0.3 * residual(res, self.drift, loop_s)   # follow the slow drift
+            self.recent.clear()
+            return
+        if not clear_visual:
+            return
+        self.recent = (self.recent + [res])[-self.AGREE:]
+        if len(self.recent) == self.AGREE:
+            ref = self.recent[-1]
+            if all(abs(residual(r, ref, loop_s)) < 1.5 for r in self.recent):
+                self.drift = ref
+                self.recent.clear()
 
 
 def prompt_key(claim: vision.Claim) -> str:
@@ -118,8 +177,9 @@ def prompt_key(claim: vision.Claim) -> str:
 
 
 # -- verdicts in and out ----------------------------------------------------
-def entry(camera: str, family: str, prompt: str, feats: dict, v: vision.Verdict, event_id: str = "") -> dict:
-    return {"schema": SCHEMA, "camera": camera, "family": family, "prompt": prompt, **feats,
+def entry(camera: str, family: str, prompt: str, feats: dict, v: vision.Verdict, event_id: str = "",
+          ts: str = "") -> dict:
+    return {"schema": SCHEMA, "camera": camera, "family": family, "prompt": prompt, "ts": ts, **feats,
             "verdict": {"real": v.real, "label": v.label, "people": v.people, "others": v.others,
                         "confidence": v.confidence, "description": v.description, "detail": v.detail,
                         "subject": v.subject, "matches": v.matches},
@@ -149,6 +209,7 @@ class VisionCache:
     entries: dict[tuple[str, str, str], list[dict]] = field(default_factory=dict)
     spent: float = 0.0          # what the recordings cost (record mode's cap counts this)
     count: int = 0
+    phases: dict[str, Phase] = field(default_factory=dict)
 
     @property
     def mode(self) -> str:
@@ -195,18 +256,29 @@ class VisionCache:
     def over_budget(self) -> bool:
         return self.spent >= self.cfg.max_usd
 
-    def nearest(self, camera: str, family: str, prompt: str, feats: dict) -> tuple[dict | None, float]:
-        best, best_s = None, 9.0
+    def nearest(self, camera: str, family: str, prompt: str, feats: dict, ts=None) -> tuple[dict | None, float]:
+        loop_s = self.cfg.loops.get(camera)
+        t = epoch(ts) if loop_s else None
+        ph = self.phases.setdefault(camera, Phase()) if t is not None else None
+        best, best_s, best_res, clear = None, 9.0, None, None
         for e in self.entries.get((camera, family, prompt), ()):
-            s = score(feats, e)
+            te = epoch(e.get("ts")) if t is not None else None
+            res = residual(t, te, loop_s) if te is not None else None
+            s = score(feats, e, None if res is None else residual(res, ph.drift, loop_s))
             if s < best_s:
-                best, best_s = e, s
+                best, best_s, best_res = e, s, res
+            if res is not None and centre_dist(feats["bbox"], e["bbox"]) < 0.03 and hamming(feats["crop"], e["crop"]) <= 0.2:
+                if clear is None or abs(residual(res, ph.drift, loop_s)) < abs(residual(clear, ph.drift, loop_s)):
+                    clear = res
+        if ph is not None and best_res is not None:
+            close = abs(residual(best_res, ph.drift, loop_s)) < 2.0 and best_s <= self.cfg.near
+            ph.note(best_res if close else (clear if clear is not None else 0.0), close, clear is not None, loop_s)
         return best, best_s
 
-    def lookup(self, camera: str, family: str, prompt: str, feats: dict) -> tuple[dict | None, str, float]:
-        """The recording that answers this detection, and ``hit`` (within ``near``) or ``nearest`` (within the
-        looser ``loose``); (None, "miss", distance) when there's none."""
-        e, s = self.nearest(camera, family, prompt, feats)
+    def lookup(self, camera: str, family: str, prompt: str, feats: dict, ts=None) -> tuple[dict | None, str, float]:
+        """The recording that answers this detection (``ts``: the event's time, for its loop position), and ``hit``
+        (within ``near``) or ``nearest`` (within the looser ``loose``); (None, "miss", distance) when there's none."""
+        e, s = self.nearest(camera, family, prompt, feats, ts)
         if e is not None and s <= self.cfg.near:
             return e, "hit", s
         if e is not None and self.cfg.loose and s <= self.cfg.loose:
