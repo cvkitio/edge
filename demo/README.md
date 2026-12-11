@@ -134,7 +134,14 @@ demo/deploy.sh <demo>                                                     # uplo
 | Dog or other animal | every camera | animal, `include_others`: also when the model sees an animal elsewhere in the frame |
 | Pedestrian in the traffic | the street and intersection recordings | person, `include_others`: a car detection alerts when the model sees people beside it |
 
-REPLAY_NUMBERS
+Measured on nas01, 11 Dec 2026:
+
+| | |
+|---|---|
+| Recording | 196 verdicts from `anthropic/claude-haiku-5.5` over 87 minutes, which covers every feed's loop at least once. US$0.093 in all, about US$0.0005 a call |
+| Replay, first 30 minutes live | 186 checks with the recording loaded: 127 hits (68%), 45 nearest (24%), 14 misses (8%). So 92% of checks got a recorded verdict. 10 alerts, 0 model calls, US$0 |
+| Why not exact matches | The detector doesn't start the same tracks on every pass: only 70% of events have an earlier event within 1.5 s of the same loop position, even with ten earlier loops to choose from. The nearest recording is usually the same object a few seconds earlier or later |
+| Loop position | Stable to within ±0.2 s over 7 loops (35 minutes) of a 5-minute feed |
 
 ## Privacy and licences
 
