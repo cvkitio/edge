@@ -114,7 +114,7 @@ spec:
             - {name: CVKIT_DATA_DIR, value: /data}
           resources:
             requests: {cpu: "1", memory: 1Gi}
-            limits: {cpu: "4", memory: 3Gi}
+            limits: {cpu: "5", memory: 3Gi}          # 4 ONNX threads + a core for streams and live frames
           volumeMounts: [{name: config, mountPath: /config}, {name: data, mountPath: /data}]
       volumes:
         - {name: config, configMap: {name: cvkit-demo-detect}}
