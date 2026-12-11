@@ -75,16 +75,19 @@ one thread of nas01's Xeon Silver 4208, and 113 ms on four threads. Inside the p
 with 6 slots' decoders and every camera's stream, the detector checks about **11 frames a second** in total.
 
 The motion gate costs almost nothing per camera: 400 frames a second from 40 cameras are read and gated on well
-under a core. So the number of cameras the demo can carry depends on how many gates are open at once (9 to 12 of
-40 on these feeds) times the frames a second each open camera asks the model for:
+under a core. What limits the demo is how many gates are open at once, because each open camera holds a slot (9 to
+12 of 40 on these feeds, about 22 of 80), and how many frames a second each open camera asks the model for:
 
 | Detection rate per camera | Cameras | Result (measured 10 Dec 2026, nas01 under other load) |
 |---|---|---|
 | 10 fps | 40 | ~100 frames/s wanted, 11 checked. Backlog 13-20 s, and frames skipped (about 700 in 3 minutes) |
-| 2 fps (`--detect-fps 2`, the default) | 40 | ~11 checked. Backlog 3-13 s that keeps clearing, nothing skipped |
+| 2 fps (`--detect-fps 2`, the default) | 40 | ~11 checked. Backlog 3-13 s that keeps clearing, nothing skipped. Needs the 5-core limit in `k8s.yaml`: at 4 cores, live frames timed out |
+| 1 fps | 80 (all calibrated) | 20-25 gates open for 6 slots: 40-50 cameras wait 50-60 s, ~170 frames/s skipped, a third of the wall's live frames fail. Doesn't fit |
 
 `make_configs.py --detect-fps` sets this rate for the CPU detector only. The Pi config keeps 10, because Hailo
 checks a frame in a few milliseconds. The console's Health tab shows the live numbers under "Edge performance".
+More cameras on CPU need more of nas01 (more slots and cores) or a GPU. On the Pi + Hailo demo box, it's the
+Hailo's frames a second that count instead.
 
 ## Public access
 
