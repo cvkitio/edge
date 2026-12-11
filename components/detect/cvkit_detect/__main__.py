@@ -17,6 +17,7 @@ It also answers requests for a still of each camera (see thumbs.py):
     edge.debug.<site>.<camera>                  request {"since": ts} -> JSON timeline (debuglog.py)
     edge.clips.<site>.<camera>                  request {"since": ts} -> JSON list of clips on this box
     edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
+    edge.frame.<site>.<camera>                  request {"file", "t"} -> JPEG of the clip's frame at t seconds
     events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
 
 It watches KV cvkit_labels on its own server for what counts as a detection, per site and camera (labels.py).
@@ -295,7 +296,36 @@ class App:
             total, data = await loop.run_in_executor(None, read)
             await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": "video/mp4"})
 
+        async def on_frame(msg):
+            """The frame at t seconds into one of this box's clips, for the console's zoom into part of it. The
+            console asks for a frame instead of taking a picture from a browser, so a public viewer can zoom
+            without uploading anything."""
+            _, _, site, name = msg.subject.split(".", 3)
+            if not os.path.isdir(os.path.join(root, site, name)):
+                return      # never recorded here: another box on this site may have it, and NATS takes the first answer
+            a = args(msg)
+            path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
+            if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
+                    or not os.path.isfile(path):
+                await reply(msg, b"", {"Cvkit-Error": "no such clip"})
+                return
+            try:
+                t = float(a.get("t", 0))
+                if not 0 <= t <= 3600:
+                    raise ValueError
+            except (TypeError, ValueError):
+                await reply(msg, b"", {"Cvkit-Error": "t must be seconds into the clip"})
+                return
+            try:
+                jpg = await loop.run_in_executor(None, thumbs.clip_frame_jpeg, path, t)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("frame %s at %.2f s: %s", path, t, ex)
+                await reply(msg, b"", {"Cvkit-Error": f"decode failed: {ex}"[:200]})
+                return
+            await reply(msg, jpg, {"Content-Type": "image/jpeg"})
+
         for site in sorted({c.site for c in self.cfg.cameras}):
+            await nc.subscribe(f"edge.frame.{site}.*", cb=spawn(on_frame))
             await nc.subscribe(f"edge.debug.{site}.*", cb=spawn(on_debug))
             await nc.subscribe(f"edge.clips.{site}.*", cb=spawn(on_clips))
             await nc.subscribe(f"edge.clip.{site}.*", cb=spawn(on_clip))

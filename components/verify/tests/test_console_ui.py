@@ -427,7 +427,7 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     assert "home.hik-2386" not in c.names_kv.data and not c.names_kv.puts
     me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
     assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False,
-                  "auth": "none", "user": None, "admin": False}
+                  "auth": "none", "user": None, "admin": False, "zoom": True}
     with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
         urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
     assert ex.value.code == 404

@@ -93,7 +93,9 @@ def main() -> None:
                 'nats_url = "nats://nats:4222"\ntz = "UTC"\n\n[console]\nlisten = "0.0.0.0:8080"\n'
                 'nats_monitor = ""\nnats_label = "demo box"\ndetect_stream = "EDGE_DETECT"\nverified_stream = ""\n'
                 'role = "viewer"\nsites = ["demo"]\ndisks = {}\n'
-                f'keep_events_h = {a.keep_hours!r}\nforget_cameras_after_h = {a.keep_hours!r}\n')
+                f'keep_events_h = {a.keep_hours!r}\nforget_cameras_after_h = {a.keep_hours!r}\n'
+                '# public research footage: viewers may zoom (GET only, 2 at a time, see console.py run_superres)\n'
+                'viewer_zoom = true\nsuperres_at_once = 2\n')
     print(f"{len(feeds)} cameras -> mediamtx.yml, detect.toml, detect-0..{a.shards - 1}.toml ({a.shards} shards), "
           f"console.toml in {a.demo}")
 

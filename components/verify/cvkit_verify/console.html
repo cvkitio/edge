@@ -84,6 +84,7 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .pill.edge { background: var(--surface-2); color: var(--c-hailo); }
 body.ro .owner-only { display: none !important; }
 body.viewer .reviewer-up { display: none !important; }
+body.viewer:not(.zoom) .zoom-ok { display: none !important; }   /* zooms: a viewer only where [console] viewer_zoom */
 .role-badge { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px;
   border-radius: 5px; background: var(--surface-2); color: var(--ink-2); margin-left: 6px; }
 .switch { display: flex; gap: 10px; align-items: center; font-weight: 600; }
@@ -536,7 +537,7 @@ body.kiosk main { max-width: none; padding: 6px; }
           <select id="p-rate" title="Playback speed" aria-label="Playback speed"><option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
           <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
           <span class="ptime" id="p-time"></span><span class="sp"></span>
-          <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
+          <button id="p-zoom" class="zoom-ok" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
         </div>
       </div>
     </div>
@@ -546,7 +547,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <div id="d-desc"></div>
       <div class="suppressed" id="d-suppressed" hidden></div>
       <dl class="kv" id="d-kv"></dl>
-      <div class="row"><button class="btn reviewer-up" id="d-zoom">Zoom into the box (super-resolution)</button>
+      <div class="row"><button class="btn zoom-ok" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
       <div class="reviewer-up">
         <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
@@ -1083,7 +1084,7 @@ function playerUpdate(i) {
   });
 })();
 async function zoomRegion(L, T, W, H) {
-  const v = pv(), id = P.id, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
+  const v = pv(), id = P.id, at = v.currentTime, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
   const c = document.createElement("canvas"); c.width = W; c.height = H;
   c.getContext("2d").drawImage(v, L, T, W, H, 0, 0, W, H);
   const crop = await new Promise(res => c.toBlob(res, "image/jpeg", 0.95));
@@ -1095,7 +1096,11 @@ async function zoomRegion(L, T, W, H) {
   if (!zoomDlg.open) zoomDlg.showModal();
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 45000);
   try {
-    const r = await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
+    // A viewer can't upload: the console asks the edge box for this frame of the clip and enlarges the region itself.
+    const vw = v.videoWidth, vh = v.videoHeight, f = x => x.toFixed(4);
+    const r = ME.role === "viewer"
+      ? await fetch(`api/events/${encodeURIComponent(id)}/clip/zoom?t=${at.toFixed(2)}&box=${f(L / vw)},${f(T / vh)},${f((L + W) / vw)},${f((T + H) / vh)}`, {signal: ctl.signal})
+      : await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
     if (!r.ok) throw new Error(await r.text());
     if (P.id !== id) return;
     set($("#d-zoom-img"), await r.blob());
@@ -1978,6 +1983,7 @@ async function refreshSites() { try { FACETS = await api("api/facets"); fillSite
 api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   document.body.classList.toggle("ro", RO());
   document.body.classList.toggle("viewer", ME.role === "viewer");
+  document.body.classList.toggle("zoom", ME.zoom !== false);
   if (ME.role === "viewer") { $("#role-badge").textContent = "read only"; $("#rules-ro-kind").textContent = "read-only"; }
   $("#role-badge").hidden = !RO();
   document.querySelector('nav button[data-tab="admin"]').hidden = !ME.admin;

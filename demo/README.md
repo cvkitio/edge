@@ -111,6 +111,22 @@ takes the first answer, and a box answering "unknown camera" would hide the real
 
 The console's settings KV buckets (names, rules, last-seen) hold no footage.
 
+## Zoom on the demo
+
+A viewer console usually has no zoom, because super-resolving people for anyone with a viewer login is a privacy
+question on a real site. The demo's footage is public research recordings, so `console.toml` sets
+`viewer_zoom = true`:
+
+- "Zoom into the box" super-resolves the event snapshot's detection box. It is a GET, done on the server and
+  cached.
+- "Zoom a region" in the clip player works for a viewer without uploading anything. The page sends
+  `GET /api/events/<id>/clip/zoom?t=<s>&box=x0,y0,x1,y1`, the edge box holding the clip decodes that frame
+  (`edge.frame`), and the console super-resolves the region. The box is grown to at least 6% of the frame, and
+  results are cached.
+- At most `superres_at_once` (2) super-resolutions run at a time. Others get 429 "busy, try again", and one
+  that outlasts 30 s gets 504. The traefik limits still apply.
+- Both views keep the caption that super-resolution fills in plausible detail.
+
 ## Public access
 
 The demo runs on nas01 (k3s, namespace `cvkit-demo`) and is public at `https://<host>/cvkit-demo/` through a
