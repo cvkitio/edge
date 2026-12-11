@@ -29,16 +29,18 @@ low && { echo "key credit below \$$MIN_KEY_USD: not recording" >&2; exit 1; }
 kubectl --context "$CTX" -n "$NS" port-forward svc/nats "$PORT:4222" >/dev/null 2>&1 &
 PF=$!
 VP=
-trap 'kill $PF $VP 2>/dev/null || true' EXIT
+trap 'kill $PF 2>/dev/null; [ -z "$VP" ] || kill -KILL -- "-$VP" 2>/dev/null || true' EXIT
 sleep 3
-uv run -q --no-project --with-editable ./components/verify cvkit-verify -c "$DEMO/verify-record.toml" &
+setsid uv run -q --no-project --with-editable ./components/verify cvkit-verify -c "$DEMO/verify-record.toml" &
 VP=$!
 end=$(( $(date +%s) + MINUTES * 60 ))
 while kill -0 "$VP" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do
   sleep 60
   if low; then echo "key credit below \$$MIN_KEY_USD: stopping" >&2; break; fi
 done
-kill "$VP" 2>/dev/null || true
+kill -TERM -- "-$VP" 2>/dev/null || true      # its own process group: uv and cvkit-verify
+for _ in $(seq 20); do kill -0 "$VP" 2>/dev/null || break; sleep 1; done
+kill -KILL -- "-$VP" 2>/dev/null || true
 wait "$VP" 2>/dev/null || true
 n=$(wc -l < "$DEMO/vision-cache.jsonl" 2>/dev/null || echo 0)
 cost=$(python3 -c "import json,sys; print(round(sum(json.loads(l).get('cost') or 0 for l in open(sys.argv[1])), 4))" \
