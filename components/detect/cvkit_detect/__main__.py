@@ -133,7 +133,17 @@ class App:
         try:
             await js.add_stream(sc)
         except Exception:  # already exists with different config -> update
-            await js.update_stream(sc)
+            for attempt in range(4):
+                try:
+                    await js.update_stream(sc)
+                    break
+                except nats.errors.TimeoutError:
+                    # Shrinking max_age or max_bytes makes the server purge first, which can outlast the request
+                    # (2 days -> 1 h on the demo: four detectors crashed once). It carries on regardless: ask again.
+                    if attempt == 3:
+                        raise
+                    log.warning("stream %s update timed out (purging?); asking again", sc.name)
+                    await asyncio.sleep(5)
 
     async def _publisher(self, js) -> None:
         site_of = {c.name: c.site for c in self.cfg.cameras}

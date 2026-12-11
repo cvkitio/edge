@@ -19,7 +19,7 @@ mix with a real site's.
 python3 -I demo/build_feeds.py --csv <datasets>/demo-feeds.csv --out <demo> -n 40 --cap caviar=2
 PYTHONPATH=components/detect uv run --with onnxruntime --with opencv-python-headless --with numpy \
     python demo/calibrate_gate.py --demo <demo> --model yolox_tiny.onnx -j 4     # per-feed gate, see below
-python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40   # --detect-fps: see "How many cameras"
+python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40   # --shards, --detect-fps, --keep-hours: see below
 DEMO=<demo> docker compose -f demo/compose.yml up -d
 demo/deploy.sh <demo>                     # optional: detector + NATS + read-only console on k3s (namespace cvkit-demo)
 ```
@@ -71,23 +71,45 @@ intersection (there's always a car moving), and the three busiest MEVA school sc
 ## How many cameras the CPU detector carries
 
 The k3s detector checks frames on CPU, and the model is the limit. YOLOX-tiny at 416x416 takes 210 ms a frame on
-one thread of nas01's Xeon Silver 4208, and 113 ms on four threads. Inside the pod's 4-core limit, which it shares
-with 6 slots' decoders and every camera's stream, the detector checks about **11 frames a second** in total.
+one thread of nas01's Xeon Silver 4208, and 113 ms on four threads. A model's `run()` is one at a time, and one
+thread gives the most frames per core (210 core-ms a frame, against ~450 on four threads). So the demo runs
+**several detectors**, each with its own model on one thread: `make_configs.py --shards N` (default 4) splits the
+cameras round robin into `detect-<i>.toml`, edge `demo-k3s-<i>`. `k8s.yaml` runs them as a StatefulSet, each with
+2 cores and its own volume.
 
 The motion gate costs almost nothing per camera: 400 frames a second from 40 cameras are read and gated on well
 under a core. What limits the demo is how many gates are open at once, because each open camera holds a slot (9 to
-12 of 40 on these feeds, about 22 of 80), and how many frames a second each open camera asks the model for:
+14 of 40 on these feeds, about 22 of 80), and how many frames a second each open camera asks the model for.
+Measured on nas01, with other load (load average 13-25 on 16 threads):
 
-| Detection rate per camera | Cameras | Result (measured 10 Dec 2026, nas01 under other load) |
+| Detectors | Rate per camera | Cameras | Frames checked a second | Result |
+|---|---|---|---|---|
+| 1 (4 threads, 4 cores) | 10 fps | 40 | 11 | ~100 wanted. Backlog 13-20 s, ~700 frames skipped in 3 minutes |
+| 1 (4 threads, 5 cores) | 2 fps | 40 | 10-11 | Kept up while few gates were open. Busy loops went back to backlog 20 s+, frames skipped, slow clip and live-frame answers |
+| 1 (4 threads, 5 cores) | 1 fps | 80 | 11 | 40-50 cameras waited 50-60 s for a slot, ~170 frames/s skipped. Doesn't fit |
+| **4 (1 thread, 2 cores each)** | **2 fps** | **40** | **19-20.5 (~5 a detector)** | **Nothing skipped, backlogs 0-7 s that clear. 5.2 cores in all (1.3 a detector), host load down** |
+
+Each detector's model runs flat out at ~5 frames a second, so a higher rate per camera, or more cameras, needs
+more detectors (each ~1.3 cores). `--detect-fps` sets the rate for the CPU detectors only. The Pi config keeps 10,
+because Hailo checks a frame in a few milliseconds. Health → "Edge performance" shows the live numbers, one row
+per detector.
+
+The detectors share site "demo", so each stays quiet about cameras it doesn't have (thumbs, clips, debug). NATS
+takes the first answer, and a box answering "unknown camera" would hide the real one. That fix is
+`fix/edge-shared-site`, needed before the demo runs more than one detector.
+
+## What the demo keeps, and for how long
+
+`--keep-hours` (default 1) sets all of these:
+
+| What | Where | Kept |
 |---|---|---|
-| 10 fps | 40 | ~100 frames/s wanted, 11 checked. Backlog 13-20 s, and frames skipped (about 700 in 3 minutes) |
-| 2 fps (`--detect-fps 2`, the default) | 40 | ~11 checked. Backlog 3-13 s that keeps clearing, nothing skipped. Needs the 5-core limit in `k8s.yaml`: at 4 cores, live frames timed out |
-| 1 fps | 80 (all calibrated) | 20-25 gates open for 6 slots: 40-50 cameras wait 50-60 s, ~170 frames/s skipped, a third of the wall's live frames fail. Doesn't fit |
+| Events, snapshots, clip notices | NATS stream `EDGE_DETECT` (`stream_max_age_days`) | 1 h (and at most 2 GB) |
+| Clips (MP4) | each detector's volume (`[clips] max_age_s`, `max_total_mb` 1500 each) | 1 h |
+| Event list, analytics | the console's memory (`keep_events_h`) | 1 h, so the analytics show the last hour |
+| Cameras listed | the console (`forget_cameras_after_h`) | dropped 1 h after their last heartbeat or event, so a past layout's cameras go |
 
-`make_configs.py --detect-fps` sets this rate for the CPU detector only. The Pi config keeps 10, because Hailo
-checks a frame in a few milliseconds. The console's Health tab shows the live numbers under "Edge performance".
-More cameras on CPU need more of nas01 (more slots and cores) or a GPU. On the Pi + Hailo demo box, it's the
-Hailo's frames a second that count instead.
+The console's settings KV buckets (names, rules, last-seen) hold no footage.
 
 ## Public access
 
