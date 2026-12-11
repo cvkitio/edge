@@ -28,7 +28,7 @@ SYSTEM = """You name security cameras from one still of their view, so people ca
 Return ONLY JSON:
 {"name": "<2-4 words>", "description": "<1-2 sentences>", "setting": "indoor|outdoor|unknown", "light": "day|night|unknown"}
 
-- "name": short, specific and useful: what the camera watches, e.g. "Car park entrance", "School corridor",
+- "name": at most 4 words, specific and useful: what the camera watches, e.g. "Car park entrance", "School corridor",
   "Building site gate", "Bus station platform", "Lobby front desk", "Street corner". Plain words, sentence case,
   no camera ids, no "camera" or "view of".
 - "description": what the view covers: the area, entrances, doors or gates, and what normally moves there
@@ -78,12 +78,12 @@ def messages(jpeg: bytes) -> list[dict]:
 
 
 def clean_name(s) -> str:
-    """At most 4 words and 40 characters, no quotes or trailing full stop, first letter upper case."""
+    """At most 5 words and 40 characters, no quotes or trailing full stop, first letter upper case."""
     s = re.sub(r"[\"'`*_#]|\.$", "", " ".join(str(s or "").split())).strip(" -:,.")
     s = re.sub(r"(?i)^(the view of|view of|camera|cam)\b\s*[:\-]?\s*", "", s)
     s = re.sub(r"(?i)\s+(camera|cam|view)$", "", s) or s
-    s = " ".join(s.split()[:4])[:40].strip()
-    s = re.sub(r"(?i)(\s+(and|or|of|with|by|to|at|on|in|the|a|&))+$", "", s)   # cut off mid-phrase
+    s = " ".join(s.split()[:5])[:40].strip()   # asked for 2-4; a fifth word beats a phrase cut in half
+    s = re.sub(r"(?i)(\s+(and|or|of|with|by|to|at|on|in|for|from|near|the|a|an|&))+$", "", s)   # cut off mid-phrase
     return s[:1].upper() + s[1:]
 
 

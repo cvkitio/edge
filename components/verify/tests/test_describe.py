@@ -40,7 +40,8 @@ def test_parse_cleans_the_answer():
     assert s.description == "Outdoor view of paths across a lawn. People walk between buildings."
     assert (s.setting, s.light) == ("outdoor", "unknown")
     assert describe.parse("m", '{"name": "car park entrance gate for deliveries"}').name == "Car park entrance gate"
-    assert describe.parse("m", '{"name": "Corridor end door and stairs"}').name == "Corridor end door"
+    assert describe.parse("m", '{"name": "Corridor end door and stairs"}').name == "Corridor end door and stairs"
+    assert describe.parse("m", '{"name": "Dirt yard with parked vehicles and"}').name == "Dirt yard with parked vehicles"
 
 
 def test_parse_drops_plate_like_text_and_bad_answers():
