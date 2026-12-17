@@ -21,6 +21,11 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
   Plain-English rules  ``POST /api/rules/draft`` turns a sentence into rule edits (ruletools.py, OpenRouter, needs
             OPENROUTER_API_KEY and the config's ``model``); ``POST /api/mcp`` offers the same tools to an AI assistant
             over MCP (JSON-RPC), saving straight away. Both owner only.
+  Investigations  a case file of events (``/api/investigations``, investigations.py): attaching an event copies its
+            clip (from the edge box), snapshot and verdict into KV ``cvkit_investigations`` and the object store
+            ``cvkit_investigation_clips`` on the hub, kept until deleted (no max age, no TTL). Owners and reviewers
+            create, attach and annotate; only an owner removes an item or deletes an investigation. Export is a zip of
+            the clips, snapshots and a manifest with SHA-256s, to hand on (police, insurer).
 
 It also runs straight against one edge box's own NATS (deploy/k8s-site.yaml), with no hub and no cvkit-verify:
 set ``detect_stream`` to the edge's stream (``EDGE_DETECT``) and leave ``verified_stream`` empty, or name one that
@@ -29,7 +34,8 @@ the cloud switch is hidden and the rules are shown as configured.
 
   role = "owner"       everything (the default)
   role = "reviewer"    view everything and mark events correct / false alarm, nothing else: every other write
-                       answers 403 and the page hides those controls
+                       answers 403 and the page hides those controls; it may also open investigations and add
+                       events and notes to them (deleting them is the owner's)
   role = "viewer"      read-only, for the public demo: every write answers 403 (review marks too), and so do the
                        super-resolution zoom and the registered-devices list; the page hides those controls
   sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site). Sites added in the
@@ -68,7 +74,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
+from . import auth as auth_, fcm, investigations as invlib, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -115,6 +121,9 @@ class ConsoleConfig:
     hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
     detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
     assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
+    investigations_kv: str = invlib.KV_BUCKET        # investigations (kept until deleted)
+    investigations_bucket: str = invlib.OBJ_BUCKET   # their clips and snapshots (object store)
+    investigation_max_bytes: int = 0  # 0: no limit of its own (the hub's JetStream file store is the limit)
 
 
 def load(path: str) -> ConsoleConfig:
@@ -141,6 +150,8 @@ SEEN_BUCKET = "cvkit_camera_seen"
 REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
 # Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
 # costs CPU per click) and the push devices registered on this console.
+# Investigations: a reviewer may open them and add events and notes (POST/PATCH); DELETE is the owner's.
+INVESTIGATION_WRITES = re.compile(r"^/api/investigations(/[a-z0-9]{6,32}(/items(/[A-Za-z0-9_-]{1,64})?)?)?$")
 VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?|subjects(/.*)?)$")
 TAG = re.compile(r"[^\x00-\x1f]{1,40}")
 
@@ -359,6 +370,7 @@ class Console:
         self.site_store: sitelib.SiteStore | None = None
         self.kv_sites: dict[str, dict] = {}   # sites added in the Admin tab (KV cvkit_sites)
         self.detect_domains: set[str] = set()  # JetStream domains DETECT sources ($JS.<domain>.API)
+        self.inv: invlib.Investigations | None = None   # investigations (connect() opens their store)
         self.refresh_sites()
 
     def refresh_sites(self) -> None:
@@ -415,6 +427,13 @@ class Console:
         self.site_store = await sitelib.SiteStore.open(self.js, self.cfg.sites_kv)
         self.kv_sites = await self.site_store.load()
         self.refresh_sites()
+        try:
+            self.inv = invlib.Investigations(await invlib.NatsInvestigationStore.open(
+                self.js, self.cfg.investigations_kv, self.cfg.investigations_bucket, self.cfg.investigation_max_bytes))
+            await self.inv.load()
+        except Exception as ex:  # noqa: BLE001  the page says investigations are unavailable; nothing else depends on them
+            log.warning("investigations unavailable: %s", ex)
+            self.inv = None
         if self.cfg.verified_stream:
             try:
                 await self.js.stream_info(self.cfg.verified_stream)
@@ -862,6 +881,15 @@ class Console:
                                              f"{int(sum(prom_values(text, 'emd_cameras_total')))} connected"})
                 except Exception as ex:  # noqa: BLE001
                     items.append({"where": e.name, "kind": "clips", "name": "emd clips", "error": type(ex).__name__})
+        if self.inv is not None:
+            try:
+                u = await self.inv.store.usage()
+                items.append({"where": self.cfg.nats_label, "kind": "investigations", "name": "investigation clips",
+                              "bytes": u["bytes"], "limit": u.get("limit", 0), "messages": u["objects"],
+                              "note": f"kept until deleted ({len(self.inv.invs)} investigations)"})
+            except Exception as ex:  # noqa: BLE001
+                items.append({"where": self.cfg.nats_label, "kind": "investigations", "name": "investigation clips",
+                              "error": type(ex).__name__})
         for label, path in self.cfg.disks.items():
             try:
                 u = shutil.disk_usage(path)
@@ -1482,6 +1510,218 @@ class Console:
                 return web.Response(status=202)
             return web.json_response(out if isinstance(body, list) else out[0])
 
+        # -- investigations: events whose clips are kept until deleted (investigations.py) ------------------------
+        def invs():
+            if self.inv is None:
+                raise web.HTTPServiceUnavailable(text="investigations are unavailable: their store on the hub couldn't be opened")
+            return self.inv
+
+        def by(req) -> str:
+            """Who did it: the signed-in person, else the console's role (no sign-in)."""
+            ident = req.get("ident") or {}
+            return (ident.get("user") or "")[:120] or self.role_of(req)
+
+        def inv_visible(req, inv: dict) -> bool:
+            """Every site in it is shown here and, for someone limited to some sites, is one of theirs."""
+            sites, us = inv.get("sites") or [], self.user_sites(req)
+            if not all(self.site_ok(s_) for s_ in sites):
+                return False
+            return us is None or (bool(sites) and set(sites) <= us)
+
+        def inv_of(req) -> dict:
+            iid = req.match_info["iid"]
+            inv = invs().invs.get(iid) if invlib.ID.fullmatch(iid) else None
+            if inv is None or not inv_visible(req, inv):
+                raise web.HTTPNotFound(text="no such investigation")
+            return inv
+
+        def item_of(req, inv: dict) -> dict:
+            it = invs().items.get(inv["id"], {}).get(req.match_info["item"])
+            if it is None:
+                raise web.HTTPNotFound(text="that event isn't in this investigation")
+            return it
+
+        async def body_json(req) -> dict:
+            try:
+                b = await req.json()
+            except ValueError:
+                raise web.HTTPBadRequest(text="send JSON") from None
+            if not isinstance(b, dict):
+                raise web.HTTPBadRequest(text="send a JSON object")
+            return b
+
+        @r.get("/api/investigations")
+        async def list_investigations(req):
+            eid = req.query.get("event", "")
+            out = []
+            for inv in sorted(invs().invs.values(), key=lambda i: i.get("updated_at") or "", reverse=True):
+                if inv_visible(req, inv):
+                    s_ = invs().summary(inv)
+                    if eid:
+                        s_["has_event"] = eid in invs().items.get(inv["id"], {})
+                    out.append(s_)
+            return web.json_response({"investigations": out})
+
+        @r.post("/api/investigations")
+        async def create_investigation(req):
+            b, us = await body_json(req), self.user_sites(req)
+            site = str(b.get("site") or "")
+            if us is not None and not site:
+                if len(us) != 1:
+                    raise web.HTTPBadRequest(text="choose one of your sites for the investigation")
+                site = next(iter(us))
+            if site and (not self.site_ok(site) or (us is not None and site not in us)):
+                raise web.HTTPNotFound(text="no such site here")
+            if not str(b.get("title") or "").strip():
+                raise web.HTTPBadRequest(text="give the investigation a title")
+            inv = await invs().create(b.get("title"), b.get("notes", ""), by(req), [site] if site else [])
+            log.info("investigation %s opened by %s", inv["id"], inv["created_by"])
+            return web.json_response(invs().full(inv), status=201)
+
+        @r.get("/api/investigations/{iid}")
+        async def get_investigation(req):
+            return web.json_response(invs().full(inv_of(req)))
+
+        @r.patch("/api/investigations/{iid}")
+        async def patch_investigation(req):
+            inv, b = inv_of(req), await body_json(req)
+            try:
+                inv = await invs().update(inv["id"], {k: b[k] for k in ("title", "notes", "status") if k in b}, by(req))
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            return web.json_response(invs().full(inv))
+
+        @r.delete("/api/investigations/{iid}")
+        async def delete_investigation(req):
+            inv = inv_of(req)
+            n = await invs().delete(inv["id"])
+            log.warning("investigation %s (%r) deleted by %s with %d item(s)", inv["id"], inv["title"], by(req), n)
+            return web.json_response({"deleted": inv["id"], "items": n})
+
+        @r.post("/api/investigations/{iid}/items")
+        async def add_item(req):
+            """Copy an event (and its clip and snapshot) into the investigation. A clip the edge box no longer has
+            doesn't stop it: the item is kept with the snapshot and the event, and says the clip was missing."""
+            inv, b = inv_of(req), await body_json(req)
+            eid = str(b.get("event_id") or "")
+            if not invlib.EVENT_ID.fullmatch(eid):
+                raise web.HTTPBadRequest(text="bad event id")
+            ev = self.index.events.get(eid)
+            us = self.user_sites(req)
+            if ev is None or not self.site_ok(ev.get("site", "")) or (us is not None and ev.get("site") not in us):
+                raise web.HTTPNotFound(text="unknown event (or no longer kept here)")
+            if inv["status"] != "open":
+                raise web.HTTPConflict(text="this investigation is closed: reopen it to add events")
+            if us is not None and not set(inv.get("sites") or []) | {ev.get("site")} <= us:
+                raise web.HTTPNotFound(text="no such site here")
+            old = invs().items.get(inv["id"], {}).get(eid)
+            if old is not None:
+                return web.json_response({**old, "already": True})
+
+            async def snapshot():
+                return await self.snapshot(eid)
+
+            async def clip():
+                try:
+                    data, meta = await clip_for(eid)
+                except web.HTTPException as ex:
+                    raise LookupError(ex.text or ex.reason) from None
+                except Exception as ex:  # noqa: BLE001  NATS trouble
+                    raise LookupError(f"the clip couldn't be fetched ({type(ex).__name__})") from None
+                return data, meta
+
+            try:
+                it = await invs().attach(inv["id"], dict(ev), self.reviews.get(eid), by=by(req), note=b.get("note", ""),
+                                         camera_name=names.label(self.names, ev.get("site", ""), ev.get("camera", "")),
+                                         snapshot=snapshot, clip=clip)
+            except invlib.StorageFull:
+                raise web.HTTPInsufficientStorage(text="investigation storage is full: nothing was dropped to make room. "
+                                                       "Export and delete an old investigation, or raise its limit") from None
+            except KeyError:
+                raise web.HTTPNotFound(text="the investigation was deleted meanwhile") from None
+            log.info("investigation %s: %s added by %s (clip %s)", inv["id"], eid, it["added_by"],
+                     "missing" if it["clip_missing"] else f"{it['clip']['size']} bytes")
+            return web.json_response(it, status=201)
+
+        @r.patch("/api/investigations/{iid}/items/{item}")
+        async def patch_item(req):
+            inv = inv_of(req)
+            it, b = item_of(req, inv), await body_json(req)
+            return web.json_response(await invs().update_item(inv["id"], it["event_id"], b.get("note", "")))
+
+        @r.delete("/api/investigations/{iid}/items/{item}")
+        async def delete_item(req):
+            inv = inv_of(req)
+            it = item_of(req, inv)
+            await invs().remove_item(inv["id"], it["event_id"])
+            log.warning("investigation %s: %s removed by %s", inv["id"], it["event_id"], by(req))
+            return web.json_response({"removed": it["event_id"]})
+
+        async def send_blob(req, ref: dict, content_type: str, extra: dict | None = None):
+            """A stored blob, a chunk at a time, with HTTP range requests (Safari needs them to play a video)."""
+            n = ref.get("size") or 0
+            hdr = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes", **(extra or {})}
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", "").strip())
+            a, b_, status = 0, n - 1, 200
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    a, b_ = int(m.group(1)), int(m.group(2)) if m.group(2) else n - 1
+                else:
+                    a, b_ = max(0, n - int(m.group(2))), n - 1
+                b_ = min(b_, n - 1)
+                if a > b_ or a >= n:
+                    return web.Response(status=416, headers={**hdr, "Content-Range": f"bytes */{n}"})
+                status = 206
+                hdr["Content-Range"] = f"bytes {a}-{b_}/{n}"
+            resp = web.StreamResponse(status=status, headers=hdr)
+            resp.content_type = content_type
+            resp.content_length = b_ - a + 1 if n else 0
+            await resp.prepare(req)
+            if req.method != "HEAD" and n:
+                async for chunk in invs().store.read_blob(ref["object"], a, b_ + 1):
+                    await resp.write(chunk)
+            await resp.write_eof()
+            return resp
+
+        @r.get("/api/investigations/{iid}/items/{item}/clip")
+        async def item_clip(req):
+            it = item_of(req, inv_of(req))
+            if not it.get("clip"):
+                raise web.HTTPNotFound(text="no clip was kept for this event: " + (it.get("clip_note") or "it was missing"))
+            c = it["clip"]
+            return await send_blob(req, c, "video/mp4", {"X-Clip-Start": str(c.get("start", "")),
+                                                         "X-Clip-Source": str(c.get("source", "")),
+                                                         "X-Content-SHA256": c.get("sha256", "")})
+
+        @r.get("/api/investigations/{iid}/items/{item}/snapshot")
+        async def item_snapshot(req):
+            it = item_of(req, inv_of(req))
+            if not it.get("snapshot"):
+                raise web.HTTPNotFound(text="no snapshot was kept for this event")
+            try:
+                w = int(req.query.get("w", 0))
+            except ValueError:
+                w = 0
+            if not w:
+                return await send_blob(req, it["snapshot"], "image/jpeg")
+            jpeg = b"".join([c async for c in invs().store.read_blob(it["snapshot"]["object"])])
+            jpeg = await asyncio.get_running_loop().run_in_executor(None, thumbnail, jpeg, max(120, min(w, 960)))
+            return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+        @r.get("/api/investigations/{iid}/export")
+        async def export_investigation(req):
+            """A zip of the clips, snapshots and a manifest (JSON and HTML, with SHA-256s), streamed as it's made."""
+            inv = inv_of(req)
+            name = f"investigation-{inv['id']}-{re.sub(r'[^A-Za-z0-9]+', '-', inv['title']).strip('-')[:40] or 'export'}.zip"
+            resp = web.StreamResponse(headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                               "Cache-Control": "no-store"})
+            resp.content_type = "application/zip"
+            await resp.prepare(req)
+            await invs().export(inv["id"], resp.write, by=by(req), tz=self.cfg.tz)
+            await resp.write_eof()
+            log.info("investigation %s exported by %s", inv["id"], by(req))
+            return resp
+
         # -- known subjects --------------------------------------------------------------------------------
         def subj(req) -> tuple[str, dict]:
             k = f"{req.match_info['site']}.{req.match_info['slug']}"
@@ -1825,7 +2065,8 @@ class Console:
                 if VIEWER_DENIED_READS.match(req.path):
                     raise web.HTTPForbidden(text="not available on this read-only console")
             elif (role_ != "owner" and not read
-                    and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
+                    and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))
+                    and not (req.method in ("POST", "PATCH") and INVESTIGATION_WRITES.match(req.path))):
                 raise web.HTTPForbidden(text="this console is review-only: you can mark events, not change settings")
             return await handler(req)
 
