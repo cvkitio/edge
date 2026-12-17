@@ -53,8 +53,8 @@ class IndexerConfig:
     durable_prefix: str = "cvkit-indexer"
     review_kv: str = "cvkit_console"
     names_kv: str = "cvkit_cameras"
-    batch: int = 500
-    pause_s: float = 0.2
+    batch: int = 200
+    pause_s: float = 0.5
     retention_months: int = searchlib.RETENTION_MONTHS
     gates: bool = True
 
@@ -236,6 +236,9 @@ class Indexer:
                         msgs = await sub.fetch(self.cfg.batch, timeout=5)
                     except nats.errors.TimeoutError:
                         self.caught_up[name].set()   # nothing left to read: the backfill is done
+                        continue
+                    if not msgs:
+                        self.caught_up[name].set()
                         continue
                     ops = []
                     for m in msgs:
