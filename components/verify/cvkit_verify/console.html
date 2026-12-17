@@ -277,6 +277,7 @@ body.kiosk main { max-width: none; padding: 6px; }
     <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>cvkit <small>console</small><span class="role-badge" id="role-badge" hidden>review only</span></div>
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
+      <button role="tab" data-tab="search" hidden title="Search the event history: words from the model's description, labels, cameras, time">Search</button>
       <button role="tab" data-tab="cameras">Cameras</button>
       <button role="tab" data-tab="guard" title="Every camera on one screen, latest event first">Guard</button>
       <button role="tab" data-tab="analytics">Analytics</button>
@@ -313,6 +314,29 @@ body.kiosk main { max-width: none; padding: 6px; }
     </div>
     <div class="grid" id="ev-grid"></div>
     <div class="more"><button class="btn" id="ev-more" hidden>Load more</button></div>
+  </section>
+
+  <section id="search" hidden>
+    <form class="filters" id="s-form" role="search" onsubmit="return false">
+      <input id="s-q" type="search" aria-label="Search words" placeholder="e.g. white ute, ladder, person at the door" style="flex:1 1 260px;min-width:200px">
+      <select id="s-camera" aria-label="Camera"><option value="">All cameras</option></select>
+      <select id="s-label" aria-label="Label">
+        <option value="">Any label</option><option>person</option><option>vehicle</option>
+        <option>bicycle</option><option>animal</option><option>car</option><option>truck</option><option>dog</option><option>cat</option>
+      </select>
+      <select id="s-state" aria-label="Verdict">
+        <option value="">Every verdict</option><option value="alert">Alerted</option>
+        <option value="real">Real (incl. alerted)</option><option value="rejected">Rejected by the model</option>
+        <option value="unverified">Unverified</option><option value="hailo">Edge only (cloud off)</option>
+        <option value="edge">Detected (not checked)</option>
+      </select>
+      <label class="muted" style="font-size:13px">From <input id="s-from" type="date" aria-label="From day"></label>
+      <label class="muted" style="font-size:13px">to <input id="s-to" type="date" aria-label="To day"></label>
+      <select id="s-sort" aria-label="Order"><option value="">Best match</option><option value="newest">Newest first</option></select>
+      <span class="muted" id="s-count"></span>
+    </form>
+    <div class="grid" id="s-grid"></div>
+    <div class="more"><button class="btn" id="s-more" hidden>Load more</button></div>
   </section>
 
   <section id="cameras" hidden>
@@ -627,6 +651,41 @@ async function api(path, opts) {
   return r.status === 204 ? null : r.json();
 }
 
+// ---- search (GET api/search: the event history in the search index; the tab shows only when the console has one)
+let SEARCH_ON = false, sPage = 1;
+const searchReady = fetch("api/search/status").then(r => { SEARCH_ON = r.ok; }, () => {})
+  .then(() => { document.querySelector('nav button[data-tab="search"]').hidden = !SEARCH_ON; });
+function searchParams() {
+  const p = new URLSearchParams();
+  if ($("#s-q").value.trim()) p.set("q", $("#s-q").value.trim());
+  if (SITE()) p.set("site", SITE());
+  for (const [k, id] of [["camera", "s-camera"], ["label", "s-label"], ["state", "s-state"], ["sort", "s-sort"]])
+    if ($("#" + id).value) p.set(k, $("#" + id).value);
+  if ($("#s-from").value) p.set("from", new Date($("#s-from").value + "T00:00:00").toISOString());
+  if ($("#s-to").value) p.set("to", new Date($("#s-to").value + "T23:59:59.999").toISOString());
+  return p;
+}
+async function loadSearch(reset) {
+  if (reset === true) {
+    sPage = 1; $("#s-grid").innerHTML = "";
+    const cur = $("#s-camera").value;
+    $("#s-camera").innerHTML = `<option value="">All cameras</option>` + camsForSite().map(c => `<option value="${esc(c)}">${esc(camNameAny(c))}</option>`).join("");
+    if (camsForSite().includes(cur)) $("#s-camera").value = cur;
+  }
+  const p = searchParams(); p.set("page", sPage); p.set("limit", 60);
+  let d;
+  try { d = await api("api/search?" + p); }
+  catch (e) { $("#s-count").textContent = "Search isn't answering: " + e.message; return; }
+  d.events.forEach(e => { rows[e.event_id] = e; $("#s-grid").appendChild(card(e)); });
+  $("#s-more").hidden = !d.more; sPage = d.page + 1;
+  $("#s-count").textContent = `${d.total.toLocaleString()} match${d.total === 1 ? "" : "es"}`;
+  if (!$("#s-grid").children.length) $("#s-grid").innerHTML = `<div class="empty">No events match.</div>`;
+}
+let sTimer = null;
+$("#s-q").oninput = () => { clearTimeout(sTimer); sTimer = setTimeout(() => loadSearch(true), 400); };
+["s-camera", "s-label", "s-state", "s-from", "s-to", "s-sort"].forEach(id => $("#" + id).onchange = () => loadSearch(true));
+$("#s-more").onclick = () => loadSearch(false);
+
 // ---- tabs
 const tabs = document.querySelectorAll("nav button");
 function show(tab) {
@@ -637,7 +696,7 @@ function show(tab) {
   if (tab !== "cameras") stopCams();
   if (tab !== "guard") stopGuard();
   if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
-  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, health: loadHealth, admin: loadAdmin})[tab](true);
+  ({events: loadEvents, search: loadSearch, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, health: loadHealth, admin: loadAdmin})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
@@ -1969,11 +2028,12 @@ api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   let st = ""; try { st = localStorage.getItem("cvkit-site") || ""; } catch (e) {}
   if (f.sites.includes(st)) $("#site").value = st;
   fillCameraSelects();
-}).finally(() => {
+}).then(() => searchReady).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h === "storage" ? "health" : h;
+  const h = location.hash.slice(1); if (["events", "search", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h === "storage" ? "health" : h;
   if (h === "kiosk") { document.body.classList.add("kiosk"); t = "guard"; }   // unattended wall screen: #kiosk
   if (t === "admin" && !ME.admin) t = "events";
+  if (t === "search" && !SEARCH_ON) t = "events";
   show(t);
 });
 </script>
