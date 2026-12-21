@@ -531,6 +531,7 @@ body.kiosk main { max-width: none; padding: 6px; }
           <button id="p-kfwd" title="Next keyframe (])" aria-label="Next keyframe">&#9197;</button>
           <div class="jog" id="p-jog" title="Drag left or right to move frame by frame (or scroll over the video)" role="slider" aria-label="Jog"></div>
           <select id="p-rate" title="Playback speed" aria-label="Playback speed"><option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+          <select id="p-q" hidden title="Picture quality: Auto starts small and steps up as the link allows" aria-label="Picture quality"></select>
           <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
           <span class="ptime" id="p-time"></span><span class="sp"></span>
           <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
@@ -886,6 +887,7 @@ $("#d-subj-save").onclick = async () => {
 };
 // the clip plays in the snapshot's place; showSnapshot puts the still back
 function showSnapshot() {
+  hlsStop();
   const v = $("#d-video"); v.onerror = v.onloadeddata = null; v.pause(); v.removeAttribute("src"); v.load(); v.hidden = true;
   $("#d-img").hidden = false; $("#d-clip").hidden = false; playerReset();
 }
@@ -932,9 +934,24 @@ $("#d-zoom").onclick = async () => {
   } catch (err) { if (current.event_id === id) $("#d-zoom-note").textContent = "Couldn't enlarge: " + err.message; }
   finally { b.disabled = false; b.textContent = "Zoom into the box (super-resolution)"; }
 };
-$("#d-clip").onclick = () => {
-  const v = $("#d-video"), id = current.event_id;
-  $("#d-clip-note").textContent = "Fetching the clip from the edge box…";
+// The clip plays as HLS when the edge box writes it (api/events/<id>/hls): ~1 s segments fetched one by one, so it
+// starts after the first, on the sub-stream, and steps up to the camera's full-resolution stream as the link allows.
+// Safari and iOS play HLS themselves; elsewhere the vendored hls.js does (loaded on first use). Older edge boxes
+// write only the MP4, which plays as before. Frame stepping and zoom switch to the MP4 (its frame table).
+const HLSJS = "static/hls-1.7.5.light.min.js";
+let hlsjs = null, hlsjsLoad = null;
+function loadHlsJs() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  return hlsjsLoad = hlsjsLoad || new Promise((ok, no) => {
+    const sc = document.createElement("script"); sc.src = HLSJS; sc.async = true;
+    sc.onload = () => window.Hls ? ok(window.Hls) : no(new Error("hls.js didn't load"));
+    sc.onerror = () => { hlsjsLoad = null; no(new Error("hls.js didn't load")); };
+    document.head.appendChild(sc);
+  });
+}
+function hlsStop() { if (hlsjs) { hlsjs.destroy(); hlsjs = null; } }
+function clipMp4(v, id) {
+  hlsStop();
   v.onloadeddata = () => { $("#d-clip-note").textContent = "";
     v.title = "Recorded on the edge from before the detection until it ended."; };
   v.onerror = async () => {
@@ -943,30 +960,120 @@ $("#d-clip").onclick = () => {
     try { const r = await fetch(`api/events/${encodeURIComponent(id)}/clip`); $("#d-clip-note").textContent = r.ok ? "Couldn't play the clip." : await r.text(); }
     catch (e) { $("#d-clip-note").textContent = "Couldn't fetch the clip."; }
   };
-  $("#d-img").hidden = true; $("#d-clip").hidden = true;
   v.src = `api/events/${encodeURIComponent(id)}/clip`; v.hidden = false; v.play().catch(() => {});
-  playerOpen(id);
+}
+async function clipHls(v, id, info) {
+  const base = `api/events/${encodeURIComponent(id)}/`;
+  const fallback = () => { if (current.event_id !== id || P.mode !== "hls") return; P.mode = "mp4"; $("#p-q").hidden = true; clipMp4(v, id); playerFrames(id); };
+  v.onloadeddata = () => { $("#d-clip-note").textContent = ""; hlsWallStart();
+    v.title = "Recorded on the edge from before the detection until it ended."; };
+  if (v.canPlayType("application/vnd.apple.mpegurl")) {
+    v.onerror = fallback;
+    v.src = base + info.master;
+  } else {
+    let H;
+    try { H = await loadHlsJs(); } catch (e) { return false; }
+    if (!H.isSupported() || current.event_id !== id) return false;
+    hlsStop();
+    hlsjs = new H({startLevel: 0, capLevelToPlayerSize: false, abrEwmaDefaultEstimate: 1e6, maxBufferLength: 20,
+                   fragLoadPolicy: {default: {maxTimeToFirstByteMs: 20000, maxLoadTimeMs: 60000,
+                     timeoutRetry: {maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0},
+                     errorRetry: {maxNumRetry: 2, retryDelayMs: 1000, maxRetryDelayMs: 4000}}}});
+    hlsjs.on(H.Events.ERROR, (_, d) => { if (d.fatal) fallback(); });
+    hlsjs.on(H.Events.LEVEL_SWITCHED, () => qualityShow());
+    v.onerror = fallback;
+    hlsjs.loadSource(base + info.master); hlsjs.attachMedia(v);
+  }
+  v.hidden = false; v.play().catch(() => {});
+  return true;
+}
+$("#d-clip").onclick = async () => {
+  const v = $("#d-video"), id = current.event_id;
+  $("#d-clip-note").textContent = "Fetching the clip from the edge box…";
+  $("#d-img").hidden = true; $("#d-clip").hidden = true;
+  let info = null;
+  try { const r = await fetch(`api/events/${encodeURIComponent(id)}/hls`); if (r.ok) info = await r.json(); } catch (e) { /* the MP4 */ }
+  if (current.event_id !== id) return;
+  if (info && info.renditions && info.renditions.length) {
+    playerOpen(id, info);
+    if (await clipHls(v, id, info)) return;
+  }
+  playerOpen(id); clipMp4(v, id);
 };
 // ---- clip player: frame-accurate seek, jog, zoom a region of a paused frame
 // Clip frames are stamped with their real arrival times (unevenly spaced), so stepping uses the clip's own frame
 // table from api/events/<id>/clip/frames rather than a fixed 1/fps; without it, steps fall back to 0.1 s.
-const P = {id: null, times: null, keys: [], start: null, ev: null, drag: false};
+const P = {id: null, times: null, keys: [], start: null, ev: null, drag: false, mode: "mp4", hls: null, switching: null};
 const pv = () => $("#d-video");
 function playerReset() {
-  Object.assign(P, {id: null, times: null, keys: [], start: null, ev: null, drag: false});
-  $("#pbar").hidden = true; $("#p-sel").hidden = true;
+  Object.assign(P, {id: null, times: null, keys: [], start: null, ev: null, drag: false, mode: "mp4", hls: null, switching: null});
+  $("#pbar").hidden = true; $("#p-sel").hidden = true; $("#p-q").hidden = true;
   $("#p-track").querySelectorAll(".tick,.ev,.hover").forEach(e => e.remove());
 }
-async function playerOpen(id) {
+const evAt = () => current && current.ts ? new Date(current.ts).getTime() / 1000 : null;
+async function playerOpen(id, info) {
   playerReset(); P.id = id; $("#pbar").hidden = false; $("#p-rate").value = "1"; pv().playbackRate = 1;
+  if (info) {                 // HLS: no frame table until a step asks for it (precise())
+    P.mode = "hls"; P.hls = info; P.start = info.start;
+    const t = evAt(); if (t && P.start) P.ev = t - P.start;
+    qualityFill(info); playerMarks(); playerUpdate();
+    return;
+  }
   playerUpdate();
+  playerFrames(id);
+}
+// the wall-clock time of the first frame, from the playlists' EXT-X-PROGRAM-DATE-TIME (renditions share it)
+function hlsWallStart() {
+  const v = pv(); let s = null;
+  if (hlsjs && hlsjs.playingDate) s = hlsjs.playingDate.getTime() / 1000 - v.currentTime;
+  else if (v.getStartDate && isFinite(v.getStartDate().getTime())) s = v.getStartDate().getTime() / 1000;
+  if (s && P.mode === "hls") { P.start = s; const t = evAt(); if (t) P.ev = t - s; playerMarks(); playerUpdate(); }
+}
+function qualityFill(info) {
+  const q = $("#p-q");
+  q.innerHTML = `<option value="-1">Auto</option>` + info.renditions.map((r, i) => `<option value="${i}">${esc(r.label)}</option>`).join("");
+  q.value = "-1"; q.hidden = info.renditions.length < 2;
+}
+function qualityShow() {
+  const q = $("#p-q"); if (!hlsjs || q.hidden || !P.hls) return;
+  const r = P.hls.renditions[hlsjs.currentLevel];
+  q.options[0].textContent = hlsjs.autoLevelEnabled && r ? `Auto (${r.label})` : "Auto";
+}
+$("#p-q").onchange = e => {
+  const v = pv(), i = +e.target.value;
+  if (P.mode !== "hls" || !P.hls) return;
+  if (hlsjs) { hlsjs.currentLevel = i; qualityShow(); return; }
+  const t = v.currentTime, playing = !v.paused, base = `api/events/${encodeURIComponent(P.id)}/`;   // native HLS
+  v.src = base + (i < 0 ? P.hls.master : P.hls.renditions[i].playlist);
+  v.addEventListener("loadedmetadata", () => { v.currentTime = t; if (playing) v.play().catch(() => {}); }, {once: true});
+};
+// frame stepping needs the MP4's frame table: switch to it once, at the same moment of the clip
+function precise() {
+  if (P.mode !== "hls") return Promise.resolve();
+  if (P.switching) return P.switching;
+  const v = pv(), id = P.id, wall = (P.start || 0) + v.currentTime;
+  v.pause(); $("#d-clip-note").textContent = "Loading every frame for stepping…";
+  return P.switching = new Promise(done => {
+    P.mode = "mp4"; $("#p-q").hidden = true; hlsStop();
+    v.onloadeddata = null;
+    v.onerror = () => { $("#d-clip-note").textContent = "Couldn't load the frames; stepping goes by 0.1 s."; done(); };
+    v.addEventListener("loadedmetadata", async () => {
+      await playerFrames(id);
+      if (P.id !== id) return done();
+      if (P.start) pseekT(wall - P.start);
+      $("#d-clip-note").textContent = ""; P.switching = null; done();
+    }, {once: true});
+    v.src = `api/events/${encodeURIComponent(id)}/clip`;
+  });
+}
+async function playerFrames(id) {
   try {
     const r = await fetch(`api/events/${encodeURIComponent(id)}/clip/frames`);
     if (!r.ok || P.id !== id) return;
     const f = await r.json();
     if (P.id !== id) return;
     P.times = f.times && f.times.length ? f.times : null; P.keys = f.keys || []; P.start = f.start;
-    const t = current && current.ts ? new Date(current.ts).getTime() / 1000 : null;
+    const t = evAt();
     if (t && P.start) P.ev = t - P.start;
     playerMarks(); playerUpdate();
   } catch (e) { /* stepping falls back to 0.1 s */ }
@@ -986,8 +1093,9 @@ function pgo(i) {
   v.currentTime = Math.min(a[i] + 0.003, (a[i] + next) / 2);   // just inside the frame, so the browser shows that one
   playerUpdate(i);
 }
-const pstep = n => { const a = P.times; if (!a) return pgo(n); pgo(pidx(pv().currentTime) + n); };
+const pstep = n => { if (P.mode === "hls") return precise().then(() => pstep(n)); const a = P.times; if (!a) return pgo(n); pgo(pidx(pv().currentTime) + n); };
 function pkey(dir) {
+  if (P.mode === "hls") return precise().then(() => pkey(dir));
   const a = P.times; if (!a || !P.keys.length) return pv().currentTime += dir;
   const i = pidx(pv().currentTime);
   const k = dir > 0 ? P.keys.find(x => x > i) : [...P.keys].reverse().find(x => x < i);
@@ -1063,7 +1171,7 @@ function playerUpdate(i) {
   });
   // zoom a region: pause, drag a box on the picture, cut those camera pixels out, then super-resolve them
   const sel = $("#p-sel"), box = sel.querySelector(".box"); let s0 = null;
-  $("#p-zoom").onclick = () => { v.pause(); box.hidden = true; sel.hidden = false; };
+  $("#p-zoom").onclick = async () => { v.pause(); await precise(); box.hidden = true; sel.hidden = false; };   // camera pixels: the MP4
   const rel = ev => { const r = sel.getBoundingClientRect(); return [Math.max(0, Math.min(r.width, ev.clientX - r.left)), Math.max(0, Math.min(r.height, ev.clientY - r.top))]; };
   sel.addEventListener("pointerdown", ev => { s0 = rel(ev); sel.setPointerCapture(ev.pointerId); Object.assign(box.style, {left: s0[0] + "px", top: s0[1] + "px", width: 0, height: 0}); box.hidden = false; });
   sel.addEventListener("pointermove", ev => {

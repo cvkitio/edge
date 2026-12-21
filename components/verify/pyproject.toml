@@ -28,7 +28,7 @@ build-backend = "setuptools.build_meta"
 packages = ["cvkit_verify", "evals"]
 
 [tool.setuptools.package-data]
-cvkit_verify = ["console.html"]
+cvkit_verify = ["console.html", "static/*"]
 evals = ["models.json"]
 
 [tool.pytest.ini_options]

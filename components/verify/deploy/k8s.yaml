@@ -120,11 +120,15 @@ spec:
             - {name: ALERT_WEBHOOK_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: ALERT_WEBHOOK_URL, optional: true}}}
             - {name: FIREBASE_SERVICE_ACCOUNT, valueFrom: {secretKeyRef: {name: cvkit-verify, key: FIREBASE_SERVICE_ACCOUNT, optional: true}}}
             - {name: APP_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: APP_URL, optional: true}}}
+            # event clips fetched from the edges (MP4 + HLS segments), least recently used out first
+            - {name: CVKIT_CLIP_CACHE_DIR, value: /cache}
+            - {name: CVKIT_CLIP_CACHE_MB, value: "2000"}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts:
             - {name: config, mountPath: /etc/cvkit-verify}
             - {name: srv-data, mountPath: /host/srv-data, readOnly: true}
+            - {name: clip-cache, mountPath: /cache}
           resources:
             requests: {cpu: 20m, memory: 64Mi}
             limits: {memory: 384Mi}
@@ -133,6 +137,8 @@ spec:
           configMap: {name: cvkit-verify}
         - name: srv-data
           hostPath: {path: /srv/data, type: Directory}
+        - name: clip-cache      # above CVKIT_CLIP_CACHE_MB, so the cache's own limit acts first
+          emptyDir: {sizeLimit: 2500Mi}
 ---
 # ClusterIP only: reached through `tailscale serve` on nas01 (deploy/README.md), never the LAN.
 apiVersion: v1

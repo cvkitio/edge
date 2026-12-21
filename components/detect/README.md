@@ -143,6 +143,12 @@ local copy while the link is down. See docs/deployment/adding-a-site.md, section
 The reply has `Cvkit-Ts` (when the keyframe arrived) or, with an empty body, `Cvkit-Error`. cvkit-console's
 Cameras tab uses it.
 
+Event clips (`clips.py`, `[clips]`) stay on the box. A camera with a `main_url` records its sub-stream and its
+full-resolution main stream side by side. Each clip is written as a progressive MP4 and as HLS (fragmented MP4
+segments of about 1 s per rendition, `hls.py`, no re-encoding). `edge.clips` lists them, and `edge.clip` serves
+any file of them in 512 KB chunks. The console plays the clip from the sub-stream first and steps up to the main
+stream as the link allows. See docs/api/clip-hls.md for the file layout, the API, and the disk and bandwidth cost.
+
 ## Install on an edge box
 
 For every platform (Pi, Linux Docker, Kubernetes, macOS, Windows) and for camera discovery, see
