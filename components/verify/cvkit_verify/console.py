@@ -13,6 +13,9 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
             link), emd clip storage from each emd-agent's metrics, and free space on nas01's data disk.
             Over ``warn_pct`` of a limit, it alerts the configured sinks (once a day per item).
   Health    leaf links to the hub, and when each camera last produced an event.
+  Clips     an event's clip from its edge box, fetched on demand into a disk cache (clipstore.py): HLS (sub-stream
+            first, main stream as the link allows) at /api/events/<id>/hls/..., the progressive MP4 at .../clip,
+            and the sub-stream of alerted events prefetched. See docs/api/clip-hls.md
   Tags      free-text tags on an event (``tags`` in its review mark), and "This is ..." to name a known subject:
             the box's crop becomes a reference picture in KV ``cvkit_subjects`` (subjects.py), and cvkit-verify
             asks the vision model to recognise that subject from then on. The owner can draw the box on the snapshot
@@ -55,6 +58,7 @@ import os
 import re
 import shutil
 import struct
+import tempfile
 import time
 import tomllib
 import urllib.parse
@@ -68,7 +72,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
+from . import auth as auth_, clipstore, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -115,6 +119,12 @@ class ConsoleConfig:
     hub_nats: str = "nats://cvkit-detect-nats.cvkit-detect:4222"   # its NATS as a detector beside it sees it,
     detect_image: str = sitelib.DEFAULT_IMAGE         # and the cvkit-detect image an edge box runs
     assist_model: str = ""          # plain-English rules: the config's top-level `model` unless set here
+    clip_cache_dir: str = ""        # clip files from the edges (MP4, HLS segments); default $CVKIT_CLIP_CACHE_DIR or
+                                    # <tmp>/cvkit-clip-cache. Must be writable (an emptyDir in k8s)
+    clip_cache_mb: float = 2000     # least recently used clip files go beyond this ($CVKIT_CLIP_CACHE_MB overrides)
+    clip_inflight: int = 4          # chunk requests in flight per clip file (each up to 512 KB)
+    prefetch: bool = True           # fetch the sub-stream segments of alerted / verified-real events in the background
+    prefetch_min_kbps: float = 200  # ... and stop if the edge's link is slower than this
 
 
 def load(path: str) -> ConsoleConfig:
@@ -349,7 +359,15 @@ class Console:
         self.seen: dict[tuple[str, str], dict] = {}     # (site, camera) -> first, last_hb, last_ok, state, edge
         self.seen_dirty: set[tuple[str, str]] = set()
         self.seen_kv = None
-        self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
+        cache_dir = cfg.clip_cache_dir or os.environ.get("CVKIT_CLIP_CACHE_DIR") or \
+            os.path.join(tempfile.gettempdir(), "cvkit-clip-cache")
+        cache_mb = float(os.environ.get("CVKIT_CLIP_CACHE_MB") or cfg.clip_cache_mb)
+        self.clips = clipstore.ClipStore(clipstore.DiskCache(cache_dir, int(cache_mb * 1e6)), self._edge_reply,
+                                         inflight=cfg.clip_inflight)
+        self.clip_metas: OrderedDict[str, dict] = OrderedDict()   # event id -> its clip's metadata from the edge
+        self.prefetching: set[str] = set()
+        self.prefetch_sem = asyncio.Semaphore(2)
+        self.prefetch_log: list[dict] = []    # the last few prefetches, for /api/storage and tests
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
         self.names: dict[str, str] = {}   # "<site>.<camera>" -> friendly name (KV cvkit_cameras)
@@ -580,9 +598,115 @@ class Console:
 
     async def _on_msg(self, m) -> None:
         try:
-            self.index.add(m.subject, json.loads(m.data))
+            doc = json.loads(m.data)
         except ValueError:
-            pass
+            return
+        self.index.add(m.subject, doc)
+        if self.cfg.prefetch and (m.subject.startswith("alerts.") or
+                                  (m.subject.startswith("events.verified.") and doc.get("real") is True)):
+            eid = doc.get("event_id")
+            t = _epoch((self.index.events.get(eid) or {}).get("ts"))
+            if eid in self.index.events and t and time.time() - t < 600:   # live, not the replay at start
+                self.prefetch(eid)
+
+    # -- clips ---------------------------------------------------------------------
+    async def _edge_reply(self, subject: str, body: dict, timeout: float):
+        return await self.nc.request(subject, json.dumps(body).encode(), timeout=timeout)
+
+    async def clip_meta(self, eid: str) -> dict:
+        """The metadata of the clip that covers an event (cvkit.clip.v1), asked of its edge box once."""
+        if eid in self.clip_metas:
+            self.clip_metas.move_to_end(eid)
+            return self.clip_metas[eid]
+        d = self.index.events.get(eid)
+        if not d:
+            raise web.HTTPNotFound(text="unknown event")
+        site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
+        if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+            raise web.HTTPNotFound(text="no clip for this event")
+        try:
+            m = await self._edge_reply(f"edge.clips.{site}.{cam}", {"since": t - 300}, 6)
+        except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+            raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+        if (m.headers or {}).get("Cvkit-Error"):
+            raise web.HTTPNotFound(text=m.headers["Cvkit-Error"])
+        try:
+            clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
+        except (ValueError, AttributeError, TypeError):
+            clip = None
+        if clip is None:
+            raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
+        clip["_site"], clip["_camera"] = site, cam
+        self.clip_metas[eid] = clip
+        while len(self.clip_metas) > 2000:
+            self.clip_metas.popitem(last=False)
+        return clip
+
+    async def clip_file(self, eid: str, rel: str, stream: bool = False):
+        """A clip file through the cache: rel is "" for the progressive MP4, else "<rendition>/<name>" of its HLS.
+        Returns the cached path, or with stream=True an async iterator of (total, bytes)."""
+        meta = await self.clip_meta(eid)
+        site, cam = meta["_site"], meta["_camera"]
+        file = str(meta.get("file", "")) if not rel else f"{(meta.get('hls') or {}).get('dir', '')}/{rel}"
+        key, subject = f"{site}/{cam}/{file}", f"edge.clip.{site}.{cam}"
+        if stream:
+            return self.clips.stream(key, subject, file)
+        try:
+            return await self.clips.get(key, subject, file)
+        except clipstore.EdgeError as ex:
+            raise web.HTTPNotFound(text=f"the edge box: {ex}") from None
+        except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+            raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+
+    def prefetch(self, eid: str) -> None:
+        if eid in self.prefetching:
+            return
+        self.prefetching.add(eid)
+        t = asyncio.ensure_future(self._prefetch(eid))
+        t.add_done_callback(lambda _: self.prefetching.discard(eid))
+
+    async def _prefetch(self, eid: str, wait_s: float = 20, give_up_s: float = 300) -> None:
+        """An alerted event's lowest rendition into the cache, so it plays at once when someone opens it. The clip
+        is written up to post_s after the event ends, so this asks again every wait_s until it's there."""
+        t0, rec = time.monotonic(), {"event": eid, "files": 0, "bytes": 0, "outcome": ""}
+        while True:
+            try:
+                meta = await self.clip_meta(eid)
+                break
+            except web.HTTPNotFound:
+                if time.monotonic() - t0 > give_up_s:
+                    rec["outcome"] = "no clip"
+                    return self._prefetched(rec)
+            except Exception as ex:  # noqa: BLE001  edge offline: try again later
+                if time.monotonic() - t0 > give_up_s:
+                    rec["outcome"] = type(ex).__name__
+                    return self._prefetched(rec)
+            await asyncio.sleep(wait_s)
+        rends = clipstore.renditions(meta)
+        if not rends:
+            rec["outcome"] = "no HLS (older edge)"
+            return self._prefetched(rec)
+        r = rends[0]
+        async with self.prefetch_sem:
+            for name in ["init.mp4"] + [s["name"] for s in r["segments"]]:
+                started = time.monotonic()
+                try:
+                    path = await self.clip_file(eid, f"{r['name']}/{name}")
+                except Exception as ex:  # noqa: BLE001
+                    rec["outcome"] = f"stopped: {getattr(ex, 'text', '') or type(ex).__name__}"
+                    return self._prefetched(rec)
+                size, took = os.path.getsize(path), time.monotonic() - started
+                rec["files"] += 1
+                rec["bytes"] += size
+                if name != "init.mp4" and size > 50_000 and took > 0.05 and size * 8 / took / 1000 < self.cfg.prefetch_min_kbps:
+                    rec["outcome"] = f"stopped: slow link ({size * 8 / took / 1000:.0f} kbit/s)"
+                    return self._prefetched(rec)
+        rec["outcome"] = "done"
+        self._prefetched(rec)
+
+    def _prefetched(self, rec: dict) -> None:
+        self.prefetch_log = (self.prefetch_log + [{**rec, "at": time.time()}])[-50:]
+        log.info("prefetch %s: %s (%d files, %.1f MB)", rec["event"], rec["outcome"], rec["files"], rec["bytes"] / 1e6)
 
     async def load_reviews(self) -> None:
         try:
@@ -1087,6 +1211,18 @@ class Console:
                                 headers={"Cache-Control": "no-cache", "X-Frame-Options": "DENY",
                                          "Referrer-Policy": "no-referrer"})
 
+        STATIC = {"hls-1.7.5.light.min.js": "text/javascript"}   # vendored, see static/README.md
+
+        @r.get("/static/{name}")
+        async def static(req):
+            """Vendored browser files (versioned names, so they can be cached for good)."""
+            name = req.match_info["name"]
+            if name not in STATIC:
+                raise web.HTTPNotFound()
+            return web.Response(body=resources.files("cvkit_verify").joinpath("static", name).read_bytes(),
+                                content_type=STATIC[name],
+                                headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
         @r.get("/api/me")
         async def me(req):
             """What this console lets its user do, and where its events come from (the page adapts to it)."""
@@ -1179,64 +1315,105 @@ class Console:
             d["name"] = names.label(self.names, site, cam)
             return web.json_response(d)
 
-        async def clip_for(eid: str) -> tuple[bytes, dict]:
-            """The MP4 clip that covers an event and its metadata, fetched from its edge box in chunks (a few cached)."""
-            if eid in self.clip_cache:
-                self.clip_cache.move_to_end(eid)
-                return self.clip_cache[eid]
-            d = self.index.events.get(eid)
-            if not d:
-                raise web.HTTPNotFound(text="unknown event")
-            site, cam, t = d.get("site", ""), d.get("camera", ""), _epoch(d.get("ts")) or 0
-            try:
-                m = await edge_request(f"edge.clips.{site}.{cam}", {"since": t - 300})
-                clip = next((c for c in json.loads(m.data) if eid in c.get("events", [])), None)
-                if clip is None:
-                    raise web.HTTPNotFound(text="no clip for this event (recorded before clips existed, still being written, or already deleted)")
-                chunks, off = [], 0
-                while True:
-                    m = await edge_request(f"edge.clip.{site}.{cam}", {"file": clip["file"], "offset": off}, timeout=15)
-                    chunks.append(m.data)
-                    off += len(m.data)
-                    if not m.data or off >= int((m.headers or {}).get("Cvkit-Total", 0)):
-                        break
-            except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
-                raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
-            self.clip_cache[eid] = (b"".join(chunks), clip)
-            while len(self.clip_cache) > 8:
-                self.clip_cache.popitem(last=False)
-            return self.clip_cache[eid]
+        def clip_headers(meta: dict) -> dict:
+            return {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
+                    "X-Clip-Start": str(meta.get("start", "")), "X-Clip-Source": str(meta.get("source", ""))}
 
         @r.get("/api/events/{eid}/clip")
         async def event_clip(req):
-            """The clip, with HTTP range requests so the browser can seek anywhere in it (Safari needs them to play)."""
-            data, meta = await clip_for(req.match_info["eid"])
-            n = len(data)
-            hdr = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes",
-                   "X-Clip-Start": str(meta.get("start", "")), "X-Clip-Source": str(meta.get("source", ""))}
-            m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", "").strip())
-            if not m or (not m.group(1) and not m.group(2)):
-                return web.Response(body=data, content_type="video/mp4", headers=hdr)
-            if m.group(1):
-                a, b = int(m.group(1)), int(m.group(2)) if m.group(2) else n - 1
-            else:                                   # bytes=-N: the last N bytes
-                a, b = max(0, n - int(m.group(2))), n - 1
-            b = min(b, n - 1)
-            if a > b or a >= n:
-                return web.Response(status=416, headers={**hdr, "Content-Range": f"bytes */{n}"})
-            return web.Response(status=206, body=data[a:b + 1], content_type="video/mp4",
-                                headers={**hdr, "Content-Range": f"bytes {a}-{b}/{n}"})
+            """The progressive MP4, with HTTP range requests so the browser can seek anywhere in it (Safari needs
+            them to play). Not cached yet and asked from the start: the bytes stream through as they arrive."""
+            eid = req.match_info["eid"]
+            meta = await self.clip_meta(eid)
+            hdr = clip_headers(meta)
+            rng = req.headers.get("Range", "").strip()
+            key = f"{meta['_site']}/{meta['_camera']}/{meta.get('file', '')}"
+            if self.clips.cache.get(key) is None and rng in ("", "bytes=0-"):
+                it = await self.clip_file(eid, "", stream=True)
+                resp = None
+                try:
+                    async for total, data in it:
+                        if resp is None:
+                            resp = web.StreamResponse(status=206 if rng else 200, headers={
+                                **hdr, "Content-Type": "video/mp4", "Content-Length": str(total),
+                                **({"Content-Range": f"bytes 0-{total - 1}/{total}"} if rng else {})})
+                            await resp.prepare(req)
+                        await resp.write(data)
+                except clipstore.EdgeError as ex:
+                    if resp is None:
+                        raise web.HTTPNotFound(text=f"the edge box: {ex}") from None
+                    raise   # headers are out: drop the connection, the browser retries with a Range
+                except (asyncio.TimeoutError, nats.errors.NoRespondersError, nats.errors.TimeoutError):
+                    if resp is None:
+                        raise web.HTTPGatewayTimeout(text="the edge box didn't answer") from None
+                    raise
+                await resp.write_eof()
+                return resp
+            path = await self.clip_file(eid, "")
+            return web.FileResponse(path, headers={**hdr, "Content-Type": "video/mp4"})
 
         @r.get("/api/events/{eid}/clip/frames")
         async def clip_frames(req):
             """Every frame's time in the clip (and which are keyframes), for frame-accurate stepping."""
-            data, meta = await clip_for(req.match_info["eid"])
+            eid = req.match_info["eid"]
+            meta = await self.clip_meta(eid)
+            path = await self.clip_file(eid, "")
             try:
-                f = mp4frames.frames(data)
+                with open(path, "rb") as fh:
+                    f = mp4frames.frames(fh.read())
             except (ValueError, struct.error, IndexError, TypeError) as ex:
                 raise web.HTTPUnprocessableEntity(text=f"couldn't read the clip's frame table: {ex}") from None
             return web.json_response({"start": meta.get("start"), "end": meta.get("end"), "source": meta.get("source"),
                                       "times": f["times"], "keys": f["keys"]})
+
+        async def hls_renditions(eid: str) -> tuple[dict, list[dict]]:
+            meta = await self.clip_meta(eid)
+            rends = clipstore.renditions(meta)
+            if not rends:
+                raise web.HTTPNotFound(text="this clip has no HLS (the edge box runs older software): use the clip",
+                                       headers={"X-Clip-Fallback": "clip"})
+            return meta, rends
+
+        @r.get("/api/events/{eid}/hls")
+        async def event_hls(req):
+            """What the player needs before it starts: the renditions (lowest first) and where the clip starts.
+            404 with X-Clip-Fallback: clip when the edge box only writes the progressive MP4."""
+            meta, rends = await hls_renditions(req.match_info["eid"])
+            top = rends[-1]["name"]
+            return web.json_response({
+                "master": "hls/master.m3u8", "start": (meta.get("hls") or {}).get("origin"), "mp4_start": meta.get("start"),
+                "source": meta.get("source"), "events": meta.get("events", []),
+                "renditions": [{"name": r["name"], "label": clipstore.label(r, r["name"] == top), "width": r["width"],
+                                "height": r["height"], "bandwidth": r.get("bandwidth"), "codecs": r.get("codecs"),
+                                "fps": r.get("fps"), "start": r.get("start"), "duration": r.get("duration"),
+                                "playlist": f"hls/{r['name']}/index.m3u8"} for r in rends]},
+                headers={"Cache-Control": "no-store"})
+
+        M3U8 = "application/vnd.apple.mpegurl"
+
+        @r.get("/api/events/{eid}/hls/master.m3u8")
+        async def hls_master(req):
+            _, rends = await hls_renditions(req.match_info["eid"])
+            return web.Response(text=clipstore.master_playlist(rends), content_type=M3U8,
+                                headers={"Cache-Control": "private, max-age=300"})
+
+        @r.get("/api/events/{eid}/hls/{rendition}/{name}")
+        async def hls_file(req):
+            """A rendition's playlist (made here), or its init segment or a media segment (from the edge, cached)."""
+            eid, rn, name = req.match_info["eid"], req.match_info["rendition"], req.match_info["name"]
+            _, rends = await hls_renditions(eid)
+            r = next((x for x in rends if x["name"] == rn), None)
+            if r is None:
+                raise web.HTTPNotFound(text="no such rendition")
+            if name == "index.m3u8":
+                return web.Response(text=clipstore.media_playlist(r), content_type=M3U8,
+                                    headers={"Cache-Control": "private, max-age=300"})
+            if name != "init.mp4" and name not in {s["name"] for s in r["segments"]}:
+                raise web.HTTPNotFound(text="no such segment")
+            path = await self.clip_file(eid, f"{rn}/{name}")
+            return web.FileResponse(path, headers={
+                "Content-Type": "video/mp4" if name == "init.mp4" else "video/iso.segment",
+                "Cache-Control": "private, max-age=86400"})
 
         @r.post("/api/superres")
         async def superres_any(req):

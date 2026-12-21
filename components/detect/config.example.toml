@@ -58,6 +58,16 @@ enabled = true
 long_s = 4.0           # longer than a branch's sway period
 travel_eff = 0.6
 
+[clips]
+# dir = "/var/lib/cvkit/clips"
+# pre_s = 8.0                 # seconds before the event (from a keyframe)
+# post_s = 8.0                # seconds after the last event in the clip ends
+# max_s = 120.0
+# max_total_mb = 4000         # oldest clips go first; counts the MP4 and the HLS of every rendition
+# renditions = "auto"         # auto/both: sub-stream + main stream (cameras with main_url) | sub | main
+# hls = true                  # HLS segments next to the MP4, for adaptive playback (docs/api/clip-hls.md)
+# segment_s = 1.0             # HLS segment length: whole GOPs, cut at the first keyframe after this
+
 [snapshot]
 width = 960
 quality = 80
@@ -77,5 +87,7 @@ fps = 10
 # url = "rtsp://viewer:PASSWORD@192.168.1.60:554/Streaming/Channels/102"
 # site = "shed"       # optional: this camera belongs to another site served by the same box
 # fps = 10
+# main_url = "rtsp://viewer:PASSWORD@192.168.1.60:554/Streaming/Channels/101"   # full resolution, clips only
+# main_codec = "auto"           # codec of main_url; default: same as codec
 # codec = "h265"                # h264 (default), h265, or auto (ask the camera at startup): what the stream carries
 # gate = { floor_min_bytes = 200 }   # per-camera override of [gate]

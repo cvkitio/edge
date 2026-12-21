@@ -65,6 +65,7 @@ class FakeMsg:
 
 
 CLIP = {"mp4": b"", "start": 0.0}   # a real 3 s clip for event e2 when ffmpeg is installed (see make_clip)
+HLS = {"files": {}, "meta": None}    # event e1's clip as HLS (360p + 720p) and its MP4, from make_hls
 
 
 def make_clip(start: float) -> bytes:
@@ -82,8 +83,50 @@ def make_clip(start: float) -> bytes:
         return open(out, "rb").read()
 
 
+def make_hls(start: float) -> None:
+    """Event e1's clip as a newer edge writes it: two fMP4 renditions with playlists, and the progressive MP4."""
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("ffmpeg"):
+        return
+    files, rends = {}, []
+    with tempfile.TemporaryDirectory() as d:
+        for name, size in (("sub", "640x360"), ("main", "1280x720")):
+            os.makedirs(os.path.join(d, name))
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10", "-t", "3",
+                            "-c:v", "libx264", "-g", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-f", "hls", "-hls_time", "1",
+                            "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+                            "-hls_segment_filename", os.path.join(d, name, "seg%05d.m4s"), os.path.join(d, name, "index.m3u8")],
+                           check=True)
+            pl = open(os.path.join(d, name, "index.m3u8")).read()
+            segs, t = [], start
+            for dur, seg in re.findall(r"#EXTINF:([\d.]+),\s*\n(seg\d+\.m4s)", pl):
+                segs.append({"name": seg, "duration": float(dur), "start": t,
+                             "bytes": os.path.getsize(os.path.join(d, name, seg))})
+                t += float(dur)
+            for f in os.listdir(os.path.join(d, name)):
+                files[f"home/tapo-parking/c.hls/{name}/{f}"] = open(os.path.join(d, name, f), "rb").read()
+            w, h = map(int, size.split("x"))
+            rends.append({"name": name, "codec": "h264", "codecs": "avc1.64001f", "width": w, "height": h, "fps": 10.0,
+                          "bandwidth": 300_000 * (1 + 3 * (name == "main")), "average_bandwidth": 200_000, "start": start,
+                          "duration": 3.0, "segments": segs})
+        mp4 = os.path.join(d, "c.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=10", "-t", "3",
+                        "-c:v", "libx264", "-g", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4],
+                       check=True)
+        files["home/tapo-parking/c.mp4"] = open(mp4, "rb").read()
+    HLS["files"] = files
+    HLS["meta"] = {"file": "home/tapo-parking/c.mp4", "events": ["e1"], "start": start, "end": start + 3,
+                   "source": "main", "hls": {"dir": "home/tapo-parking/c.hls", "origin": start, "renditions": rends}}
+
+
 class FakeNC:
     is_connected = True
+
+    def __init__(self):
+        self.asked = []
 
     async def request(self, subject, payload, timeout=5):
         if subject.startswith("edge.debug."):
@@ -97,10 +140,17 @@ class FakeNC:
                 {"t": now - 25, "kind": "event", "action": "start", "event_id": "e1", "label": "person", "confidence": 0.81},
                 {"t": now - 10, "kind": "clip", "file": "home/cam/x.mp4", "seconds": 16.2, "events": ["e1"]}]}).encode())
         if subject.startswith("edge.clips."):
+            if HLS["meta"] and ".tapo-parking" in subject:
+                return FakeMsg(json.dumps([HLS["meta"]]).encode())
             if CLIP["mp4"] and ".hik-2386" in subject:
                 return FakeMsg(json.dumps([{"file": "home/hik-2386/x.mp4", "events": ["e2"], "start": CLIP["start"],
                                             "end": CLIP["start"] + 3, "source": "sub"}]).encode())
             return FakeMsg(b"[]")
+        if subject.startswith("edge.clip.") and json.loads(payload)["file"] in HLS["files"]:
+            body = json.loads(payload)
+            data = HLS["files"][body["file"]]
+            self.asked.append(body["file"])
+            return FakeMsg(data[body["offset"]:body["offset"] + 64_000], {"Cvkit-Total": str(len(data))})
         if subject.startswith("edge.clip.") and CLIP["mp4"]:
             off = json.loads(payload)["offset"]
             return FakeMsg(CLIP["mp4"][off:off + 64_000], {"Cvkit-Total": str(len(CLIP["mp4"]))})
@@ -110,8 +160,9 @@ class FakeNC:
 
 
 def make_console(**cfg):
+    import tempfile
     from cvkit_verify.console import Console, ConsoleConfig
-    c = Console(ConsoleConfig(**cfg))
+    c = Console(ConsoleConfig(clip_cache_dir=tempfile.mkdtemp(prefix="cvkit-ui-clips-"), **cfg))
     c.nc, c.vkv, c.names_kv, c.push_kv, c.kv = FakeNC(), FakeKV(), FakeKV(), FakeKV(), FakeKV()
     c.names = {"home.tapo-parking": "Parking area"}
 
@@ -131,6 +182,8 @@ def make_console(**cfg):
                  "cameras": {"hik-2386": {"state": "playing", "fps": 10.0}}})
     if not CLIP["mp4"]:
         CLIP.update(mp4=make_clip(now - 121.5), start=now - 121.5)       # event e2 is 1.5 s into it
+    if HLS["meta"] is None:
+        make_hls(now - 61.5)                                             # event e1 is 1.5 s into it
     for i, (cam, label, real, status) in enumerate([("tapo-parking", "car", True, "verified"),
                                                     ("hik-2386", "person", True, "verified"),
                                                     ("tapo-parking", "truck", False, "verified"),
@@ -600,6 +653,48 @@ def test_clip_player_steps_frames_jogs_and_zooms_a_region(server, page):
     r = page.evaluate("""async () => { const r = await fetch('api/events/e2/clip', {headers: {Range: 'bytes=100-199'}});
       return [r.status, r.headers.get('Content-Range'), (await r.arrayBuffer()).byteLength]; }""")
     assert r[0] == 206 and r[1].startswith("bytes 100-199/") and r[2] == 100   # seekable: the browser can fetch any part
+
+
+@pytest.mark.parametrize("player", ["native", "hls.js"])
+def test_clip_plays_as_hls_with_a_quality_choice_then_steps_frames_from_the_mp4(server, page, player):
+    if not HLS["meta"]:
+        pytest.skip("needs ffmpeg to make a test clip")
+    import tempfile
+    from cvkit_verify import clipstore
+    c, url = server
+    c.nc.asked.clear()
+    c.clips.cache = clipstore.DiskCache(tempfile.mkdtemp(prefix="cvkit-ui-clips-"), 10**9)   # cold, as for a new clip
+    if player == "hls.js":    # a browser without native HLS (Chrome before it had it, Firefox): the vendored hls.js
+        page.add_init_script("""(() => { const can = HTMLMediaElement.prototype.canPlayType;
+          HTMLMediaElement.prototype.canPlayType = function (t) { return /mpegurl/i.test(t) ? "" : can.call(this, t); }; })()""")
+    elif not page.evaluate("document.createElement('video').canPlayType('application/vnd.apple.mpegurl')"):
+        pytest.skip("this browser has no native HLS")
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator('.ev[data-id="e1"]').click()                           # e1's clip has HLS
+    page.wait_for_selector("#dlg[open]")
+    page.click("#d-clip")
+    page.wait_for_selector("#p-q:not([hidden])")
+    assert page.locator("#p-q option").all_inner_texts()[:1] == ["Auto"] or \
+        page.locator("#p-q option").all_inner_texts()[0].startswith("Auto")
+    assert page.locator("#p-q option").all_inner_texts()[1:] == ["360p", "720p (full)"]
+    if page.evaluate("!(window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.64001f\"'))"):
+        pytest.skip("this Chromium build can't play H.264 through MSE")
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2", timeout=20000)
+    src = page.evaluate("document.querySelector('#d-video').currentSrc")
+    if player == "hls.js":
+        assert page.evaluate("!!window.Hls") and src.startswith("blob:")    # loaded on first use, plays through MSE
+    else:
+        assert src.endswith("/api/events/e1/hls/master.m3u8")
+    assert any(f.endswith("sub/seg00000.m4s") for f in c.nc.asked)       # started on the sub-stream
+    assert not any(f.endswith(".mp4") and "/c.hls/" not in f for f in c.nc.asked)   # not the whole MP4
+    page.select_option("#p-q", "1")                                       # Full
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2")
+    page.wait_for_function("document.querySelector('#d-video').videoHeight === 720", timeout=20000)
+    page.click("#p-ffwd")                                                 # a frame step switches to the MP4
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('/30')", timeout=20000)
+    assert page.locator("#p-q").is_hidden()
+    assert page.locator("#p-track .ev").count() == 1
 
 
 def test_a_drag_that_ends_on_the_backdrop_does_not_close_the_dialog(server, page):

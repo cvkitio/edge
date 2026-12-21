@@ -362,10 +362,11 @@ class CameraPipeline:
         self.clips: ClipRecorder | None = None
         self.main: Gst.Pipeline | None = None
         self._main_last = 0.0    # when the full-resolution stream last delivered a frame
+        # the full-resolution stream feeds its own clip buffer next to the sub-stream's ([clips] renditions)
+        self._want_main = bool(cfg.clips.enabled and not cam.is_file and cam.main_url and cfg.clips.renditions != "sub")
         if cfg.clips.enabled and not cam.is_file:
-            codec = (cam.main_codec or cam.codec) if cam.main_url else cam.codec
-            self.clips = ClipRecorder(cfg.clips, cam.site, cam.name, codec, on_done=self._clip_done)
-            self.clips.source = "main" if cam.main_url else "sub"
+            codecs = {"sub": cam.codec, **({"main": cam.main_codec or cam.codec} if self._want_main else {})}
+            self.clips = ClipRecorder(cfg.clips, cam.site, cam.name, codecs, on_done=self._clip_done)
         self._waiting = False
         self._best: dict[str, np.ndarray] = {}   # event id -> frame at its best confidence so far
         self.lock = threading.Lock()
@@ -400,7 +401,7 @@ class CameraPipeline:
         self.ingest = Gst.parse_launch(ingest_description(self.cam))
         self.ingest.get_by_name("ingest").connect("new-sample", self._on_au)
         self._gop, self._need_key = [], True
-        if self.cam.main_url and self.clips is not None and self.clips.source == "main":
+        if self._want_main and self.clips is not None:   # every rebuild retries a main stream that failed
             self.main = Gst.parse_launch(main_description(self.cam))
             self.main.get_by_name("main").connect("new-sample", self._on_main_au)
         self.gate = MotionGate(self.gcfg)  # re-learn the baseline after a reconnect
@@ -465,14 +466,6 @@ class CameraPipeline:
         """Poll the ingest bus from asyncio (no GLib main loop needed). Returns True on clean EOS."""
         bus = self.ingest.get_bus()
         want = Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.WARNING
-        if self.clips is not None and self.cam.main_url and self.clips.source == "sub":
-            # a fresh rebuild retries the full-resolution stream
-            codec = self.cam.main_codec or self.cam.codec
-            self.clips = ClipRecorder(self.cfg.clips, self.cam.site, self.cam.name, codec, on_done=self._clip_done)
-            self.clips.source = "main"
-            self.main = Gst.parse_launch(main_description(self.cam))
-            self.main.get_by_name("main").connect("new-sample", self._on_main_au)
-            self.main.set_state(Gst.State.PLAYING)
         self._main_last = time.time() if self.main is not None else 0.0
         last_frames, stall_since = -1, time.monotonic()
         while not self._stopping:
@@ -540,10 +533,10 @@ class CameraPipeline:
             au = bytes(info.data)
         finally:
             buf.unmap(info)
-        if self.clips and self.clips.source == "sub":
-            self.clips.feed(now, au, key)
-        elif self.clips and now - self._main_last > 20 and self._main_last:
-            self._main_failed("full-resolution stream silent for 20 s")
+        if self.clips:
+            self.clips.feed(now, au, key, "sub")
+            if self.main is not None and self._main_last and now - self._main_last > 20:
+                self._main_failed("full-resolution stream silent for 20 s")
         if key:
             self._gop = [(au, True)]
             self._key = (au, now)
@@ -633,19 +626,18 @@ class CameraPipeline:
             buf.unmap(info)
         self._main_last = time.time()
         clips = self.clips
-        if clips is not None and clips.source == "main":
-            clips.feed(self._main_last, au, not buf.has_flags(Gst.BufferFlags.DELTA_UNIT))
+        if clips is not None and self.main is not None:
+            clips.feed(self._main_last, au, not buf.has_flags(Gst.BufferFlags.DELTA_UNIT), "main")
         return Gst.FlowReturn.OK
 
     def _main_failed(self, why: str) -> None:
-        """Fall back to sub-stream clips until the next rebuild (one clip never mixes the two streams)."""
-        if self.clips is None or self.clips.source != "main":
+        """Clips carry the sub-stream only until the next rebuild retries the main stream. The clip being recorded
+        keeps the main frames it has; they are written only if they cover most of it (clips.pick)."""
+        if self.clips is None or self.main is None:
             return
         log.warning("%s: %s; clips use the sub-stream for now", self.cam.name, why)
         self.debug.add(time.time(), "clip", file="", seconds=0, events=[], note=f"full-resolution stream: {why}")
-        self.clips.flush()
-        self.clips = ClipRecorder(self.cfg.clips, self.cam.site, self.cam.name, self.cam.codec, on_done=self._clip_done)
-        self.clips.source = "sub"
+        self.clips.drop("main")
         main, self.main = self.main, None
         if main is not None:
             main.set_state(Gst.State.NULL)
