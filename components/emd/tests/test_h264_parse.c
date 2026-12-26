@@ -8,6 +8,11 @@
  *  - Slice header parsing for various slice types.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "emd/h264_parse.h"
 
@@ -188,7 +193,7 @@ static void test_slice_hdr_idr(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_golomb_ue_zero),
         cmocka_unit_test(test_golomb_ue_one),
         cmocka_unit_test(test_golomb_ue_two),
