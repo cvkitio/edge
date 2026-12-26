@@ -1621,7 +1621,7 @@ class Console:
             return out
 
         def public(k: str, d: dict) -> dict:
-            return {"id": k, **{x: d.get(x) for x in ("platform", "name", "added", "last_seen")}}
+            return {"id": k, **{x: d.get(x) for x in ("platform", "name", "added", "last_seen", "prefs")}}
 
         @r.get("/api/devices")
         async def list_devices(_):
@@ -1639,8 +1639,43 @@ class Console:
             old = (await devices()).get(k, {})
             d = {"token": token, "platform": str(body.get("platform", ""))[:20], "name": str(body.get("name", ""))[:60],
                  "added": old.get("added", now), "last_seen": now}
+            prefs = body["prefs"] if "prefs" in body else old.get("prefs")   # re-registering keeps the settings
+            if prefs is not None:
+                try:
+                    d["prefs"] = fcm.parse_prefs(prefs)
+                except ValueError as ex:
+                    raise web.HTTPBadRequest(text=str(ex)) from None
             await self.push_kv.put(k, json.dumps(d).encode())
             log.info("device registered: %s %s", d["platform"], d["name"] or k[:8])
+            return web.json_response(public(k, d))
+
+        @r.get("/api/devices/{key}")
+        async def get_device(req):
+            """One device and its notification settings (the app asks with sha1 of its own token)."""
+            k = req.match_info["key"]
+            d = (await devices()).get(k) if re.fullmatch(r"[0-9a-f]{40}", k) else None
+            if d is None:
+                raise web.HTTPNotFound(text="this device isn't registered here")
+            return web.json_response(public(k, d))
+
+        @r.put("/api/devices/{key}/prefs")
+        async def put_prefs(req):
+            """What this device wants to be notified about (fcm.parse_prefs); null clears it (every alert)."""
+            k = req.match_info["key"]
+            d = (await devices()).get(k) if re.fullmatch(r"[0-9a-f]{40}", k) else None
+            if d is None:
+                raise web.HTTPNotFound(text="this device isn't registered here")
+            body = await req.json() if req.can_read_body else None
+            try:
+                prefs = None if body is None else fcm.parse_prefs(body)
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            if prefs is None:
+                d.pop("prefs", None)
+            else:
+                d["prefs"] = prefs
+            await self.push_kv.put(k, json.dumps(d).encode())
+            log.info("device %s: notification settings %s", d.get("name") or k[:8], "cleared" if prefs is None else "saved")
             return web.json_response(public(k, d))
 
         @r.delete("/api/devices/{key}")
