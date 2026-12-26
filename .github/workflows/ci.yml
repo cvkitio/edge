@@ -18,6 +18,7 @@ jobs:
       with:
         go-version: '1.23.0'
         cache: true
+        cache-dependency-path: components/*/go.sum
 
     - name: Install C dependencies
       run: |
@@ -34,6 +35,6 @@ jobs:
       run: |
         # Only run if golangci-lint is available, or we can install it
         # For now, let's just run go fmt check
-        cd components/autotune && go fmt ./...
-        cd components/postprocess && go fmt ./...
-        cd components/emd && go fmt ./...
+        for d in components/autotune components/postprocess components/emd; do
+          (cd "$d" && go fmt ./...)
+        done

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Linux container image, linux/amd64 and linux/arm64 (arm64 built and tested under QEMU on the build host).
-#   release/targets/docker.sh build|test|all
+#   release/targets/docker.sh build|test|all|push
 # Artefacts: cvkit-detect-<version>-docker-<arch>.tar.gz (`docker load -i`), plus compose.yaml.
-# Nothing is pushed to any registry.
+# Nothing is pushed unless asked: `push` (or PUSH=1 with all) sends the tested images to GitHub Container Registry
+# as ghcr.io/cvkitio/cvkit-detect:<version>-<arch> plus a multi-arch :<version> (and :latest with LATEST=1).
+# Needs `docker login ghcr.io` with a token that has write:packages.
 set -euo pipefail
 . "$(dirname "$0")/../lib.sh"
 ARCHES="${ARCHES:-amd64 arm64}"
@@ -40,4 +42,22 @@ test() {
   done
 }
 
-case "${1:-all}" in build) build;; test) test;; all) build; test;; *) echo "usage: $0 build|test|all"; exit 2;; esac
+push() {
+  local repo="${IMAGE_REPO:-ghcr.io/cvkitio/cvkit-detect}" refs=()
+  for a in $ARCHES; do
+    docker image inspect "$TAG-$a" >/dev/null || { echo "no $TAG-$a: build and test first" >&2; exit 1; }
+    say "docker: push $repo:$VERSION-$a"
+    docker tag "$TAG-$a" "$repo:$VERSION-$a"
+    docker push -q "$repo:$VERSION-$a"
+    refs+=("$repo:$VERSION-$a")
+  done
+  docker buildx imagetools create -t "$repo:$VERSION" "${refs[@]}"
+  if [ "${LATEST:-0}" = 1 ]; then docker buildx imagetools create -t "$repo:latest" "${refs[@]}"; fi
+  docker buildx imagetools inspect "$repo:$VERSION" | head -12
+}
+
+case "${1:-all}" in
+  build) build;; test) test;; push) push;;
+  all) build; test; if [ "${PUSH:-0}" = 1 ]; then push; fi;;
+  *) echo "usage: $0 build|test|all|push"; exit 2;;
+esac

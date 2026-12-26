@@ -1,0 +1,15 @@
+# cvkit-console for the multi-site test: owner role, against the hub's NATS. No cvkit-verify here, so events are
+# the detectors' own (state "Detected"). site-b is added from the Admin tab (KV cvkit_sites) by run.sh.
+nats_url = "nats://hub:4222"
+tz = "UTC"
+
+[console]
+listen = "0.0.0.0:8080"
+nats_monitor = "http://hub:8222"
+nats_label = "test hub"
+detect_stream = "DETECT"
+verified_stream = ""
+sites = ["site-a"]
+hub_leaf = "hub:7422"
+hub_nats = "nats://hub:4222"
+app_dir = "/nonexistent"

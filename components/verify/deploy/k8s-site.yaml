@@ -17,8 +17,13 @@
 #       nats_label = "edge box"
 #       detect_stream = "EDGE_DETECT"  # Tier 1 events and snapshots
 #       verified_stream = "VERIFIED"   # absent until cvkit-verify runs: events come from EDGE_DETECT meanwhile
-#       role = "reviewer"              # site staff: view, and mark events correct / false alarm; nothing else
+#       role = "reviewer"              # without a login (no header): view and mark events; nothing else
 #       sites = ["<site>"]             # only this site's cameras
+#
+#       [auth]
+#       mode = "basic"                 # the shared login below is the site's admin: owner, Admin tab included
+#                                      # (basic_role = "reviewer" to make it review-only, as before). Sign-in with
+#                                      # Google / Microsoft instead: mode = "oidc", see docs/deployment/adding-a-site.md
 #
 #   site.env       KUBE_CONTEXT, NAMESPACE, LOGIN_USER, and optionally MATCH (the Traefik rule, default every
 #                  host and path on the web entry point), REGISTRY (what the node pulls from, default localhost:32000)
@@ -52,6 +57,10 @@ spec:
           image: REGISTRY/cvkit-verify:IMAGE_TAG
           imagePullPolicy: Always
           command: ["cvkit-console", "-c", "/etc/cvkit-verify/config.toml"]
+          # sign-in ([auth] mode = "oidc"): CVKIT_SESSION_SECRET and the client secrets, see docs/deployment/adding-a-site.md
+          envFrom: [{secretRef: {name: cvkit-console-auth, optional: true}}]
+          env:   # plain-English watch rules (Watch rules tab, owner only); without it that box says it needs a key
+            - {name: OPENROUTER_API_KEY, valueFrom: {secretKeyRef: {name: cvkit-verify, key: OPENROUTER_API_KEY, optional: true}}}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]
@@ -112,6 +121,7 @@ spec:
     secret: cvkit-site-console-auth
     realm: cvkit
     removeHeader: true
+    headerField: X-WebAuth-User     # the login, for [auth] mode = "basic" (owner unless [auth.users] says otherwise)
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware

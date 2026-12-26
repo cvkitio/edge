@@ -2,6 +2,11 @@
  * test_h265_depay.c — Unit tests for RFC 7798 H.265 RTP depacketizer.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "emd/h265_depay.h"
 #include "emd/rtp.h"
@@ -179,7 +184,7 @@ static void test_fu_reassembly(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_single_nal),
         cmocka_unit_test(test_ap_two_nals),
         cmocka_unit_test(test_fu_reassembly),

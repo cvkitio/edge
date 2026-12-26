@@ -36,10 +36,26 @@ k create configmap cvkit-demo-detect --from-file=detect.toml="$DEMO/detect.k8s.t
 k create configmap cvkit-demo-console --from-file=config.toml="$DEMO/console.toml" --dry-run=client -o yaml | k apply -f -
 sed -e "s|NAMESPACE|$NS|g" -e "s|DETECT_IMAGE|docker.io/library/cvkit-detect:demo-$TAG|g" \
     -e "s|VERIFY_IMAGE|docker.io/library/cvkit-verify:demo-$TAG|g" demo/k8s.yaml | k apply -f -
+# Public exposure guards (demo/public.yaml): proxy-side method/path filter, limits, headers, NetworkPolicies.
+# The detector may reach only the stream server named in its config.
+stream=$(grep -o -m1 -E 'rtsp://[^/"]+' "$DEMO/detect.k8s.toml" | sed -E 's#rtsp://([^@]*@)?##')
+STREAM_HOST=${stream%%:*}; STREAM_PORT=${stream##*:}; [ "$STREAM_PORT" != "$stream" ] || STREAM_PORT=554
+[[ $STREAM_HOST =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "stream host must be an IPv4 address for the NetworkPolicy: $STREAM_HOST" >&2; exit 1; }
+# Docker DNATs the stream server's published port to its container, and the NetworkPolicy sees that address:
+# allow the container's network too (STREAM_NAT_CIDR, found from the container publishing the port).
+if [ -z "${STREAM_NAT_CIDR:-}" ]; then
+  c=$(docker ps --filter "publish=$STREAM_PORT" --format '{{.Names}}' | head -1)
+  net=$(docker inspect "$c" -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | awk '{print $1}')
+  STREAM_NAT_CIDR=$(docker network inspect "$net" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)
+fi
+[[ ${STREAM_NAT_CIDR:-} =~ ^[0-9.]+/[0-9]+$ ]] || { echo "can't find the stream server's Docker network: set STREAM_NAT_CIDR" >&2; exit 1; }
+sed -e "s|NAMESPACE|$NS|g" -e "s|STREAM_HOST|$STREAM_HOST|g" -e "s|STREAM_PORT|$STREAM_PORT|g" \
+    -e "s|STREAM_NAT_CIDR|$STREAM_NAT_CIDR|g" demo/public.yaml | k apply -f -
 k rollout status deploy/nats --timeout=120s
 for d in cvkit-demo-detect cvkit-demo-console; do
   k rollout restart "deploy/$d" >/dev/null
   k rollout status "deploy/$d" --timeout=180s
 done
 ip=$(k get svc cvkit-demo-console -o jsonpath='{.spec.clusterIP}')
-echo "console: http://$ip (cluster only). Tailnet only:  tailscale serve --bg --https=<port> http://$ip:80"
+echo "console: http://$ip (cluster only), and through traefik at http://<node>/cvkit-demo/ (GET/HEAD only)."
+echo "Public: tailscale funnel --bg --set-path /cvkit-demo http://127.0.0.1:80/cvkit-demo  (see demo/README.md)"

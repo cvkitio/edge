@@ -12,6 +12,7 @@ dependencies = [
     "numpy>=1.26",
     "onnxruntime>=1.18",
     "google-auth>=2.63.3",
+    "pyjwt[crypto]>=2.8,<3",
 ]
 
 [project.scripts]

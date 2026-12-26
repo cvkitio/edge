@@ -1,0 +1,67 @@
+# One-machine test of a two-site cvkit: a hub and a second site linked to it, with no real cameras.
+# Driven by run.sh (it makes the secrets and the test video, and adds site-b from the console's Admin API):
+#
+#   DETECT_IMAGE=cvkit-detect:<tag> components/verify/deploy/multisite-test/run.sh up
+#   components/verify/deploy/multisite-test/run.sh down
+#
+#   streams   mediamtx loops a test clip as rtsp://streams:8554/loop (the "camera" both sites watch)
+#   hub       cvkit-detect for site-a, with the hub's NATS (JetStream domain hub, leaf listener on 7422)
+#   console   cvkit-console against the hub, run from this checkout's source (owner role, Admin tab)
+#   site-b    cvkit-detect with its own NATS (domain site-b), a leaf node of the hub; its detect.toml and
+#             nats.conf are the ones the console's Add site generated (in .work/site-b)
+#   nats      the nats CLI, for the runbook's checks: docker compose run --rm nats nats ...
+name: cvkit-multisite-test
+services:
+  streams:
+    image: bluenviron/mediamtx:1.9.3-ffmpeg
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+      - ./.work/media:/media:ro
+
+  hub:
+    image: ${DETECT_IMAGE:-cvkit-detect:latest}
+    env_file: [./.work/hub.env]                  # NATS_LEAF_PASSWORD (mode 600, made by run.sh)
+    environment:
+      NATS_ARGS: "-c /config/nats.conf"
+    volumes:
+      - ./hub:/config:ro
+      - hub-data:/data
+    ports:
+      - "127.0.0.1:${MONITOR_PORT:-28422}:8222"  # NATS monitor (leafz) for the checks
+      - "127.0.0.1:${LEAF_PORT:-7422}:7422"      # the leaf listener, for an edge box run by hand with --network host
+    depends_on: [streams]
+
+  console:
+    image: ${VERIFY_IMAGE:-cvkit-verify:multisite-test}
+    build: ../..
+    working_dir: /app
+    command: ["python", "-m", "cvkit_verify.console", "-c", "/etc/cvkit-verify/config.toml"]
+    volumes:
+      - ./console.toml:/etc/cvkit-verify/config.toml:ro
+      - ../../cvkit_verify:/app/cvkit_verify:ro  # this checkout's console, not the image's
+    ports:
+      - "127.0.0.1:${CONSOLE_PORT:-28480}:8080"
+    depends_on: [hub]
+
+  site-b:
+    image: ${DETECT_IMAGE:-cvkit-detect:latest}
+    env_file: [./.work/site-b/leaf.env]          # LEAF_URL=nats-leaf://leaf:<password>@hub:7422 (mode 600)
+    environment:
+      NATS_ARGS: "-c /config/nats.conf"
+    volumes:
+      - ./.work/site-b:/config:ro
+      - site-b-data:/data
+    depends_on: [hub, streams]
+    profiles: [site-b]
+
+  nats:
+    image: natsio/nats-box:0.18.1
+    environment:
+      NATS_URL: nats://hub:4222
+    volumes:
+      - ../../../detect/deploy:/deploy:ro
+    profiles: [tools]
+
+volumes:
+  hub-data:
+  site-b-data:
