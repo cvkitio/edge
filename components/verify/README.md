@@ -102,6 +102,37 @@ OPENROUTER_API_KEY=... python -m evals.run --estimate
 OPENROUTER_API_KEY=... python -m evals.run [--models a,b] [--limit 20] [--max-usd 1]
 ```
 
+## Recorded verdicts for looped footage (`[vision_cache]`)
+
+Off by default. For a demo that loops the same recordings (`demo/`), cvkit-verify can record each vision verdict
+once and replay it on every later pass, so the demo shows real model answers (descriptions, "also in view", watch
+phrases) and never calls a model (`cvkit_verify/replay.py`):
+
+```toml
+[vision_cache]
+mode = "replay"                              # off | record | replay
+object = "cvkit_vision_cache/cache.jsonl"    # NATS object store (reloaded when it changes), or path = "<file>.jsonl"
+max_usd = 1.0                                # record: what the whole recording may cost
+near = 0.30                                  # match score for a hit; loose = 0.55 also answers from the nearest one
+```
+
+- **Matching:** the events carry no playback position, and each pass samples slightly different frames, so a
+  detection is matched to the nearest recording of the same camera, label family and prompt: box overlap, a 64-bit
+  difference hash of the box and a 256-bit one of the frame.
+- **Prompt key:** the system prompt plus the watch phrases asked on that camera. Change a rule's phrase and that
+  camera's recordings stop matching. Rule answers are stored as the phrases seen, so renaming a rule keeps them.
+- **Replay:** never calls the model; the service drops its API key in this mode. A miss is published as unverified
+  (`no recorded verdict`). Replayed events and alerts carry `replayed` (match, distance, when recorded), cost 0,
+  and the console shows a "replayed" tag.
+- **Record:** answers from the recording first and calls the model only on a miss, so it is resumable, and stops at
+  `max_usd` over the whole file.
+- **Multi-box (#40):** this hooks the one-box path. With multi-box calls, each box would be looked up on its own
+  and the call made only for the boxes that miss (and recorded per box from the call's per-event verdicts).
+
+Also for such deployments: `rules_from_config = true` (the config's `[[alert]]` rules replace KV `rules` at every
+start), `push = false` (alerts go to NATS only, whatever sink variables are set) and `out_max_age_s` (how long
+VERIFIED keeps verdicts and alerts).
+
 ## Deploy
 
 ```sh

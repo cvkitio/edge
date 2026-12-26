@@ -262,6 +262,7 @@ body.kiosk main { max-width: none; padding: 6px; }
 .assist textarea { width: 100%; }
 .rule .model-note { font-size: 12.5px; color: var(--ink-2); }
 .pill.quiet { background: var(--surface-2); color: var(--ink-2); }
+.pill.replayed { background: var(--surface-2); color: var(--ink-3); font-weight: 500; }
 /* drawing a box around a regular on the event's snapshot */
 .draw-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
 .draw-layer[hidden] { display: none; }
@@ -682,7 +683,7 @@ function card(e) {
     <div class="body">
       <div class="row"><span class="when">${esc(fmtTime(e.ts))}</span><span class="muted">${esc(e.camera_name || e.camera)}</span></div>
       <div class="row"><span class="pill ${e.state}">${STATE[e.state]}</span><span class="pill">${esc(lab)}</span>
-        <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>
+        <span class="muted" style="font-size:13px">Tier 1 ${esc(e.claim.label)} ${conf}</span>${replayedPill(e)}
         ${e.review && e.review.mark ? `<span class="pill mark">${MARK[e.review.mark]}</span>` : ""}</div>
       ${whoTags(e)}
       <div class="desc">${esc((e.verdict && e.verdict.description) || e.reason || "")}</div>
@@ -691,6 +692,9 @@ function card(e) {
   el.onkeydown = ev => { if (ev.key === "Enter") openEvent(e.event_id); };
   return el;
 }
+// a verdict recorded from the model on an earlier pass of a looped feed (the public demo), not asked live
+const REPLAYED_TIP = "This verdict was recorded from the vision model on an earlier pass of this looped recording and replayed: the demo makes no live model calls";
+function replayedPill(e) { return e.replayed ? ` <span class="pill replayed" title="${esc(REPLAYED_TIP)}">replayed</span>` : ""; }
 // who or what the model recognised, plus the event's tags
 function whoTags(e) {
   const v = e.verdict || {}, tags = (e.review && e.review.tags) || [];
@@ -768,7 +772,8 @@ function openEvent(id) {
   const v = e.verdict || {};
   $("#d-pills").innerHTML = `<span class="pill ${e.state}">${STATE[e.state]}</span>` +
     (e.alert ? `<span class="pill">rule: ${esc(e.alert.rule)}</span>` : "") +
-    (e.suppressed && e.suppressed.by === "subject" ? `<span class="pill quiet">not alerted: ${esc(e.suppressed.subject)}</span>` : "");
+    (e.suppressed && e.suppressed.by === "subject" ? `<span class="pill quiet">not alerted: ${esc(e.suppressed.subject)}</span>` : "") +
+    replayedPill(e);
   $("#d-when").textContent = `${fmtTime(e.ts)} · ${e.camera_name || e.camera}`;
   $("#d-desc").textContent = v.description || e.reason || "";
   $("#d-suppressed").textContent = suppressedText(e); $("#d-suppressed").hidden = !e.suppressed;
@@ -780,7 +785,8 @@ function openEvent(id) {
     ["Recognised as", v.subject || ""], ["What it is", v.detail || ""],
     ["Watch list", v.matches && v.matches.length ? "saw " + v.matches.join("; ") : v.checks ? "none of the rules' phrases" : ""],
     ["Rule checks", v.checks ? Object.entries(v.checks).map(([k, x]) => `${k}: ${x ? "yes" : "no"}`).join(", ") : ""],
-    ["People", v.people], ["Also in view", alsoInView(v.others)], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
+    ["People", v.people], ["Also in view", alsoInView(v.others)], ["Checked by", e.model ? e.model + (e.fallback_from ? ` (fallback: ${e.fallback_from} didn't answer)` : "") +
+      (e.replayed ? `, recorded ${e.replayed.recorded_at ? fmtTime(e.replayed.recorded_at) : "earlier"} and replayed (no live call)` : "") : ""], ["Time to check", e.latency_s != null ? e.latency_s + " s" : ""],
     ["Cost", e.cost ? "$" + e.cost.toFixed(5) : ""], ["Same object as", e.dedupe_of ? "event " + e.dedupe_of.slice(0, 8) : ""],
     ["Alert sent to", e.alert ? (e.alert.sinks || []).join(", ") || "NATS only" : ""], ["Event id", e.event_id]];
   $("#d-kv").innerHTML = kv.filter(([, x]) => x !== "" && x != null).map(([k, x]) => `<dt>${esc(k)}</dt><dd>${esc(x)}</dd>`).join("");
