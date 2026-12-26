@@ -1543,8 +1543,10 @@ class Console:
         @r.post("/api/events/{eid}/subject")
         async def tag_subject(req):
             """'This is Bella': keep the box's crop as a reference picture of a (new or known) subject. ``bbox`` (fractions
-            of the frame) is a box the owner drew on the snapshot; without it, the detector's box. ``ignore``: never
-            alert for this subject (left as it was when not given)."""
+            of the frame) is a box the owner drew on the snapshot; without it, the detector's box. ``crop_b64`` + ``frame_s``
+            instead: the owner's box cut from a paused frame of the clip (the still often isn't the best view); the
+            console cuts it at the clip's full resolution. ``ignore``: never alert for this subject (left as it was
+            when not given)."""
             eid = req.match_info["eid"]
             e = self.index.events.get(eid)
             if e is None:
@@ -1566,12 +1568,27 @@ class Console:
                                         "ignore": body["ignore"] if "ignore" in body else old.get("ignore", False)})
             except ValueError as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
-            jpeg = await self.snapshot(eid)
-            if jpeg is None or not bbox:
-                raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
-            crop = await asyncio.get_running_loop().run_in_executor(
-                None, lambda: subjectlib.ref_crop(jpeg, bbox, margin=0.04 if drawn else 0.15))
-            doc = subjectlib.add_ref(doc, eid, crop)
+            frame_s = None
+            if body.get("crop_b64") is not None:      # a box drawn on a frame of the clip
+                import base64
+                import binascii
+                try:
+                    raw = base64.b64decode(str(body["crop_b64"]), validate=True)
+                    frame_s = round(min(3600.0, max(0.0, float(body.get("frame_s") or 0))), 3)
+                    if len(raw) > 600_000:
+                        raise ValueError("the frame crop is too big")
+                    crop = await asyncio.get_running_loop().run_in_executor(None, subjectlib.frame_crop, raw)
+                except (binascii.Error, TypeError) as ex:
+                    raise web.HTTPBadRequest(text="crop_b64 isn't base64") from ex
+                except ValueError as ex:
+                    raise web.HTTPBadRequest(text=str(ex)) from None
+            else:
+                jpeg = await self.snapshot(eid)
+                if jpeg is None or not bbox:
+                    raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
+                crop = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: subjectlib.ref_crop(jpeg, bbox, margin=0.04 if drawn else 0.15))
+            doc = subjectlib.add_ref(doc, eid, crop, frame_s)
             await self.subjects_kv.put(k, json.dumps(doc).encode())
             self.subjects[k] = doc
             rv = dict(self.reviews.get(eid) or {"mark": "", "note": ""})

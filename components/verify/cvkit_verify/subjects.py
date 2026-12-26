@@ -96,10 +96,34 @@ def ref_crop(jpeg: bytes, bbox: list[float], px: int = REF_PX, margin: float = 0
     return buf.getvalue()
 
 
-def add_ref(doc: dict, event_id: str, crop: bytes) -> dict:
-    refs = [r for r in doc.get("refs", []) if r.get("event_id") != event_id]
-    refs.append({"event_id": event_id, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                 "jpeg_b64": base64.b64encode(crop).decode()})
+def frame_crop(jpeg: bytes, px: int = REF_PX) -> bytes:
+    """A crop the console cut from a paused frame of the clip (the owner's box on the frame that shows them best):
+    checked to be a picture, then sized like the snapshot crops. Raises ValueError when it isn't a usable picture."""
+    from PIL import Image
+    try:
+        im = Image.open(io.BytesIO(jpeg))
+        if im.format not in ("JPEG", "PNG") or im.width * im.height > 4096 * 4096:
+            raise ValueError
+        im = im.convert("RGB")
+    except Exception:  # noqa: BLE001  PIL raises many kinds on bad input
+        raise ValueError("the frame crop isn't a JPEG or PNG picture") from None
+    if min(im.size) < 8:
+        raise ValueError("the box is too small: drag around the whole person or vehicle")
+    im.thumbnail((px, px), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=85)
+    return buf.getvalue()
+
+
+def add_ref(doc: dict, event_id: str, crop: bytes, frame_s: float | None = None) -> dict:
+    """One picture per event, or per frame of its clip (``frame_s``, seconds into the clip): saving the same one
+    again replaces it."""
+    refs = [r for r in doc.get("refs", []) if (r.get("event_id"), r.get("frame_s")) != (event_id, frame_s)]
+    ref = {"event_id": event_id, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+           "jpeg_b64": base64.b64encode(crop).decode()}
+    if frame_s is not None:
+        ref["frame_s"] = frame_s
+    refs.append(ref)
     doc["refs"] = refs[-MAX_REFS:]
     return doc
 
@@ -107,7 +131,8 @@ def add_ref(doc: dict, event_id: str, crop: bytes) -> dict:
 def public(doc: dict) -> dict:
     """For listings: everything but the pictures (those come from their own endpoint)."""
     return {**{k: v for k, v in doc.items() if k != "refs"},
-            "refs": [{"event_id": r.get("event_id"), "at": r.get("at")} for r in doc.get("refs", [])]}
+            "refs": [{"event_id": r.get("event_id"), "at": r.get("at"), **({"frame_s": r["frame_s"]} if "frame_s" in r else {})}
+                     for r in doc.get("refs", [])]}
 
 
 def for_check(subjects: list[dict], site: str, family: str) -> list[dict]:
