@@ -2,6 +2,11 @@
  * test_h265_parse.c — Unit tests for H.265/HEVC NAL parsing.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "emd/h265_parse.h"
 
@@ -101,7 +106,7 @@ static void test_pps_parse_no_crash(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_nal_type_idr),
         cmocka_unit_test(test_nal_type_cra),
         cmocka_unit_test(test_vps_parse_no_crash),
