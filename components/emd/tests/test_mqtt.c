@@ -11,6 +11,11 @@
  *  - JSON payload builders.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "mqtt.h"
 #include "emd/mqtt.h"
@@ -249,7 +254,7 @@ static void test_build_status_payload(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_build_connect),
         cmocka_unit_test(test_build_connect_with_lwt),
         cmocka_unit_test(test_build_publish_qos0),

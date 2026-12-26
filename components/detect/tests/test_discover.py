@@ -37,23 +37,40 @@ def test_sdp_codec():
 
 
 def _fake_rtsp(user, pw):
-    """A one-path RTSP server that demands Digest auth."""
+    """A one-path RTSP server that demands Digest auth like Hikvision and Dahua cameras do: each TCP
+    connection gets its own nonce, and an answer is only accepted on the connection that was challenged."""
     srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(4)
     port = srv.getsockname()[1]
 
-    def serve():
-        for _ in range(2):
-            c, _ = srv.accept()
-            req = c.recv(4096).decode()
-            uri = req.split()[1]
-            auth = [l for l in req.split("\r\n") if l.lower().startswith("authorization:")]
-            chal = 'Digest realm="cam", nonce="abc123"'
-            if auth and auth[0].split(":", 1)[1].strip() == _digest(user, pw, "DESCRIBE", uri, chal):
-                c.sendall(f"RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: {len(SDP)}\r\n\r\n{SDP}".encode())
-            else:
-                c.sendall(f"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: {chal}\r\n\r\n".encode())
+    def conn(c, n):
+        chal = f'Digest realm="cam", nonce="nonce{n}"'
+        c.settimeout(2)
+        try:
+            while True:
+                req = c.recv(4096).decode()
+                if not req:
+                    return
+                uri = req.split()[1]
+                auth = [l for l in req.split("\r\n") if l.lower().startswith("authorization:")]
+                if auth and auth[0].split(":", 1)[1].strip() == _digest(user, pw, "DESCRIBE", uri, chal):
+                    c.sendall(f"RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: {len(SDP)}\r\n\r\n{SDP}".encode())
+                else:
+                    c.sendall(f"RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: {chal}\r\n\r\n".encode())
+        except OSError:
+            return
+        finally:
             c.close()
-        srv.close()
+
+    def serve():
+        srv.settimeout(3)
+        n = 0
+        try:
+            while True:
+                c, _ = srv.accept()
+                n += 1
+                threading.Thread(target=conn, args=(c, n), daemon=True).start()
+        except OSError:
+            srv.close()
 
     threading.Thread(target=serve, daemon=True).start()
     return port
@@ -152,3 +169,37 @@ def test_codec_compare_tool_splits_access_units_without_delimiters():
         without = tool.access_units(stripped, codec)
         assert len(with_aud) == len(without) == 90, name
         assert sum(tool.is_key(a, codec) for a in without) == 3
+
+
+def _fake_axis(monkeypatch, sources: int, dead: set[int] = frozenset()):
+    import cvkit_detect.discover as d
+
+    def http_get(ip, path, user, pw, timeout=3.0):
+        if "Properties.Image.Resolution" in path:
+            return 200, "root.Properties.Image.Resolution=1920x1080,1280x720,640x360\nroot.Brand.ProdNbr=P3738-PLE\n"
+        if "group=ImageSource" in path:
+            return 200, "".join(f"root.ImageSource.I{i}.Name=Sensor {i}\n" for i in range(sources))
+        return 404, ""
+
+    def describe(ip, path, user, pw, port=554, timeout=4.0):
+        cam = int(path.rsplit("camera=", 1)[1]) if "camera=" in path else 1
+        return (404, "") if cam in dead else (200, "m=video 0 RTP/AVP 96\na=rtpmap:96 H264/90000\n")
+
+    monkeypatch.setattr(d, "http_get", http_get)
+    monkeypatch.setattr(d, "rtsp_describe", describe)
+    return d
+
+
+def test_axis_multisensor_gives_one_stream_per_sensor(monkeypatch):
+    d = _fake_axis(monkeypatch, sources=4)
+    found = d.identify("192.168.1.9", "u", "p")
+    assert [f.name for f in found] == ["axis-1-9", "axis-1-9-2", "axis-1-9-3", "axis-1-9-4"]
+    assert "camera=" not in found[0].path                  # sensor 1 keeps its URL, so its history carries on
+    assert found[3].path.endswith("&camera=4") and found[3].main_path.endswith("&camera=4")
+    assert all(f.model == "P3738-PLE" for f in found)
+
+
+def test_axis_single_sensor_and_unconfirmed_sensors(monkeypatch):
+    assert [f.name for f in _fake_axis(monkeypatch, sources=1).identify("192.168.1.5", "u", "p")] == ["axis-1-5"]
+    d = _fake_axis(monkeypatch, sources=2, dead={2})       # a sensor that won't stream is left out
+    assert [f.name for f in d.identify("192.168.1.5", "u", "p")] == ["axis-1-5"]

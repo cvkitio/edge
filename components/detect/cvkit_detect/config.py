@@ -76,6 +76,9 @@ class Config:
     snapshot_quality: int = 80
     tier1_slots: int = 6      # decode+Hailo pipelines shared by all cameras (per codec)
     slot_max_s: float = 15.0  # a camera holding a slot this long yields it if another is waiting
+    tier1_backlog_s: float = 20.0   # a queued camera keeps this many seconds of frames for Tier 1; older are dropped
+    tier1_backlog_mb: float = 16.0  # ... and at most this much per camera
+    tier1_catchup: float = 2.0      # queued frames replayed per incoming frame once a slot is free
     status_interval_s: float = 30
     policy: EventPolicy = field(default_factory=EventPolicy)
     gate: GateConfig = field(default_factory=GateConfig)
@@ -130,6 +133,9 @@ def load(path: str | os.PathLike, run_discovery: bool = True) -> Config:
         model["tier1_slots"] = model.pop("slots")
     if "slot_max_s" in model:
         model["slot_max_s"] = model.pop("slot_max_s")
+    for k in ("backlog_s", "backlog_mb", "catchup"):     # [model] backlog_s = 20 ... -> tier1_backlog_s
+        if k in model:
+            model[f"tier1_{k}"] = model.pop(k)
     snap = raw.pop("snapshot", {})
     gate_raw = dict(raw.pop("gate", {}))
     # [gate.camera.<name>]: per-camera overrides by name, so discovered cameras can be tuned too

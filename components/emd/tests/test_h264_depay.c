@@ -9,6 +9,11 @@
  *  - Sequence number wrap-around.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "emd/h264_depay.h"
 #include "emd/rtp.h"
@@ -256,7 +261,7 @@ static void test_seq_wrap(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_single_nal),
         cmocka_unit_test(test_stap_a),
         cmocka_unit_test(test_fu_a_reassembly),

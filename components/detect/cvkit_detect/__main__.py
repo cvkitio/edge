@@ -18,6 +18,8 @@ It also answers requests for a still of each camera (see thumbs.py):
     edge.clips.<site>.<camera>                  request {"since": ts} -> JSON list of clips on this box
     edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
     events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
+
+It watches KV cvkit_labels on its own server for what counts as a detection, per site and camera (labels.py).
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from . import home, natsd  # noqa: E402
 from . import pipeline as pipeline_mod  # noqa: E402
 from . import clips as clips_mod  # noqa: E402
 from . import thumbs  # noqa: E402
+from .labels import LabelWatcher  # noqa: E402
 from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 
 log = logging.getLogger("cvkit_detect")
@@ -146,17 +149,23 @@ class App:
                     "frames": c.stats.frames,
                     "tier1_frames": c.stats.tier1_frames,
                     "slot_waits": c.waits,
+                    "backlog_frames": len(c.backlog),
+                    "backlog_s": round(c.backlog.age(time.time()), 1),
+                    "backlog_dropped": c.backlog.dropped,
                     **({"mv_gated": c.tier1_gated} if c.gcfg.mv_confirm_blob > 0 else {}),
                     "events": c.stats.events,
                     "restarts": c.stats.restarts,
                     "source_size": c.stats.source_size,
                     "last_error": c.stats.last_error,
+                    "labels": sorted(c.tracker.policy.labels),                 # what counts as a detection now
+                    "min_confidence": c.tracker.policy.min_confidence,
+                    "labels_from": getattr(c, "labels_from", "config"),        # camera | site | config
                     **({"mv": c.mv.stats()} if c.mv is not None else {}),
                 }
                 prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
             tier1 = {"slots": len(self.pool.all_slots()),
                      "busy": sum(1 for s in self.pool.all_slots() if s.owner is not None),
-                     "waiting": len(self.pool.waiting), "denied": self.pool.denied}
+                     "denied": self.pool.denied, **self.pool.queue_stats(time.time())}
             log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
             playing = sum(1 for v in cams.values() if v["state"] == "playing")
             log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
@@ -165,6 +174,8 @@ class App:
                 doc = {"edge": self.cfg.edge, "site": site, "model": self.cfg.model,
                        "uptime_s": round(time.time() - self.started), "published": self.published,
                        "publish_errors": self.publish_errors, "queue": self.queue.qsize(), "tier1": tier1,
+                       "labels_default": sorted(self.cfg.policy.labels),        # detect.toml [events]
+                       "min_confidence_default": self.cfg.policy.min_confidence,
                        "cameras": {n: v for n, v in cams.items()
                                    if next(c.site for c in self.cfg.cameras if c.name == n) == site}}
                 try:
@@ -284,6 +295,9 @@ class App:
         tasks = [asyncio.create_task(c.run(), name=c.cam.name) for c in self.cams]
         pub = asyncio.create_task(self._publisher(js))
         status = asyncio.create_task(self._status(nc))
+        # [events] labels per site and camera from KV cvkit_labels on this server, live (see labels.py)
+        self.labels = LabelWatcher(self.cfg.policy.labels, self.cfg.policy.min_confidence, self.cams)
+        self._labels_task = asyncio.create_task(self.labels.run(js), name="labels")   # held: runs until exit
         await self._thumbs(nc)
         await self._debug_api(nc)
 

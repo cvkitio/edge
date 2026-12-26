@@ -10,6 +10,11 @@
  *  - Multiple cameras enumerated.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "toml.h"
 #include "emd/config.h"
@@ -347,7 +352,7 @@ static void test_config_validate(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_toml_string),
         cmocka_unit_test(test_toml_integer),
         cmocka_unit_test(test_toml_bool),

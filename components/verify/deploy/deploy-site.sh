@@ -44,7 +44,11 @@ if ! k get secret cvkit-site-console-login >/dev/null 2>&1; then
   echo "login created for $LOGIN_USER (read it: kubectl --context $KUBE_CONTEXT -n $NAMESPACE get secret cvkit-site-console-login -o jsonpath='{.data.password}' | base64 -d)"
 fi
 
+# The verifier ships at replicas 0 (it needs the site's own OpenRouter key first). Keep whatever the site runs
+# now, or VERIFY_REPLICAS from site.env, so a redeploy never switches a running verifier off.
+VERIFY_REPLICAS=${VERIFY_REPLICAS:-$(k get deploy cvkit-site-verify -o jsonpath='{.spec.replicas}' 2>/dev/null || echo 0)}
 grep -v "^#" deploy/k8s-site.yaml | sed -e "s|NAMESPACE|$NAMESPACE|g" -e "s|REGISTRY|$REGISTRY|g" -e "s|IMAGE_TAG|$TAG|g" -e "s|MATCH|$MATCH|g" \
   | k apply -f -
 k rollout restart deploy/cvkit-site-console >/dev/null
+k scale deploy/cvkit-site-verify --replicas="${VERIFY_REPLICAS:-0}" >/dev/null
 k rollout status deploy/cvkit-site-console --timeout=180s

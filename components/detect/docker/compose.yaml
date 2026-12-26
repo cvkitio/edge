@@ -1,6 +1,6 @@
 # cvkit-detect with Docker Compose (Linux x86-64 or arm64).
 #
-#   docker load -i cvkit-detect-<version>-docker-<arch>.tar.gz     (or build: see INSTALL.md)
+#   docker pull ghcr.io/cvkitio/cvkit-detect   (or docker load -i cvkit-detect-<version>-docker-<arch>.tar.gz, or build: see INSTALL.md)
 #   mkdir -p cvkit && docker compose run --rm cvkit setup --cidr 192.168.1.0/24    # once: find cameras
 #   docker compose up -d && docker compose logs -f
 #
@@ -8,7 +8,7 @@
 # ./cvkit/cameras.env (the camera login, readable only by you).
 services:
   cvkit:
-    image: cvkit-detect:${CVKIT_VERSION:-latest}
+    image: ${CVKIT_IMAGE:-ghcr.io/cvkitio/cvkit-detect}:${CVKIT_VERSION:-latest}
     restart: unless-stopped
     network_mode: host          # reach cameras on the LAN and let ONVIF discovery work; NATS on 127.0.0.1:4222
     environment:

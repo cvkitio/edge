@@ -1,0 +1,5 @@
+# Loop the test clip as an RTSP camera sub-stream: rtsp://streams:8554/loop
+paths:
+  loop:
+    runOnInit: ffmpeg -loglevel error -re -stream_loop -1 -i /media/loop.mp4 -c copy -f rtsp rtsp://localhost:$RTSP_PORT/$MTX_PATH
+    runOnInitRestart: yes

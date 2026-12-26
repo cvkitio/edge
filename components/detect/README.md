@@ -131,6 +131,13 @@ useful on their own, for example to cut clips without running any model.
 per-camera Tier 0 fps, Tier 1 fps, gate state and duty, frame and event
 counts, restarts and the last error.
 
+**What counts as a detection** is `[events] labels` and `min_confidence`, unless NATS KV `cvkit_labels` on the
+box's own server says otherwise: key `<site>` for every camera of a site, `<site>.<camera>` for one camera (it
+wins), each `{"labels": [...], "min_confidence": 0.5}`. Changes apply live, without a restart (`labels.py`), and the
+heartbeat reports each camera's `labels`, `min_confidence` and `labels_from` (camera, site or config).
+cvkit-console's Admin tab edits them from the hub through the box's JetStream domain; the box keeps working from its
+local copy while the link is down. See docs/deployment/adding-a-site.md, section 15.
+
 `edge.thumb.<site>.<camera>` (request/reply, not stored) answers with a JPEG of that camera's latest keyframe
 (payload: width in px, default 640), decoded in software only when asked: ~50 ms for a 720p keyframe on the Pi 5.
 The reply has `Cvkit-Ts` (when the keyframe arrived) or, with an empty body, `Cvkit-Error`. cvkit-console's
