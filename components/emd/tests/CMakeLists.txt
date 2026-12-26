@@ -40,6 +40,10 @@ macro(emd_add_test name)
     target_compile_options(${name} PRIVATE
         -Wno-unused-parameter
         -Wno-missing-field-initializers
+        # cmocka 2.x (Ubuntu 26.04+) deprecates assert_in_range and takes floats in
+        # assert_float_equal; the tests also build against cmocka 1.x and the stub.
+        -Wno-deprecated-declarations
+        -Wno-float-conversion
     )
     add_test(NAME ${name} COMMAND ${name})
 endmacro()

@@ -5,6 +5,11 @@
  * transitions match expectations.
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "emd/inspector.h"
 
@@ -262,7 +267,7 @@ static void test_gradual_scene_change(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_static_no_events),
         cmocka_unit_test(test_motion_burst),
         cmocka_unit_test(test_hysteresis),
