@@ -68,6 +68,7 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
+from . import search as searchlib
 from . import auth as auth_, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
@@ -1794,6 +1795,9 @@ class Console:
                 h["agents"] = [x for x in h["agents"] if next((e.site for e in self.cfg.edges if e.name == x["edge"]), "") in us]
                 h["leafs"] = None
             return web.json_response(h)
+
+        # Event search (search.py): a cvkit+ cloud feature, on nas01 for now. Off (404) without CVKIT_SEARCH_URL.
+        searchlib.add_routes(r, self, searchlib.from_env())
 
         @r.get("/healthz")
         async def healthz(_):

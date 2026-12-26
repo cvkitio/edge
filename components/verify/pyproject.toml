@@ -18,6 +18,7 @@ dependencies = [
 [project.scripts]
 cvkit-verify = "cvkit_verify.service:main"
 cvkit-console = "cvkit_verify.console:main"
+cvkit-indexer = "cvkit_verify.indexer:main"
 cvkit-vision-bench = "evals.monthly:main"
 
 [build-system]

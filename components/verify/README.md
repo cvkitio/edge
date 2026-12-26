@@ -187,6 +187,21 @@ tailnet: the Service is ClusterIP and nas01 proxies it with
 `sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
 (https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).
 
+### Search
+
+The **Search** tab looks through the whole event history, not just what the console holds in memory: words from
+the vision model's description ("ladder", "white ute", "hi-vis"), the camera, the label (the edge's, the model's, or a
+family seen elsewhere in the frame), the verdict and a date range. Results are the usual event cards. `GET
+/api/search?q=&site=&camera=&label=&state=&from=&to=&page=&sort=` answers in the shape of `/api/events` and keeps to
+the same sites the person may see.
+
+Search is a cvkit+ cloud feature; nas01 runs it as a stand-in (`deploy/search.yaml`): a one-node OpenSearch 2.x
+(Apache-2.0) and `cvkit-indexer`, which follows DETECT (`events.>`, never the snapshots) and VERIFIED with durable
+consumers, plus the review marks in KV. One document per event, updated by its start, end, verdict, alert, clip
+and review mark; gate episodes go in their own index. One index per month, 13 months kept. Without
+`CVKIT_SEARCH_URL` the route answers 404 and the tab stays hidden. `search.py` keeps the index behind a small `Index`
+interface (`MemoryIndex` for tests; a SQLite FTS5 one for the free edition can follow).
+
 ### Tags, known subjects and plain-English rules
 
 - **Tags.** Any event can carry free-text tags (event dialog, under Your review): "staff", "delivery", "forest raven".
