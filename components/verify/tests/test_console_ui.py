@@ -113,6 +113,7 @@ def make_console(**cfg):
     from cvkit_verify.console import Console, ConsoleConfig
     c = Console(ConsoleConfig(**cfg))
     c.nc, c.vkv, c.names_kv, c.push_kv, c.kv = FakeNC(), FakeKV(), FakeKV(), FakeKV(), FakeKV()
+    c.removed_kv = FakeKV()
     c.names = {"home.tapo-parking": "Parking area"}
 
     class NoJS:   # JetStream isn't there in tests: every call fails like a stopped server would
@@ -391,6 +392,8 @@ def test_reviewer_ui_hides_every_change_control(site_server, page):
     page.wait_for_selector(".cam")
     assert "far-cam" not in page.locator("#cam-grid").inner_text()
     assert page.locator("button.rename").count() == 2 and not page.locator("button.rename").first.is_visible()
+    assert not page.locator("button.remove").first.is_visible()          # no Remove either
+    assert not page.locator("#cam-removed-wrap").is_visible()
     page.click('nav button[data-tab="rules"]')
     page.wait_for_selector("section#rules:not([hidden])")
     assert not page.locator("#rule-add").is_visible() and not page.locator("#rule-save").is_visible()
@@ -855,3 +858,108 @@ def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
     r = next(x for x in saved if x["name"] == "Delivery")
     assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
     assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()
+
+
+# ---- date filter and removing cameras
+
+@pytest.fixture(scope="module")
+def dated_server():
+    """70 events three days ago (more than a page) on top of the usual four from the last few minutes."""
+    from zoneinfo import ZoneInfo
+    c = make_console()
+    hob = ZoneInfo(c.cfg.tz)
+    today = dt.datetime.now(hob).date()
+    old_day = today - dt.timedelta(days=3)
+    noon = dt.datetime(old_day.year, old_day.month, old_day.day, 12, tzinfo=hob)
+    for i in range(70):                                   # more than a page (60) three days ago
+        c.index.order.insert(i, f"old{i}")              # before the recent ones, oldest first
+        c.index.events[f"old{i}"] = {"event_id": f"old{i}", "site": "home", "camera": "hik-2386", "status": "hailo",
+                                     "ts": (noon + dt.timedelta(minutes=i)).astimezone(dt.timezone.utc).isoformat(),
+                                     "claim": {"label": "person", "confidence": 0.5}}
+        c.index.t[f"old{i}"] = (noon + dt.timedelta(minutes=i)).timestamp()
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_date_filter_uses_the_console_time_zone_and_load_more_keeps_it(dated_server, page):
+    """The browser is in Los Angeles, the console in Hobart: "Today" means Hobart's today."""
+    from zoneinfo import ZoneInfo
+    c, url = dated_server
+    hob = ZoneInfo(c.cfg.tz)
+    today = dt.datetime.now(hob).date()
+    old_day = today - dt.timedelta(days=3)
+    recent = sum(1 for e in c.index.events.values()
+                 if dt.datetime.fromisoformat(e["ts"]).astimezone(hob).date() == today)
+    ctx = page.context.browser.new_context(timezone_id="America/Los_Angeles", viewport={"width": 1280, "height": 900})
+    pg = ctx.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    is_events = lambda r: "/api/events?" in r.url   # noqa: E731
+    pg.goto(url + "/#events")
+    pg.wait_for_selector(".ev")
+    with pg.expect_request(is_events) as rq:
+        pg.select_option("#f-when", "today")
+    assert f"date_from={today.isoformat()}" in rq.value.url and f"date_to={today.isoformat()}" in rq.value.url
+    pg.wait_for_function(f"document.querySelectorAll('.ev').length === {recent} || "
+                         f"({recent} === 0 && !!document.querySelector('.empty'))")
+    pg.select_option("#f-when", "custom")
+    assert pg.locator("#f-from").is_visible() and pg.locator("#f-to").is_visible()
+    pg.fill("#f-from", old_day.isoformat())
+    pg.fill("#f-to", old_day.isoformat())
+    pg.wait_for_function("document.querySelectorAll('.ev').length === 60")
+    pg.wait_for_timeout(300)                                              # every change's reload has landed
+    assert pg.locator(".ev").count() == 60                                # once each: no duplicates
+    assert pg.locator(".ev").first.get_attribute("data-id") == "old69"
+    with pg.expect_request(is_events) as rq:
+        pg.click("#ev-more")                                              # Load more keeps the range
+    assert f"date_from={old_day.isoformat()}" in rq.value.url and "before=" in rq.value.url
+    pg.wait_for_function("document.querySelectorAll('.ev').length === 70")
+    assert pg.locator("#ev-more").is_hidden()
+    pg.select_option("#f-when", "7d")
+    pg.wait_for_function("document.querySelectorAll('.ev').length === 60 && document.querySelector('.ev').dataset.id !== 'old69'")
+    with pg.expect_request(is_events) as rq:
+        pg.select_option("#f-when", "")
+    assert "date_from" not in rq.value.url and pg.locator("#f-range").is_hidden()
+    ctx.close()
+    assert not errors, errors
+
+
+@pytest.fixture(scope="module")
+def fresh_server():
+    c = make_console()
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_owner_removes_a_camera_with_an_in_page_confirm_and_restores_it(fresh_server, page):
+    c, url = fresh_server
+    page.on("dialog", lambda d: (_ for _ in ()).throw(AssertionError("window.confirm used")))
+    page.goto(url + "/#cameras")
+    page.wait_for_selector(".cam")
+    assert not page.locator("#cam-removed-wrap").is_visible()             # nothing removed yet
+    tile = page.locator(".cam", has_text="hik-2386")
+    assert not tile.locator(".rm-confirm").is_visible()
+    tile.locator("button.remove").click()
+    assert tile.locator(".rm-confirm").is_visible()
+    tile.locator("[data-rm-no]").click()                                   # Cancel: nothing happens
+    assert not tile.locator(".rm-confirm").is_visible() and not c.removed
+    tile.locator("button.remove").click()
+    tile.locator("[data-rm-yes]").click()
+    page.wait_for_function("document.querySelector('#cam-msg').textContent.includes('Removed')")
+    msg = page.locator("#cam-msg").inner_text()
+    assert "Still being detected by edge raspi" in msg and "detect.toml" in msg
+    assert "home.hik-2386" in c.removed and "home.hik-2386" in c.removed_kv.data
+    page.wait_for_selector("#cam-removed-wrap:not([hidden])")
+    assert "hik-2386" not in page.locator("#cam-grid").inner_text()
+    assert "hik-2386" in page.locator("#cam-removed").inner_text()
+    assert "hik-2386" not in page.locator("#f-camera").inner_text()      # gone from the events picker
+    page.get_by_role("button", name="Restore hik-2386").click()
+    page.wait_for_function("document.querySelector('#cam-msg').textContent.includes('Restored')")
+    page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('hik-2386')")
+    assert not c.removed and "home.hik-2386" not in c.removed_kv.data
+    assert page.locator("#cam-removed-wrap").is_hidden()
+    page.click('nav button[data-tab="events"]')
+    page.wait_for_selector(".ev")
+    assert page.locator(".ev").count() == 4

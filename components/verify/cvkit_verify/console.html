@@ -94,7 +94,7 @@ body.viewer .reviewer-up { display: none !important; }
 .switch input:checked { background: var(--accent); } .switch input:checked::after { left: 21px; }
 .switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cloud-card { padding: 12px 14px; display: grid; gap: 10px; margin-bottom: 14px; }
-.cloud-card[hidden], .rename-form[hidden] { display: none; }
+.cloud-card[hidden], .rename-form[hidden], #f-range[hidden], .rm-confirm[hidden] { display: none; }
 .cmp td.num, .cmp th.num { white-space: nowrap; }
 .pill.mark { background: var(--info-bg); color: var(--accent); }
 .more { display: flex; justify-content: center; padding: 18px; }
@@ -218,6 +218,11 @@ a.link { color: var(--accent); text-decoration: none; cursor: pointer; } a.link:
 .lab-ed .checks label { display: flex; gap: 6px; align-items: center; font-size: 14px; }
 .chip { display: inline-block; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); margin: 1px 2px 1px 0; }
 .confirm-row td { background: var(--warn-bg); }
+.rm-confirm, .cam-msg { background: var(--warn-bg); color: var(--ink); border-radius: 8px; padding: 8px 10px; font-size: 13.5px; }
+.cam-msg { margin-bottom: 10px; } #cam-removed-wrap { margin-top: 20px; }
+.cam-msg[hidden], #cam-removed-wrap[hidden] { display: none; }
+.removed-list { display: grid; gap: 6px; }
+.removed-list .row { justify-content: space-between; border-bottom: 1px solid var(--line, #ddd); padding: 6px 0; }
 /* ---- guard view: every camera on one screen, latest event first */
 #guard .gbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 #guard .gclock { margin-left: auto; font: 500 20px "IBM Plex Mono", ui-monospace, monospace; }
@@ -308,7 +313,12 @@ body.kiosk main { max-width: none; padding: 6px; }
         <option value="false_alarm">Marked false alarm</option><option value="correct">Marked correct</option>
       </select>
       <input id="f-tag" type="search" aria-label="Tag or name" placeholder="Tag, name or kind" style="width:150px">
-      <input id="f-day" type="date" aria-label="Day">
+      <select id="f-when" aria-label="When">
+        <option value="">All dates</option><option value="today">Today</option><option value="yesterday">Yesterday</option>
+        <option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="custom">Custom range…</option>
+      </select>
+      <span id="f-range" class="row" hidden style="gap:4px"><input id="f-from" type="date" aria-label="From">
+        <span class="muted">to</span><input id="f-to" type="date" aria-label="To"></span>
       <span class="muted" id="ev-count"></span> <span class="muted" id="ev-live" style="font-size:13px"></span>
     </div>
     <div class="grid" id="ev-grid"></div>
@@ -318,7 +328,14 @@ body.kiosk main { max-width: none; padding: 6px; }
   <section id="cameras" hidden>
     <div class="filters"><span class="muted" id="cam-note">Stills refresh every 5 s while this tab is open. They're decoded on the edge
       box only when someone is looking.</span></div>
+    <div class="cam-msg" id="cam-msg" role="status" hidden></div>
     <div class="cams" id="cam-grid"></div>
+    <div id="cam-removed-wrap" class="owner-only" hidden>
+      <h2>Removed cameras</h2>
+      <p class="muted" style="font-size:13px;margin:0 0 8px">Hidden from the camera lists, pickers and events. Their events and clips
+        aren't deleted: they age out as usual. Restore brings a camera back.</p>
+      <div class="removed-list" id="cam-removed"></div>
+    </div>
   </section>
 
   <section id="guard" hidden>
@@ -669,9 +686,23 @@ function filters() {
   for (const [k, id] of [["camera", "f-camera"], ["status", "f-status"], ["label", "f-label"], ["review", "f-review"]])
     if ($("#" + id).value) p.set(k, $("#" + id).value);
   if ($("#f-tag").value.trim()) p.set("tag", $("#f-tag").value.trim());
-  const day = $("#f-day").value;
-  if (day) { p.set("since", new Date(day + "T00:00:00").toISOString()); p.set("until", new Date(day + "T23:59:59.999").toISOString()); }
+  const [from, to] = dateRange();
+  if (from) p.set("date_from", from);
+  if (to) p.set("date_to", to);
   return p;
+}
+// Dates are calendar days in the console's time zone (TZ, from /api/facets), not the browser's: the page sends
+// YYYY-MM-DD and the console turns them into that zone's midnights.
+const todayHere = () => new Date().toLocaleDateString("en-CA", {timeZone: TZ});   // en-CA: YYYY-MM-DD
+const addDays = (day, n) => { const d = new Date(day + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+function dateRange() {
+  const w = $("#f-when").value, t = todayHere();
+  if (w === "today") return [t, t];
+  if (w === "yesterday") return [addDays(t, -1), addDays(t, -1)];
+  if (w === "7d") return [addDays(t, -6), t];
+  if (w === "30d") return [addDays(t, -29), t];
+  if (w === "custom") { let a = $("#f-from").value, b = $("#f-to").value; if (a && b && b < a) [a, b] = [b, a]; return [a, b]; }
+  return ["", ""];
 }
 function card(e) {
   const lab = (e.verdict && e.verdict.label) || e.claim.label;
@@ -711,10 +742,13 @@ function suppressedText(e) {
   if (s.by === "cooldown") return `Not alerted: "${s.rule}" alerted for this camera group recently (cooldown).`;
   return "";
 }
+let evGen = 0;   // a newer load (another filter change) makes an older reply stale: it's dropped, not appended
 async function loadEvents(reset) {
+  const gen = ++evGen;
   if (reset === true) { lastId = null; $("#ev-grid").innerHTML = ""; }
   const p = filters(); p.set("limit", 60); if (lastId) p.set("before", lastId);
   const d = await api("api/events?" + p);
+  if (gen !== evGen) return;
   d.events.forEach(e => { rows[e.event_id] = e; $("#ev-grid").appendChild(card(e)); });
   lastId = d.events.length ? d.events[d.events.length - 1].event_id : lastId;
   $("#ev-more").hidden = !d.more;
@@ -751,7 +785,13 @@ async function pollEvents() {
 }
 function startEventsLive() { clearInterval(evTimer); evTimer = setInterval(pollEvents, 15000); }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) pollEvents(); });
-["f-camera", "f-status", "f-label", "f-review", "f-day"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
+["f-camera", "f-status", "f-label", "f-review", "f-from", "f-to"].forEach(id => $("#" + id).onchange = () => loadEvents(true));
+$("#f-when").onchange = () => {
+  const custom = $("#f-when").value === "custom";
+  $("#f-range").hidden = !custom;
+  if (custom && !$("#f-from").value && !$("#f-to").value) { $("#f-from").value = $("#f-to").value = todayHere(); }
+  loadEvents(true);
+};
 $("#ev-more").onclick = () => loadEvents(false);
 let tagTimer = null;
 $("#f-tag").oninput = () => { clearTimeout(tagTimer); tagTimer = setTimeout(() => loadEvents(true), 350); };
@@ -1174,8 +1214,41 @@ async function refreshStill(tile, c, w) {
     $(".age", box).textContent = ts ? new Date(ts * 1000).toLocaleTimeString("en-AU", {timeZone: TZ, hour12: false}) : "";
   } catch (err) { if (!$("img", box)) box.innerHTML = `<div class="none">No picture: ${esc(err.message)}</div>`; }
 }
-async function loadCameras() {
+// Remove / restore (owner only): the console hides the camera; nothing is deleted, and edges keep detecting it
+// until their detect.toml changes, which the reply says.
+function camMsg(text) { $("#cam-msg").textContent = text; $("#cam-msg").hidden = !text; }
+async function removeCamera(c) {
+  try {
+    const d = await api(`api/cameras/${encodeURIComponent(c.site)}/${encodeURIComponent(c.camera)}`, {method: "DELETE"});
+    camMsg(`Removed ${d.name || c.camera}.` + (d.warning ? " " + d.warning + "." : ""));
+    FACETS = await api("api/facets"); fillCameraSelects(); loadCameras("keep");
+  } catch (err) { camMsg("Couldn't remove it: " + err.message); }
+}
+async function loadRemoved() {
+  const wrap = $("#cam-removed-wrap");
+  if (ME.role !== "owner") { wrap.hidden = true; return; }
+  let d; try { d = await api("api/cameras/removed"); } catch (e) { wrap.hidden = true; return; }
+  const list = d.cameras.filter(r => !SITE() || r.site === SITE());
+  wrap.hidden = !list.length;
+  $("#cam-removed").innerHTML = list.map((r, i) => `<div class="row"><span><strong>${esc(r.name || r.camera)}</strong>
+      ${r.name && r.name !== r.camera ? `<span class="muted mono" style="font-size:12px">${esc(r.camera)}</span>` : ""}
+      ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(r.site)}</span>` : ""}
+      <span class="muted" style="font-size:12.5px">removed ${esc(ago(r.at))}${r.by ? " by " + esc(r.by) : ""}</span>
+      ${r.warning ? `<div class="muted" style="font-size:12.5px">${esc(r.warning)}</div>` : ""}</span>
+      <button class="btn" data-restore="${i}" aria-label="Restore ${esc(r.name || r.camera)}">Restore</button></div>`).join("");
+  $("#cam-removed").querySelectorAll("[data-restore]").forEach(b => b.onclick = async () => {
+    const r = list[+b.dataset.restore];
+    try {
+      await api(`api/cameras/${encodeURIComponent(r.site)}/${encodeURIComponent(r.camera)}/restore`, {method: "POST"});
+      camMsg(`Restored ${r.name || r.camera}.`);
+      FACETS = await api("api/facets"); fillCameraSelects(); loadCameras("keep");
+    } catch (err) { camMsg("Couldn't restore it: " + err.message); }
+  });
+}
+async function loadCameras(how) {
   stopCams();
+  if (how !== "keep") camMsg("");
+  loadRemoved();
   const p = SITE() ? "?site=" + encodeURIComponent(SITE()) : "";
   const d = await api("api/cameras" + p);
   const grid = $("#cam-grid"); grid.innerHTML = "";
@@ -1190,7 +1263,11 @@ async function loadCameras() {
       <div class="body">
         <div class="row"><span class="name">${esc(c.name || c.camera)}</span>
           <button class="btn rename owner-only" title="Rename this camera" aria-label="Rename ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Rename</button>
+          ${c.camera.endsWith(" (emd)") ? "" : `<button class="btn remove owner-only" title="Remove this camera from the console" aria-label="Remove ${esc(c.name || c.camera)}" style="padding:2px 8px;font-size:12.5px">Remove</button>`}
           ${FACETS.sites.length > 1 && !SITE() ? `<span class="muted">${esc(c.site)}</span>` : ""}</div>
+        <div class="rm-confirm owner-only" hidden>Remove <strong>${esc(c.name || c.camera)}</strong> from this console? It leaves the camera
+          lists and events; nothing is deleted and you can restore it.${c.live ? ` It's still streaming: an edge will keep detecting it until it's taken out of that edge's detect.toml.` : ""}
+          <div class="row" style="margin-top:6px"><button class="btn primary" type="button" data-rm-yes>Remove</button><button class="btn" type="button" data-rm-no>Cancel</button></div></div>
         <form class="rename-form row owner-only" hidden><input name="n" maxlength="60" value="${esc(c.name && c.name !== c.camera ? c.name : "")}" placeholder="${esc(c.camera)}" aria-label="Camera name" style="flex:1;min-width:0">
           <button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-cancel>Cancel</button></form>
         ${c.name && c.name !== c.camera ? `<div class="muted mono" style="font-size:12px">${esc(c.camera)}</div>` : ""}
@@ -1207,6 +1284,12 @@ async function loadCameras() {
     const form = $(".rename-form", t);
     $(".rename", t).onclick = () => { form.hidden = false; $("input", form).focus(); };
     $("[data-cancel]", form).onclick = () => { form.hidden = true; };
+    const rm = $(".remove", t), rmBox = $(".rm-confirm", t);
+    if (rm) {
+      rm.onclick = () => { rmBox.hidden = false; $("[data-rm-yes]", rmBox).focus(); };
+      $("[data-rm-no]", rmBox).onclick = () => { rmBox.hidden = true; };
+      $("[data-rm-yes]", rmBox).onclick = () => removeCamera(c);
+    }
     form.onsubmit = async ev => {
       ev.preventDefault();
       try {
