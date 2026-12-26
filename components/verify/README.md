@@ -181,6 +181,16 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   storage from each emd-agent's metrics, and nas01's data disk; growth per day, where streams level off, days
   left for clips and disks. Anything over `warn_pct` (80%) alerts the sinks once a day.
 - **Health**: leaf links, emd agents' camera connections, and when each camera last produced an event.
+- **Investigations**: a case file of events. Adding an event copies its clip (fetched from the edge box), its
+  snapshot and its verdict onto the hub, so they outlive the edge box's own clip and the 7-day streams: KV
+  `cvkit_investigations` for the investigation and its items, object store `cvkit_investigation_clips` for the
+  clips and snapshots, both file storage with no max age and no TTL. If the box no longer has the clip, the event
+  and snapshot are kept and the item says so. Owners and reviewers open investigations, add events and notes, and
+  close or reopen them; only an owner removes an item or deletes an investigation (with a confirmation). Export
+  is a zip of the clips, snapshots, `manifest.json`, `manifest.html` and `SHA256SUMS`. The store sits behind
+  `InvestigationStore` (investigations.py), so a cloud (S3) backend can replace NATS later. The space they take
+  shows under Storage; `[console] investigation_max_bytes` caps it (a full store refuses new clips, it never drops
+  old ones).
 
 Configured by the `[console]` table in the config (edges, disks, threshold). It is reachable only on the
 tailnet: the Service is ClusterIP and nas01 proxies it with

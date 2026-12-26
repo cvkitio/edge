@@ -269,6 +269,26 @@ body.kiosk main { max-width: none; padding: 6px; }
 .draw-box[hidden] { display: none; }
 .draw-hint { position: absolute; left: 8px; top: 8px; background: rgba(10,12,16,.75); color: #fff; font-size: 12.5px; padding: 3px 8px; border-radius: 6px; pointer-events: none; }
 .suppressed { font-size: 13px; background: var(--surface-2); border-radius: 8px; padding: 6px 10px; }
+/* ---- investigations: events whose clips are kept until deleted */
+.inv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.inv-card { cursor: pointer; display: flex; flex-direction: column; }
+.inv-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.inv-card .body { padding: 10px 12px 12px; display: grid; gap: 4px; }
+.inv-card h3, .inv-head h2 { margin: 0; font-size: 16px; }
+.pill.open { background: var(--good-bg); color: var(--good); }
+.pill.closed { background: var(--surface-2); color: var(--ink-3); }
+.inv-form { padding: 14px; display: grid; gap: 10px; margin-bottom: 14px; }
+.inv-form[hidden], #inv-detail[hidden], #inv-home[hidden], .inv-confirm[hidden] { display: none; }
+.inv-head { padding: 14px; display: grid; gap: 10px; margin-bottom: 14px; }
+.inv-items { display: grid; gap: 12px; }
+.inv-item { display: grid; grid-template-columns: minmax(0, 3fr) minmax(240px, 2fr); }
+.inv-item .media { background: #000; }
+.inv-item video, .inv-item img { width: 100%; display: block; background: #000; }
+.inv-item .side { padding: 12px 14px; display: grid; gap: 6px; align-content: start; }
+.inv-item .hash { font: 11.5px "IBM Plex Mono", ui-monospace, monospace; color: var(--ink-3); overflow-wrap: anywhere; }
+.inv-confirm { background: var(--warn-bg); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+.inv-add { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; display: grid; gap: 6px; }
+@media (max-width: 760px) { .inv-item { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -277,6 +297,7 @@ body.kiosk main { max-width: none; padding: 6px; }
     <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>cvkit <small>console</small><span class="role-badge" id="role-badge" hidden>review only</span></div>
     <nav role="tablist">
       <button role="tab" data-tab="events" aria-selected="true">Events</button>
+      <button role="tab" data-tab="investigations" title="Events kept for good, with their clips">Investigations</button>
       <button role="tab" data-tab="cameras">Cameras</button>
       <button role="tab" data-tab="guard" title="Every camera on one screen, latest event first">Guard</button>
       <button role="tab" data-tab="analytics">Analytics</button>
@@ -313,6 +334,30 @@ body.kiosk main { max-width: none; padding: 6px; }
     </div>
     <div class="grid" id="ev-grid"></div>
     <div class="more"><button class="btn" id="ev-more" hidden>Load more</button></div>
+  </section>
+
+  <section id="investigations" hidden>
+    <div id="inv-home">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <span class="muted" style="font-size:14px">Events added to an investigation keep their clip, snapshot and verdict until someone
+          deletes them: the edge box's own clips are deleted after a while.</span>
+        <button class="btn primary reviewer-up" id="inv-new">New investigation</button>
+      </div>
+      <form class="card inv-form" id="inv-form" hidden>
+        <label style="display:grid;gap:4px;font-size:13px;color:var(--ink-2)">Title
+          <input id="inv-title" maxlength="120" placeholder="Fence cut at the back gate, night of the 3rd" required></label>
+        <label style="display:grid;gap:4px;font-size:13px;color:var(--ink-2)">Notes
+          <textarea id="inv-notes" rows="3" maxlength="4000" placeholder="What happened, reference numbers, who's been told"></textarea></label>
+        <div class="row"><button class="btn primary" id="inv-create" type="submit">Create</button>
+          <button class="btn" id="inv-cancel" type="button">Cancel</button><span class="muted" id="inv-form-msg" style="font-size:13px"></span></div>
+      </form>
+      <div class="inv-list" id="inv-list"></div>
+    </div>
+    <div id="inv-detail" hidden>
+      <div class="row" style="margin-bottom:10px"><button class="btn" id="inv-back">&larr; All investigations</button></div>
+      <div class="card inv-head" id="inv-head"></div>
+      <div class="inv-items" id="inv-items"></div>
+    </div>
   </section>
 
   <section id="cameras" hidden>
@@ -574,6 +619,14 @@ body.kiosk main { max-width: none; padding: 6px; }
         <div class="muted" style="font-size:12.5px;margin-top:6px">Marks are kept with the event: filter on them here, see the false-alarm
           rate per camera under Analytics, and use them to tune rules and the monthly model benchmark.</div>
       </div>
+      <div class="reviewer-up inv-add" id="d-inv">
+        <div class="muted" style="font-size:13px">Add to an investigation <span style="font-size:12px">(keeps the clip and snapshot until deleted)</span></div>
+        <div class="row"><select id="d-inv-pick" aria-label="Investigation" style="flex:1;min-width:160px"></select></div>
+        <input id="d-inv-title" placeholder="Title of the new investigation" maxlength="120" aria-label="New investigation title" hidden>
+        <input id="d-inv-note" placeholder="Note on this event (optional)" maxlength="2000" aria-label="Note on this event">
+        <div class="row"><button class="btn" id="d-inv-add">Add to investigation</button>
+          <span class="muted" id="d-inv-msg" style="font-size:13px"></span></div>
+      </div>
     </div>
   </div>
 </div></dialog>
@@ -637,7 +690,7 @@ function show(tab) {
   if (tab !== "cameras") stopCams();
   if (tab !== "guard") stopGuard();
   if (tab === "events") startEventsLive(); else { clearInterval(evTimer); evTimer = null; }
-  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, rules: loadRules, health: loadHealth, admin: loadAdmin})[tab](true);
+  ({events: loadEvents, cameras: loadCameras, guard: loadGuard, analytics: loadAnalytics, investigations: loadInvestigations, rules: loadRules, health: loadHealth, admin: loadAdmin})[tab](true);
 }
 let FACETS = {cameras: [], sites: [], site_cameras: {}};
 const SITE = () => $("#site").value;
@@ -791,6 +844,7 @@ function openEvent(id) {
   drawTags(); $("#d-tag").value = ""; $("#d-subj").value = v.subject || ""; $("#d-subj-desc").value = ""; $("#d-subj-kind").value = "";
   $("#d-subj-ignore").checked = false; stopDraw(true);
   if (ME.role === "owner") loadSubjectNames(e.site);
+  if (ME.role !== "viewer") loadInvPicker(e.event_id);
   $("#dlg").showModal();
 }
 document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
@@ -804,6 +858,147 @@ document.querySelectorAll("[data-mark]").forEach(b => b.onclick = async () => {
     if (old) old.replaceWith(card(current));
   } catch (err) { $("#d-saved").textContent = "Not saved: " + err.message; }
 });
+// ---- investigations: a case file of events; adding one copies its clip, snapshot and verdict to the hub for good
+const INV = {id: null};
+const invApi = (path, method, body) => api("api/investigations" + path, method ? {method, headers: {"Content-Type": "application/json"},
+  body: body ? JSON.stringify(body) : undefined} : undefined);
+const iid = s => encodeURIComponent(s);
+const sz = b => b == null ? "" : b < 1e6 ? (b ? Math.max(1, Math.round(b / 1e3)) : 0) + " KB" : gb(b);
+async function loadInvestigations() {
+  if (INV.id) return openInvestigation(INV.id);
+  $("#inv-detail").hidden = true; $("#inv-home").hidden = false;
+  let d;
+  try { d = await invApi(""); }
+  catch (e) { $("#inv-list").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  $("#inv-list").innerHTML = d.investigations.map(v => `<div class="card inv-card" tabindex="0" data-inv="${esc(v.id)}">
+      ${v.cover ? `<img class="thumb" loading="lazy" alt="" src="api/investigations/${iid(v.id)}/items/${iid(v.cover)}/snapshot?w=${devicePixelRatio > 1 ? 560 : 320}">` : `<div class="thumb"></div>`}
+      <div class="body"><div class="row"><span class="pill ${esc(v.status)}">${v.status === "open" ? "Open" : "Closed"}</span>
+        <span class="muted" style="font-size:13px">${v.item_count} event${v.item_count === 1 ? "" : "s"}${v.bytes ? " · " + sz(v.bytes) : ""}</span></div>
+        <h3>${esc(v.title)}</h3>
+        <div class="muted" style="font-size:13px">${v.first ? esc(fmtTime(v.first)) + (v.last && v.last !== v.first ? " to " + esc(fmtTime(v.last)) : "") : "No events yet"}</div>
+        <div class="muted" style="font-size:12.5px">Opened by ${esc(v.created_by)} ${esc(ago(v.created_at))}</div></div></div>`).join("")
+    || `<div class="empty">No investigations yet. Open an event and choose "Add to an investigation", or start one here.</div>`;
+  document.querySelectorAll("[data-inv]").forEach(el => {
+    el.onclick = () => openInvestigation(el.dataset.inv);
+    el.onkeydown = ev => { if (ev.key === "Enter") openInvestigation(el.dataset.inv); };
+  });
+}
+$("#inv-new").onclick = () => { $("#inv-form").hidden = false; $("#inv-title").focus(); };
+$("#inv-cancel").onclick = () => { $("#inv-form").hidden = true; $("#inv-form-msg").textContent = ""; };
+$("#inv-form").onsubmit = async ev => {
+  ev.preventDefault();
+  try {
+    const v = await invApi("", "POST", {title: $("#inv-title").value, notes: $("#inv-notes").value, site: SITE() || undefined});
+    $("#inv-form").hidden = true; $("#inv-title").value = $("#inv-notes").value = ""; $("#inv-form-msg").textContent = "";
+    openInvestigation(v.id);
+  } catch (err) { $("#inv-form-msg").textContent = "Not created: " + err.message; }
+};
+$("#inv-back").onclick = () => { INV.id = null; loadInvestigations(); };
+function invItem(v, it) {
+  const clip = it.clip, snap = it.snapshot, base = `api/investigations/${iid(v.id)}/items/${iid(it.event_id)}`;
+  const media = clip ? `<video controls playsinline preload="metadata" src="${base}/clip"${snap ? ` poster="${base}/snapshot"` : ""}></video>`
+    : snap ? `<img alt="" src="${base}/snapshot">` : `<div class="empty" style="color:#9aa1ad">No picture kept</div>`;
+  const ev = it.event || {}, verdict = ev.verdict || {};
+  return `<div class="card inv-item" data-item="${esc(it.event_id)}"><div class="media">${media}</div><div class="side">
+    <div class="when">${esc(fmtTime(it.ts))}</div>
+    <div class="row"><span class="muted">${esc(it.camera_name || it.camera)}</span>${it.site ? `<span class="chip">${esc(it.site)}</span>` : ""}<span class="pill">${esc(it.label)}</span>
+      ${verdict.real === true ? `<span class="pill real">real</span>` : verdict.real === false ? `<span class="pill rejected">not real</span>` : ""}</div>
+    <div style="font-size:14px">${esc(it.description || "")}</div>
+    ${it.clip_missing ? `<div class="banner bad" style="font-size:13px">No clip kept: ${esc(it.clip_note || "it was missing")}. The event and snapshot are.</div>` : ""}
+    <label class="muted" style="font-size:13px;display:grid;gap:4px">Note
+      <textarea rows="2" maxlength="2000" data-note ${RO_INV() ? "readonly" : ""}>${esc(it.note || "")}</textarea></label>
+    <div class="row reviewer-up"><button class="btn" data-save-note style="padding:4px 10px;font-size:13px">Save note</button>
+      <span class="muted" data-note-msg style="font-size:12.5px"></span>
+      <button class="btn owner-only" data-rm style="padding:4px 10px;font-size:13px;margin-left:auto">Remove</button></div>
+    <div class="inv-confirm owner-only" data-rm-confirm hidden>Remove this event and delete its kept clip and snapshot? This can't be undone.
+      <div class="row" style="margin-top:6px"><button class="btn" data-rm-yes style="color:var(--bad)">Remove for good</button><button class="btn" data-rm-no>Cancel</button></div></div>
+    <div class="muted" style="font-size:12.5px">Added by ${esc(it.added_by)} ${esc(ago(it.added_at))} · event <span class="mono">${esc(it.event_id.slice(0, 12))}</span></div>
+    ${clip ? `<div class="hash" title="SHA-256 of the kept clip">clip ${sz(clip.size)} · sha256 ${esc(clip.sha256)}</div>` : ""}
+  </div></div>`;
+}
+const RO_INV = () => ME.role === "viewer";
+async function openInvestigation(id) {
+  INV.id = id; $("#inv-home").hidden = true; $("#inv-detail").hidden = false;
+  let v;
+  try { v = await invApi("/" + iid(id)); }
+  catch (e) { $("#inv-head").innerHTML = `<div class="banner bad">${esc(e.message)}</div>`; $("#inv-items").innerHTML = ""; return; }
+  $("#inv-head").innerHTML = `<div class="row" style="justify-content:space-between"><div class="row"><span class="pill ${esc(v.status)}">${v.status === "open" ? "Open" : "Closed"}</span><h2 id="inv-h-title">${esc(v.title)}</h2></div>
+      <div class="row"><a class="btn link" id="inv-export" href="api/investigations/${iid(v.id)}/export" download style="text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:7px 12px">Export (zip)</a>
+        <button class="btn reviewer-up" id="inv-status">${v.status === "open" ? "Close" : "Reopen"}</button>
+        <button class="btn owner-only" id="inv-del">Delete</button></div></div>
+    <div class="muted" style="font-size:13px">Opened by ${esc(v.created_by)} ${esc(fmtTime(v.created_at))}${v.closed_at ? ` · closed ${esc(fmtTime(v.closed_at))}` : ""} ·
+      ${v.item_count} event${v.item_count === 1 ? "" : "s"} · ${sz(v.bytes || 0)} kept${v.clips_missing ? ` · ${v.clips_missing} without a clip` : ""}${v.sites.length ? " · " + v.sites.map(esc).join(", ") : ""}</div>
+    <label class="reviewer-up" style="display:grid;gap:4px;font-size:13px;color:var(--ink-2)">Title <input id="inv-e-title" maxlength="120" value="${esc(v.title)}"></label>
+    <label style="display:grid;gap:4px;font-size:13px;color:var(--ink-2)">Notes <textarea id="inv-e-notes" rows="3" maxlength="4000" ${RO_INV() ? "readonly" : ""}>${esc(v.notes || "")}</textarea></label>
+    <div class="row reviewer-up"><button class="btn" id="inv-save">Save</button><span class="muted" id="inv-msg" style="font-size:13px"></span></div>
+    <div class="inv-confirm owner-only" id="inv-del-confirm" hidden>Delete <strong>${esc(v.title)}</strong> and every clip and snapshot kept in it (${v.item_count} event${v.item_count === 1 ? "" : "s"})?
+      This can't be undone. Closing it instead keeps everything.
+      <div class="row" style="margin-top:6px"><button class="btn" id="inv-del-yes" style="color:var(--bad)">Delete for good</button><button class="btn" id="inv-del-no">Cancel</button></div></div>
+    ${v.item_count ? "" : `<div class="muted" style="font-size:14px">No events yet: open one on the Events tab and choose "Add to an investigation".</div>`}`;
+  $("#inv-items").innerHTML = v.items.map(it => invItem(v, it)).join("");
+  $("#inv-save").onclick = async () => {
+    try { await invApi("/" + iid(id), "PATCH", {title: $("#inv-e-title").value, notes: $("#inv-e-notes").value});
+      $("#inv-msg").textContent = "Saved"; $("#inv-h-title").textContent = $("#inv-e-title").value; }
+    catch (err) { $("#inv-msg").textContent = "Not saved: " + err.message; }
+  };
+  $("#inv-status").onclick = async () => {
+    try { await invApi("/" + iid(id), "PATCH", {status: v.status === "open" ? "closed" : "open"}); openInvestigation(id); }
+    catch (err) { $("#inv-msg").textContent = err.message; }
+  };
+  $("#inv-del").onclick = () => { $("#inv-del-confirm").hidden = false; };
+  $("#inv-del-no").onclick = () => { $("#inv-del-confirm").hidden = true; };
+  $("#inv-del-yes").onclick = async () => {
+    try { await invApi("/" + iid(id), "DELETE"); INV.id = null; loadInvestigations(); }
+    catch (err) { $("#inv-msg").textContent = "Not deleted: " + err.message; $("#inv-del-confirm").hidden = true; }
+  };
+  document.querySelectorAll("#inv-items [data-item]").forEach(el => {
+    const eid = el.dataset.item, path = `/${iid(id)}/items/${iid(eid)}`;
+    $("[data-save-note]", el).onclick = async () => {
+      try { await invApi(path, "PATCH", {note: $("[data-note]", el).value}); $("[data-note-msg]", el).textContent = "Saved"; }
+      catch (err) { $("[data-note-msg]", el).textContent = "Not saved: " + err.message; }
+    };
+    $("[data-rm]", el).onclick = () => { $("[data-rm-confirm]", el).hidden = false; };
+    $("[data-rm-no]", el).onclick = () => { $("[data-rm-confirm]", el).hidden = true; };
+    $("[data-rm-yes]", el).onclick = async () => {
+      try { await invApi(path, "DELETE"); openInvestigation(id); }
+      catch (err) { $("[data-note-msg]", el).textContent = "Not removed: " + err.message; }
+    };
+  });
+}
+// the event dialog's "Add to an investigation": the open ones, or a new one
+async function loadInvPicker(eventId) {
+  $("#d-inv-msg").textContent = ""; $("#d-inv-note").value = ""; $("#d-inv-title").value = "";
+  let list = [];
+  try { list = (await invApi("?event=" + encodeURIComponent(eventId))).investigations; }
+  catch (e) { $("#d-inv").hidden = true; return; }
+  $("#d-inv").hidden = false;
+  if (!current || current.event_id !== eventId) return;
+  const open = list.filter(v => v.status === "open");
+  $("#d-inv-pick").innerHTML = open.map(v => `<option value="${esc(v.id)}">${esc(v.title)}${v.has_event ? " (already in it)" : ""}</option>`).join("") +
+    `<option value="">New investigation…</option>`;
+  $("#d-inv-pick").onchange();
+  const inIt = list.filter(v => v.has_event);
+  if (inIt.length) $("#d-inv-msg").textContent = "In: " + inIt.map(v => v.title).join(", ");
+}
+$("#d-inv-pick").onchange = () => { $("#d-inv-title").hidden = !!$("#d-inv-pick").value; };
+$("#d-inv-add").onclick = async () => {
+  const eventId = current.event_id, b = $("#d-inv-add");
+  let id = $("#d-inv-pick").value;
+  b.disabled = true; $("#d-inv-msg").textContent = "Copying the clip and snapshot…";
+  try {
+    if (!id) {
+      const title = $("#d-inv-title").value.trim();
+      if (!title) { $("#d-inv-msg").textContent = "Give the new investigation a title."; return; }
+      id = (await invApi("", "POST", {title, site: current.site})).id;
+    }
+    const it = await invApi(`/${iid(id)}/items`, "POST", {event_id: eventId, note: $("#d-inv-note").value});
+    if (current.event_id !== eventId) return;
+    $("#d-inv-msg").innerHTML = (it.already ? "Already in it. " : it.clip_missing ? `Added without its clip (${esc(it.clip_note)}). ` : "Added, with its clip. ") +
+      `<a class="link" id="d-inv-open">Open the investigation</a>`;
+    $("#d-inv-open").onclick = () => { $("#dlg").close(); INV.id = id; show("investigations"); };
+  } catch (err) { $("#d-inv-msg").textContent = "Not added: " + err.message; }
+  finally { b.disabled = false; }
+};
 // ---- tags and known subjects on an event
 function curTags() { return (current.review && current.review.tags) || []; }
 function drawTags() {
@@ -1680,7 +1875,7 @@ async function loadStorage(_, refresh) {
     const pct = it.pct, cls = pct >= 95 ? "bad" : pct >= d.warn_pct ? "warn" : "";
     const flag = pct >= d.warn_pct ? ` <span class="pill ${pct >= 95 ? "alert" : "unverified"}">${pct >= 95 ? "full" : "over " + d.warn_pct + "%"}</span>` : "";
     const outlook = it.steady ? `levels off at ${gb(it.steady)}${it.max_age_days ? ` (${it.max_age_days} d kept)` : ""}` :
-      it.days_left != null ? `${it.days_left} days left` : "";
+      it.days_left != null ? `${it.days_left} days left` : it.note || "";
     return `<tr><td>${esc(it.where)}</td><td>${esc(it.name)}${it.cameras ? `<div class="muted" style="font-size:12.5px">${esc(it.cameras)}</div>` : ""}</td>
       <td style="min-width:120px">${pct != null ? `<div class="meter ${cls}" title="${pct}%"><span style="width:${Math.min(100, pct)}%"></span></div><span class="muted" style="font-size:12.5px">${pct}%</span>${flag}` : `<span class="muted">no limit</span>`}</td>
       <td class="num">${gb(it.bytes)}</td><td class="num">${it.limit ? gb(it.limit) : ""}</td>
@@ -1971,7 +2166,7 @@ api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   fillCameraSelects();
 }).finally(() => {
   let t = "events"; try { t = localStorage.getItem("cvkit-tab") || t; } catch (e) {}
-  const h = location.hash.slice(1); if (["events", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h === "storage" ? "health" : h;
+  const h = location.hash.slice(1); if (["events", "investigations", "cameras", "guard", "analytics", "rules", "storage", "health", "admin"].includes(h)) t = h === "storage" ? "health" : h;
   if (h === "kiosk") { document.body.classList.add("kiosk"); t = "guard"; }   // unattended wall screen: #kiosk
   if (t === "admin" && !ME.admin) t = "events";
   show(t);

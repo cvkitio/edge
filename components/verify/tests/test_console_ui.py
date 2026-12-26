@@ -121,6 +121,8 @@ def make_console(**cfg):
                 raise RuntimeError("no JetStream in tests")
             return fail
     c.js = NoJS()
+    from cvkit_verify import investigations as invlib
+    c.inv = invlib.Investigations(invlib.MemoryInvestigationStore())
     c.storage = {"checked": dt.datetime.now(dt.timezone.utc).isoformat(), "items": [
         {"kind": "stream", "where": "hub", "name": "DETECT", "bytes": 2e9, "limit": 8e9, "pct": 25.0,
          "max_age_s": 30 * 86400, "growth_bps": 1000.0, "levels_off": 4e9}]}
@@ -855,3 +857,55 @@ def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
     r = next(x for x in saved if x["name"] == "Delivery")
     assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
     assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()
+
+
+# ---- investigations
+
+def test_owner_adds_an_event_to_a_new_investigation_and_deletes_it(server, page):
+    c, url = server
+    if not CLIP["mp4"]:
+        pytest.skip("needs ffmpeg for a real clip")
+    page.goto(url + "/#events")
+    page.wait_for_selector('.ev[data-id="e2"]')
+    page.click('.ev[data-id="e2"]')
+    page.wait_for_selector("#dlg[open]")
+    page.wait_for_function("document.querySelector('#d-inv-pick').options.length > 0")
+    assert page.locator("#d-inv-pick").input_value() == ""                 # no open ones yet: "New investigation"
+    assert page.locator("#d-inv-title").is_visible()
+    page.fill("#d-inv-title", "Person at the shed")
+    page.fill("#d-inv-note", "came over the back fence")
+    page.click("#d-inv-add")
+    page.wait_for_function("document.querySelector('#d-inv-msg').textContent.includes('Added, with its clip')")
+    page.click("#d-inv-open")
+    page.wait_for_selector("section#investigations:not([hidden]) #inv-detail:not([hidden])")
+    page.wait_for_selector('#inv-items [data-item="e2"] video')
+    assert "Person at the shed" in page.locator("#inv-head").inner_text()
+    assert "came over the back fence" == page.locator('#inv-items [data-note]').input_value()
+    assert "sha256" in page.locator("#inv-items .hash").inner_text()
+    page.wait_for_function("document.querySelector('#inv-items video').readyState >= 1")   # the kept copy plays
+    assert page.locator("#inv-export").get_attribute("href").endswith("/export")
+    if os.environ.get("CVKIT_UI_SHOTS"):                                     # pictures for a PR, when asked for
+        page.screenshot(path=os.environ["CVKIT_UI_SHOTS"] + "/console-investigation.png", full_page=True)
+    page.click("#inv-back")
+    page.wait_for_selector(".inv-card")
+    assert "1 event" in page.locator(".inv-card").inner_text()
+    if os.environ.get("CVKIT_UI_SHOTS"):
+        page.screenshot(path=os.environ["CVKIT_UI_SHOTS"] + "/console-investigations.png")
+    page.click(".inv-card")
+    page.wait_for_selector("#inv-del")
+    page.click("#inv-del")
+    page.click("#inv-del-yes")
+    page.wait_for_selector("#inv-home:not([hidden]) .empty")
+    assert c.inv.store.blobs == {}
+
+
+def test_viewer_sees_investigations_but_no_way_to_change_them(demo_server, page):
+    c, url = demo_server
+    page.goto(url + "/#investigations")
+    page.wait_for_selector("section#investigations:not([hidden])")
+    page.wait_for_selector("#inv-list .empty")
+    assert not page.locator("#inv-new").is_visible()
+    page.click('nav button[data-tab="events"]')
+    page.locator(".ev").first.click()
+    page.wait_for_selector("#dlg[open]")
+    assert not page.locator("#d-inv").is_visible()
