@@ -796,6 +796,86 @@ def test_drawn_box_is_checked_by_the_api(server):
     assert "home.tiny" not in c.subjects
 
 
+def test_owner_boxes_a_frame_of_the_clip_as_a_known_subject(server, page):
+    import base64
+    import io
+    from PIL import Image
+    if not CLIP["mp4"]:
+        pytest.skip("needs ffmpeg to make a test clip")
+    c, url = server
+    c.subjects_kv = FakeKV()
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator('.ev[data-id="e2"]').click()                           # e2 has a clip
+    page.wait_for_selector("#dlg[open]")
+    page.click("#d-clip")
+    page.wait_for_selector("#pbar:not([hidden])")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('/30')")
+    if page.evaluate("document.querySelector('#d-video').error !== null"):
+        pytest.skip("this Chromium build can't decode H.264")
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2")
+    page.click("#p-ev")                                                    # the detection's frame, then two on
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 16/30')")
+    page.keyboard.press(".")
+    page.keyboard.press(".")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 18/30')")
+    page.keyboard.press("b")                                               # Box this frame
+    page.wait_for_selector("#p-sel:not([hidden])")
+    v = page.locator("#d-video").bounding_box()
+    page.mouse.move(v["x"] + v["width"] * 0.1, v["y"] + v["height"] * 0.2)
+    page.mouse.down()
+    page.mouse.move(v["x"] + v["width"] * 0.6, v["y"] + v["height"] * 0.5, steps=4)
+    page.mouse.up()
+    page.wait_for_selector("#d-frame-crop:not([hidden])")
+    assert not page.locator("#d-zoomed").is_visible()                     # not the super-resolution zoom
+    note = page.locator("#d-draw-note").inner_text()
+    assert "from the clip" in note and "frame 18" in note
+    page.fill("#d-subj", "Courier van")
+    page.select_option("#d-subj-kind", "vehicle")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.startsWith('Saved as Courier van')")
+    s = c.subjects["home.courier-van"]
+    assert len(s["refs"]) == 1 and s["refs"][0]["event_id"] == "e2" and 1.6 < s["refs"][0]["frame_s"] < 1.9
+    w, h = Image.open(io.BytesIO(base64.b64decode(s["refs"][0]["jpeg_b64"]))).size
+    assert 2.6 < w / h < 3.3                    # the box drawn on the 16:9 frame (half wide, 30% high), not the snapshot
+    assert not page.locator("#d-frame-crop").is_visible()                  # cleared once saved
+    # another frame of the same clip adds a second picture rather than replacing the first
+    page.keyboard.press(",")
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 17/30')")
+    page.click("#p-subj")
+    page.mouse.move(v["x"] + v["width"] * 0.3, v["y"] + v["height"] * 0.3)
+    page.mouse.down()
+    page.mouse.move(v["x"] + v["width"] * 0.5, v["y"] + v["height"] * 0.7, steps=4)
+    page.mouse.up()
+    page.wait_for_selector("#d-frame-crop:not([hidden])")
+    page.fill("#d-subj", "courier van")
+    page.click("#d-subj-save")
+    page.wait_for_function("document.querySelector('#d-saved').textContent.includes('2 pictures')")
+    assert [r.get("frame_s") is not None for r in c.subjects["home.courier-van"]["refs"]] == [True, True]
+
+
+def test_frame_crop_is_checked_by_the_api(server):
+    import base64
+    import urllib.error
+    import urllib.request
+    c, url = server
+    c.subjects_kv = FakeKV()
+
+    def post(body):
+        req = urllib.request.Request(url + "/api/events/e1/subject", method="POST",
+                                     headers={"Content-Type": "application/json"}, data=json.dumps(body).encode())
+        return urllib.request.urlopen(req, timeout=5)
+    for body, why in [({"name": "X", "crop_b64": "not base64!"}, "base64"),
+                      ({"name": "X", "crop_b64": base64.b64encode(b"GIF89a....").decode()}, "isn't a JPEG"),
+                      ({"name": "X", "crop_b64": base64.b64encode(_snap()).decode(), "frame_s": "soon"}, "")]:
+        with pytest.raises(urllib.error.HTTPError) as ex:
+            post(body)
+        assert ex.value.code == 400 and why in ex.value.read().decode()
+    assert "home.x" not in c.subjects
+    r = json.load(post({"name": "X", "crop_b64": base64.b64encode(_snap()).decode(), "frame_s": 2.5}))
+    assert r["subject"]["refs"] == [{"event_id": "e1", "at": r["subject"]["refs"][0]["at"], "frame_s": 2.5}]
+
+
 @pytest.fixture(scope="module")
 def regular_server():
     c = make_console()
