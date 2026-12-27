@@ -202,8 +202,7 @@ class App:
         async def on_debug(msg):
             _, _, site, name = msg.subject.split(".", 3)
             c = cams.get((site, name))
-            if c is None:
-                await reply(msg, b"", {"Cvkit-Error": "unknown camera"})
+            if c is None:   # not ours: another box on this site may have it, and NATS takes the first answer
                 return
             since = float(args(msg).get("since") or time.time() - 600)
             await reply(msg, json.dumps({"camera": name, "site": site, "now": time.time(),
@@ -211,12 +210,16 @@ class App:
 
         async def on_clips(msg):
             _, _, site, name = msg.subject.split(".", 3)
+            if not os.path.isdir(os.path.join(root, site, name)):
+                return      # never recorded here: stay quiet so the box that has the camera answers
             since = float(args(msg).get("since") or 0)
             await reply(msg, json.dumps(clips_mod.list_clips(self.cfg.clips.dir, site, name, since)).encode())
 
         async def on_clip(msg):
             _, _, site, name = msg.subject.split(".", 3)
             a = args(msg)
+            if not os.path.isdir(os.path.join(root, site, name)):
+                return
             path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
             if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
                     or not os.path.isfile(path):
@@ -247,15 +250,15 @@ class App:
         async def on_req(msg):
             _, _, site, name = msg.subject.split(".", 3)
             cam = cams.get(name)
-            if cam is not None and cam.cam.site != site:
-                cam = None
+            if cam is None or cam.cam.site != site:
+                return      # not ours: another box on this site may have it, and NATS takes the first answer
             try:
                 width = min(1920, max(160, int(msg.data or 640)))
             except ValueError:
                 width = 640
             k = cam.keyframe() if cam else None
             if cam is None or k is None or time.time() - k[1] > 30:
-                why = "unknown camera" if cam is None else "no recent picture (camera not streaming)"
+                why = "no recent picture (camera not streaming)"
                 await reply(msg, b"", {"Cvkit-Error": why})
                 return
             try:
