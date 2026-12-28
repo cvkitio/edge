@@ -292,12 +292,15 @@ class App:
 
     async def _wake_api(self, nc) -> None:
         """edge.wake.<site>.<camera>: wake a battery camera now (honours its wake_min_gap; never overlaps a wake)."""
-        cams = {(c.cam.site, c.cam.name): c for c in self.cams if c.wake is not None}
+        ours = {(c.cam.site, c.cam.name): c for c in self.cams}
+        cams = {k: c for k, c in ours.items() if c.wake is not None}
         if not cams:
             return
 
         async def on_wake(msg):
             _, _, site, name = msg.subject.split(".", 3)
+            if (site, name) not in ours:
+                return      # not ours: another box on this site may have it, and NATS takes the first answer
             c = cams.get((site, name))
             if c is None:
                 doc = {"ok": False, "error": "not a battery camera on this edge"}
