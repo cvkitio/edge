@@ -40,7 +40,8 @@ without it.
 |---|---|---|
 | Debian trixie base packages (python3, GStreamer core and plugins-base, PyGObject, libjpeg-turbo, tini) | various free licences, see `/usr/share/doc/*/copyright` | |
 | GStreamer plugins-good (rtsp, rtp, rtpmanager, udp, isomp4, matroska, jpeg) and plugins-bad (videoparsersbad), Debian 1.26.2 | LGPL-2.1-or-later | Only these plugin files are copied in; the packages' GPL plugins are not. |
-| FFmpeg 7.1.2, built in the image | LGPL-2.1-or-later | `--disable-gpl`-equivalent build (no `--enable-gpl`/`--enable-nonfree`): H.264/H.265 decoders only. Source: https://ffmpeg.org/releases/ffmpeg-7.1.2.tar.xz |
+| FFmpeg 7.1.5, built in the image | LGPL-2.1-or-later | `--disable-gpl`-equivalent build (no `--enable-gpl`/`--enable-nonfree`): H.264/H.265 decoders only. Source: https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz |
+| FFmpeg 7.1.5 libavcodec and libavutil, patched (`libavcodec_cvkit.so.61`, `libavutil_cvkit.so.59`), built in the image | LGPL-2.1-or-later | The H.265 motion-vector libraries described below, built by the same `ffmpeg/build.sh`; used only by `libemd_mvprobe.so`. Licence, patches and source location in `/opt/cvkit/ffmpeg/share/cvkit-ffmpeg/`. |
 | gst-libav 1.26.2, built in the image | LGPL-2.1-or-later | against the FFmpeg above |
 | PyAV 14.2.0, built in the image | BSD-3-Clause | against the FFmpeg above |
 | ONNX Runtime, NumPy, OpenCV, nats-py, protobuf, flatbuffers, packaging | as above | |
@@ -53,7 +54,7 @@ The package contains cvkit-detect, the inspector library, nats-py 2.17.0 (Apache
 and the Hailo runtime are not in the package: apt installs them from Debian and Raspberry Pi OS as
 dependencies, under those packages' own licences.
 
-## H.265 motion-vector libraries (`ffmpeg/`, optional, `/opt/cvkit`)
+## H.265 motion-vector libraries (`ffmpeg/`: in the container image, and an optional `/opt/cvkit` tarball for the Pi)
 
 | Component | Licence | Notes |
 |---|---|---|
