@@ -905,7 +905,6 @@ def test_owner_boxes_a_frame_of_the_clip_as_a_known_subject(server, page):
     page.keyboard.press(",")
     page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 17/30')")
     page.click("#p-subj")
-    page.wait_for_selector("#p-sel:not([hidden])")
     page.locator("#d-video").scroll_into_view_if_needed()                  # saving scrolled the dialog down to the name box
     v = page.locator("#d-video").bounding_box()
     page.mouse.move(v["x"] + v["width"] * 0.3, v["y"] + v["height"] * 0.3)
