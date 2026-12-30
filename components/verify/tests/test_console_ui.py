@@ -891,7 +891,7 @@ def test_owner_boxes_a_frame_of_the_clip_as_a_known_subject(server, page):
     page.mouse.move(v["x"] + v["width"] * 0.6, v["y"] + v["height"] * 0.5, steps=4)
     page.mouse.up()
     page.wait_for_selector("#d-frame-crop:not([hidden])")
-    assert not page.locator("#d-zoomed").is_visible()                     # not the super-resolution zoom
+    pw.expect(page.locator("#d-zoomed")).to_be_hidden()                    # not the super-resolution zoom
     note = page.locator("#d-draw-note").inner_text()
     assert "from the clip" in note and "frame 18" in note
     page.fill("#d-subj", "Courier van")
@@ -902,7 +902,7 @@ def test_owner_boxes_a_frame_of_the_clip_as_a_known_subject(server, page):
     assert len(s["refs"]) == 1 and s["refs"][0]["event_id"] == "e2" and 1.6 < s["refs"][0]["frame_s"] < 1.9
     w, h = Image.open(io.BytesIO(base64.b64decode(s["refs"][0]["jpeg_b64"]))).size
     assert 2.6 < w / h < 3.3                    # the box drawn on the 16:9 frame (half wide, 30% high), not the snapshot
-    assert not page.locator("#d-frame-crop").is_visible()                  # cleared once saved
+    pw.expect(page.locator("#d-frame-crop")).to_be_hidden()                # cleared once saved
     # another frame of the same clip adds a second picture rather than replacing the first
     page.keyboard.press(",")
     page.wait_for_function("document.querySelector('#p-time').textContent.includes('frame 17/30')")
