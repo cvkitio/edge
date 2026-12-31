@@ -44,7 +44,13 @@ done
 
 mkdir -p /srv/data/cvkit/verify/results /srv/data/share/cvkitio/vision-benchmark
 sed "s/IMAGE_TAG/$TAG/g" deploy/k8s.yaml | kubectl --context "$CTX" apply -f -
-for d in cvkit-verify cvkit-console; do
+# Event search (OpenSearch + cvkit-indexer, deploy/search.yaml). SEARCH=0 leaves it out.
+DEPLOYS="cvkit-verify cvkit-console"
+if [ "${SEARCH:-1}" != 0 ]; then
+  sed "s/IMAGE_TAG/$TAG/g" deploy/search.yaml | kubectl --context "$CTX" apply -f -
+  DEPLOYS="$DEPLOYS cvkit-indexer"
+fi
+for d in $DEPLOYS; do
   kubectl --context "$CTX" -n cvkit rollout restart "deploy/$d" >/dev/null
   kubectl --context "$CTX" -n cvkit rollout status "deploy/$d" --timeout=120s
 done

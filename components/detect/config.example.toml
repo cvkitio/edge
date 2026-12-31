@@ -79,3 +79,16 @@ fps = 10
 # fps = 10
 # codec = "h265"                # h264 (default), h265, or auto (ask the camera at startup): what the stream carries
 # gate = { floor_min_bytes = 200 }   # per-camera override of [gate]
+
+# Battery cameras that sleep (Reolink Argus...), through a Neolink bridge run as its own container.
+# See INSTALL.md, "Battery and solar cameras", and examples/battery/.
+# [mqtt]
+# url = "mqtt://127.0.0.1:1883"        # the broker the bridge publishes motion to
+# [[camera]]
+# name = "gate"
+# url = "rtsp://${CAMERA_BRIDGE_USER}:${CAMERA_BRIDGE_PASS}@127.0.0.1:8554/gate/subStream"
+# codec = "h264"
+# mode = "wake"                # "always" (default): stream all the time
+# wake_every = 600             # a look every 10 minutes; below 300 s the battery runs down on a typical panel
+# wake_seconds = 6             # frames per look, then the stream closes and the camera sleeps
+# wake_on_motion = true        # also look on neolink/gate/status/motion "on"
