@@ -7,9 +7,11 @@
 #   ci/nas01/detect-gst-tests.sh --poll    test every open PR head (from this repo, never a fork) that has no
 #                                          nas01/detect-gst status yet; run by the systemd user timer
 #
-# It skips, posting nothing (the next poll tries again), while nas01 is busy: 1-minute load average above
-# CVKIT_CI_MAX_LOAD (6), or any GitHub Actions runner pod (ARC EphemeralRunner: Voxhelm and other builds)
-# running on the k3s context CVKIT_CI_KUBE_CONTEXT (nas01).
+# While nas01 is busy it posts a pending status "skipped, nas01 busy: <why>" (never a pass) and the next poll
+# tries again. Busy means: 1-minute load average above CVKIT_CI_MAX_LOAD (12), or any GitHub Actions runner
+# pod (ARC EphemeralRunner: Voxhelm and other builds) running on the k3s context CVKIT_CI_KUBE_CONTEXT (nas01).
+# CVKIT_CI_IGNORE_LOAD=1 drops the load test for a one-off run; a running build still stops it.
+# The tests run at low priority (nice, idle I/O class, low container CPU shares).
 #
 # Settings (environment): CVKIT_DETECT_IMAGE (default: the newest cvkit-detect:*-amd64 image),
 # CVKIT_CI_STATE (default ~/.local/state/cvkit-ci/detect-gst: logs and the pytest it mounts), CVKIT_CI_REPO
@@ -19,7 +21,7 @@ set -uo pipefail
 REPO=${CVKIT_CI_REPO:-cvkitio/edge}
 CONTEXT=nas01/detect-gst
 STATE=${CVKIT_CI_STATE:-$HOME/.local/state/cvkit-ci/detect-gst}
-MAX_LOAD=${CVKIT_CI_MAX_LOAD:-6}
+MAX_LOAD=${CVKIT_CI_MAX_LOAD:-12}
 KUBE_CONTEXT=${CVKIT_CI_KUBE_CONTEXT:-nas01}
 TIMEOUT_S=${CVKIT_CI_TIMEOUT_S:-1200}
 mkdir -p "$STATE/logs"
@@ -33,7 +35,7 @@ flock -n 9 || { log "another run is in progress; skipping"; exit 0; }
 busy() {   # prints why nas01 is busy and returns 0, or returns 1
   local load runners
   load=$(cut -d' ' -f1 /proc/loadavg)
-  if awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(l > m) }'; then
+  if [ "${CVKIT_CI_IGNORE_LOAD:-0}" != 1 ] && awk -v l="$load" -v m="$MAX_LOAD" 'BEGIN { exit !(l > m) }'; then
     echo "load average $load > $MAX_LOAD"; return 0
   fi
   if ! runners=$(kubectl --context "$KUBE_CONTEXT" get ephemeralrunners -A --no-headers 2>/dev/null); then
@@ -66,7 +68,11 @@ pytest_dir() {   # pytest for the image's Python, kept on the host and mounted r
 
 run_one() {   # sha
   local sha=$1 why img py pt src out rc summary
-  if why=$(busy); then log "nas01 busy ($why): not testing $sha now"; return 0; fi
+  if why=$(busy); then
+    log "nas01 busy ($why): not testing $sha now"
+    status "$sha" pending "$(printf 'skipped, nas01 busy: %s' "$why" | cut -c1-140)"
+    return 0
+  fi
   img=$(image)
   if [ -z "$img" ]; then log "no cvkit-detect image on this host"; return 1; fi
   py=$(docker run --rm --entrypoint /opt/cvkit/venv/bin/python "$img" -c 'import sys; print("%d.%d" % sys.version_info[:2])') \
@@ -79,7 +85,7 @@ run_one() {   # sha
   fi
   log "testing $sha in $img (log $out)"
   status "$sha" pending "running in $img"
-  timeout "$TIMEOUT_S" docker run --rm --network none --read-only --tmpfs /tmp \
+  nice -n 19 ionice -c 3 timeout "$TIMEOUT_S" docker run --rm --network none --read-only --tmpfs /tmp --cpu-shares 128 \
       --entrypoint /opt/cvkit/venv/bin/python \
       -v "$src:/src:ro" -v "$pt:/pytest:ro" -w /src/components/detect \
       -e PYTHONPATH=/src/components/detect:/pytest -e PYTHONDONTWRITEBYTECODE=1 \
@@ -109,5 +115,5 @@ case "${1:-}" in
       done
     ;;
   [0-9a-f]*) run_one "$1" ;;
-  *) sed -n '2,17p' "$0"; exit 2 ;;
+  *) sed -n '2,18p' "$0"; exit 2 ;;
 esac
