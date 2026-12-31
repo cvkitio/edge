@@ -124,3 +124,17 @@ spec:
   podSelector: {matchLabels: {app: nats}}
   policyTypes: [Egress]
   egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: verify-nats-out-only, namespace: NAMESPACE}
+spec:
+  # cvkit-verify replays recorded verdicts: it talks to the demo NATS and nothing else (no model, no push, no internet)
+  podSelector: {matchLabels: {app: cvkit-demo-verify}}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: [{podSelector: {matchLabels: {app: nats}}}]
+      ports: [{port: 4222, protocol: TCP}]
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]

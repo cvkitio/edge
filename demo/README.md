@@ -87,12 +87,61 @@ What stands between the internet and the demo (`demo/public.yaml`, tested throug
 | traefik | Only `GET`/`HEAD` under `/cvkit-demo/`, never `/cvkit-demo/app`; anything else is traefik's 404 and never reaches the pod. Request bodies over 1 KB: 413 | POST, PUT, DELETE, OPTIONS 404; 5 KB body 413 |
 | traefik | Rate limit 60/s (burst 120) and 40 requests in flight, for all visitors together: Funnel traffic reaches traefik from one address, so the limits can't be per visitor. The pods' CPU and memory limits cap the rest | 300 requests at once: 141 served, 159 got 429, normal again 3 s later |
 | traefik | CSP (`default-src 'none'`, self only, no `eval`, Google Fonts), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `noindex`, no `Server` banner | headers present; the page runs with no CSP violations |
-| Network | Console: in from traefik only, out to the demo NATS only. Detector: out to NATS and the stream server only. NATS: in from the namespace only, no egress | from the pods, the LAN, the Pi, nas01's SSH, the k8s API, the tailnet and the internet are all refused |
+| Network | Console: in from traefik only, out to the demo NATS only. Detector: out to NATS and the stream server only. Verify (replay): out to NATS only, nothing in. NATS: in from the namespace only, no egress | from the pods, the LAN, the Pi, nas01's SSH, the k8s API, the tailnet and the internet are all refused |
 | Pods | non-root console with a read-only root filesystem; CPU and memory limits on every pod | |
 
 The stream server's published port is DNATed by Docker to its container, and NetworkPolicies see the post-DNAT
 address, so `deploy.sh` also allows the container's Docker network (on the stream port only). Set
 `STREAM_NAT_CIDR` if it can't find it.
+
+## Verdicts, watch rules and alerts (replayed)
+
+**The demo shows the vision model's real verdicts, "also in view", watch-rule matches and alerts, and makes no model
+calls: cvkit-verify runs in replay mode and answers each detection from a verdict recorded on an earlier pass of the
+same looped feed.** Every replayed event and alert says so: a "replayed" tag on the card, and "recorded ... and
+replayed (no live call)" in the event's details.
+
+```sh
+python3 -I demo/make_configs.py --demo <demo> --host <stream-host> -n 40   # also writes verify.toml, verify-record.toml
+OPENROUTER_API_KEY=... MIN_KEY_USD=0 demo/record.sh <demo> 65             # on nas01: record one loop of every feed
+demo/deploy.sh <demo>                                                     # uploads vision-cache.jsonl to the demo NATS
+```
+
+- **Record (`record.sh`, nas01 only):** cvkit-verify in record mode from this machine, through a port-forward to the
+  demo NATS. The public namespace has no internet and no key. 65 minutes covers one loop of every feed: the
+  hour-long building-site and street recordings once, the 5-minute MEVA loops about 12 times. Resumable: a moment
+  already recorded is answered from the file. It stops calling the model at `--record-usd` (default US$1) over the
+  whole file.
+- **Replay (`verify.toml`, the `cvkit-demo-verify` Deployment):** reads the recording from the NATS object store
+  `cvkit_vision_cache` and never calls a model. The service drops any API key in this mode, and its NetworkPolicy
+  allows only NATS and DNS. A detection with no close recording is published as unverified ("no recorded verdict"),
+  and no rule alerts on it.
+- **How a recording is found:** the events carry no playback position, and mediamtx restarts a loop whenever its
+  ffmpeg does. So a detection is matched to the nearest recording of the same camera, label family and prompt: box
+  overlap, and difference hashes of the box and of the whole frame (`components/verify/cvkit_verify/replay.py`).
+  Changing a rule's watch phrase changes the prompt for its cameras: record again.
+- **Rules (`demo/verify_config.py`):** they replace the KV rules at every start (`rules_from_config`), so a redeploy
+  recreates them. The console is read-only, so visitors see them on the Watch rules tab but can't edit them.
+  `unverified = false` on all of them: only a recorded verdict alerts. Alerts go to NATS only (`push = false`), and
+  the policy gives the pod no route to Telegram, mail or push anyway. Events → "Alerts only" lists them.
+
+| Rule | On | How |
+|---|---|---|
+| Person on the building site | the 4 building-site recordings | person, cooldown 2 min |
+| Vehicle at the pumps | the gas station forecourt (MEVA hospital G4, 3 feeds) | vehicle + watch phrase "a vehicle stopped beside a fuel pump under the canopy", re-arms after 10 min |
+| Someone on the stairs at night | the 6 stairwell feeds | person + watch phrase "it is night: ...". The footage's own time of day, since wall-clock `hours` mean nothing on a loop |
+| Delivery van or truck | every camera | vehicle + watch phrase "a van, pickup, lorry or truck (not an ordinary car)", re-arms after 15 min |
+| Dog or other animal | every camera | animal, `include_others`: also when the model sees an animal elsewhere in the frame |
+| Pedestrian in the traffic | the street and intersection recordings | person, `include_others`: a car detection alerts when the model sees people beside it |
+
+Measured on nas01, 11 Dec 2026:
+
+| | |
+|---|---|
+| Recording | 196 verdicts from `anthropic/claude-haiku-5.5` over 87 minutes, which covers every feed's loop at least once. US$0.093 in all, about US$0.0005 a call |
+| Replay, first 30 minutes live | 186 checks with the recording loaded: 127 hits (68%), 45 nearest (24%), 14 misses (8%). So 92% of checks got a recorded verdict. 10 alerts, 0 model calls, US$0 |
+| Why not exact matches | The detector doesn't start the same tracks on every pass: only 70% of events have an earlier event within 1.5 s of the same loop position, even with ten earlier loops to choose from. The nearest recording is usually the same object a few seconds earlier or later |
+| Loop position | Stable to within ±0.2 s over 7 loops (35 minutes) of a 5-minute feed |
 
 ## Privacy and licences
 

@@ -123,6 +123,8 @@ spec:
             # event clips fetched from the edges (MP4 + HLS segments), least recently used out first
             - {name: CVKIT_CLIP_CACHE_DIR, value: /cache}
             - {name: CVKIT_CLIP_CACHE_MB, value: "2000"}
+            # event search (deploy/search.yaml); the Search tab hides when this doesn't answer
+            - {name: CVKIT_SEARCH_URL, value: "http://cvkit-search.cvkit:9200"}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts:
