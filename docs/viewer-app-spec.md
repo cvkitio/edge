@@ -66,6 +66,12 @@ Every screen respects the current site selection (§9). Times are shown in the s
   (`false_alarm`, `correct`, `none`), day / since-until. Filters live in the route query so a link
   reproduces the view.
 - Paging: `GET /api/events?...&limit=50&before=<last event_id>` until `more` is false.
+- Dates (built): `date_from` / `date_to` (`YYYY-MM-DD`, both inclusive, either optional) are calendar days in
+  the console's time zone (`tz` in `/api/facets`), converted on the server, so the app sends the day and not
+  its own midnights. `since` / `until` (ISO timestamps with any offset, or epoch seconds) still work and are
+  compared as instants; with both kinds the narrower bound wins. A bad date answers 400. Paging with
+  `before` keeps the range. The console offers Today, Yesterday, Last 7 days, Last 30 days and a custom range.
+- Removed cameras' events are left out (see §3.3); an owner can add `include_removed=1`.
 - Refresh: pull to refresh; in the foreground, poll for newer events every 15 s (§7.3).
 
 ### 3.2 Event detail
@@ -92,6 +98,14 @@ Every screen respects the current site selection (§9). Times are shown in the s
   10 s by default (setting), at most 4 requests in flight, pause when the app is backgrounded or the tab
   hidden, show the previous image while the next one loads.
 - Tap a tile: larger still with manual refresh, and that camera's recent events.
+- Removing a camera (built, owner only; 403 for reviewer and viewer, 404 for a site the person can't see):
+  `DELETE /api/cameras/{site}/{camera}` hides it from `/api/cameras`, `/api/facets` and the default
+  `/api/events` (KV `cvkit_cameras_removed`, record `{site, camera, by, at}`). Nothing is deleted: events and
+  clips age out as usual. The reply adds `still_detected_by` (edges whose heartbeat still lists it) and a
+  `warning` to show when that list isn't empty (detection stops only when the camera leaves that edge's
+  detect.toml). `GET /api/cameras/removed` lists them (same fields plus `name`);
+  `POST /api/cameras/{site}/{camera}/restore` brings one back (404 if it isn't removed). An owner can pass
+  `include_removed=1` to `/api/cameras` (removed ones carry `removed: {...}`) and `/api/events`.
 
 ### 3.4 Analytics
 - Detections over time for the selected site (or all sites), stacked by label, and per camera

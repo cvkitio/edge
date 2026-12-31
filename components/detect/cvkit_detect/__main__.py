@@ -19,6 +19,10 @@ It also answers requests for a still of each camera (see thumbs.py):
     edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
     edge.frame.<site>.<camera>                  request {"file", "t"} -> JPEG of the clip's frame at t seconds
     events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
+    edge.wake.<site>.<camera>                   request -> JSON: wake a battery camera now (mode = "wake")
+
+Battery cameras (mode = "wake", wake.py) also listen to their own motion alerts on the [mqtt] broker
+(the bridge's topic, neolink/<camera>/status/motion by default).
 
 It watches KV cvkit_labels on its own server for what counts as a detection, per site and camera (labels.py).
 """
@@ -47,6 +51,7 @@ from . import home, natsd  # noqa: E402
 from . import pipeline as pipeline_mod  # noqa: E402
 from . import clips as clips_mod  # noqa: E402
 from . import thumbs  # noqa: E402
+from . import wake as wake_mod  # noqa: E402
 from .labels import LabelWatcher  # noqa: E402
 from .pipeline import CameraPipeline, Result, Tier1Pool  # noqa: E402
 
@@ -201,7 +206,7 @@ class App:
                 dt = max(now - t0, 1e-6)
                 open_s = c.gate.total_open(time.time())
                 cams[c.cam.name] = {
-                    "state": c.stats.state,
+                    "state": c.wake.state if c.wake is not None else c.stats.state,
                     "fps": round((c.stats.frames - f0) / dt, 2),
                     "tier1_fps": round((c.stats.tier1_frames - t10) / dt, 2),
                     "gate": "open" if c.gate.is_open else "closed",
@@ -222,6 +227,8 @@ class App:
                     "min_confidence": c.tracker.policy.min_confidence,
                     "labels_from": getattr(c, "labels_from", "config"),        # camera | site | config
                     **({"mv": c.mv.stats()} if c.mv is not None else {}),
+                    # battery camera: asleep / waking / awake / unreachable, last and next wake (wall time)
+                    **({"mode": "wake", "wake": c.wake.status()} if c.wake is not None else {}),
                 }
                 prev[c.cam.name] = (c.stats.frames, c.stats.tier1_frames, open_s, now)
             tier1 = {"slots": len(self.pool.all_slots()),
@@ -229,7 +236,10 @@ class App:
                      "denied": self.pool.denied, **self.pool.queue_stats(time.time())}
             log.info("status tier1=%s %s", json.dumps(tier1), json.dumps(cams))
             playing = sum(1 for v in cams.values() if v["state"] == "playing")
-            log.info("summary: %d/%d camera(s) playing, %d event(s) published, gates open: %s", playing, len(cams),
+            battery = {n: v["state"] for n, v in cams.items() if v.get("mode") == "wake"}
+            log.info("summary: %d/%d camera(s) playing%s, %d event(s) published, gates open: %s", playing,
+                     len(cams) - len(battery),
+                     "; battery: " + ", ".join(f"{n} {s}" for n, s in battery.items()) if battery else "",
                      self.published, ", ".join(n for n, v in cams.items() if v["gate"] == "open") or "none")
             host_doc = host.sample()
             for site in sorted({c.site for c in self.cfg.cameras}):
@@ -266,8 +276,7 @@ class App:
         async def on_debug(msg):
             _, _, site, name = msg.subject.split(".", 3)
             c = cams.get((site, name))
-            if c is None:
-                await reply(msg, b"", {"Cvkit-Error": "unknown camera"})
+            if c is None:   # not ours: another box on this site may have it, and NATS takes the first answer
                 return
             since = float(args(msg).get("since") or time.time() - 600)
             await reply(msg, json.dumps({"camera": name, "site": site, "now": time.time(),
@@ -275,6 +284,8 @@ class App:
 
         async def on_clips(msg):
             _, _, site, name = msg.subject.split(".", 3)
+            if not os.path.isdir(os.path.join(root, site, name)):
+                return      # never recorded here: stay quiet so the box that has the camera answers
             since = float(args(msg).get("since") or 0)
             found = await loop.run_in_executor(None, clips_mod.list_clips, self.cfg.clips.dir, site, name, since)
             await reply(msg, json.dumps(found).encode())
@@ -282,6 +293,8 @@ class App:
         async def on_clip(msg):
             _, _, site, name = msg.subject.split(".", 3)
             a = args(msg)
+            if not os.path.isdir(os.path.join(root, site, name)):
+                return
             path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
             if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
                     or not os.path.isfile(path):
@@ -343,15 +356,21 @@ class App:
         async def on_req(msg):
             _, _, site, name = msg.subject.split(".", 3)
             cam = cams.get(name)
-            if cam is not None and cam.cam.site != site:
-                cam = None
+            if cam is None or cam.cam.site != site:
+                return      # not ours: another box on this site may have it, and NATS takes the first answer
             try:
                 width = min(1920, max(160, int(msg.data or 640)))
             except ValueError:
                 width = 640
             k = cam.keyframe() if cam else None
-            if cam is None or k is None or time.time() - k[1] > 30:
-                why = "unknown camera" if cam is None else "no recent picture (camera not streaming)"
+            w = cam.wake if cam else None
+            if w is not None and k is None:
+                nxt = "" if w.active else f"; next look in {max(0, round(w.next_wake - time.time()))} s"
+                await reply(msg, b"", {"Cvkit-Error": f"battery camera {w.state}: no picture yet{nxt}",
+                                       "Cvkit-Wake": w.state})
+                return
+            if cam is None or k is None or (w is None and time.time() - k[1] > 30):
+                why = "no recent picture (camera not streaming)"
                 await reply(msg, b"", {"Cvkit-Error": why})
                 return
             try:
@@ -360,10 +379,57 @@ class App:
                 log.warning("thumb %s: %s", cam.cam.name, ex)
                 await reply(msg, b"", {"Cvkit-Error": f"decode failed: {ex}"[:200]})
                 return
-            await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}"})
+            # a battery camera answers with the picture from its last wake, and says it is asleep
+            await reply(msg, jpg, {"Content-Type": "image/jpeg", "Cvkit-Ts": f"{k[1]:.3f}",
+                                   **({"Cvkit-Wake": w.state} if w is not None else {})})
 
         for site in sorted({c.site for c in self.cfg.cameras}):
             await nc.subscribe(f"edge.thumb.{site}.*", cb=spawn(on_req))
+
+    async def _wake_api(self, nc) -> None:
+        """edge.wake.<site>.<camera>: wake a battery camera now (honours its wake_min_gap; never overlaps a wake)."""
+        ours = {(c.cam.site, c.cam.name): c for c in self.cams}
+        cams = {k: c for k, c in ours.items() if c.wake is not None}
+        if not cams:
+            return
+
+        async def on_wake(msg):
+            _, _, site, name = msg.subject.split(".", 3)
+            if (site, name) not in ours:
+                return      # not ours: another box on this site may have it, and NATS takes the first answer
+            c = cams.get((site, name))
+            if c is None:
+                doc = {"ok": False, "error": "not a battery camera on this edge"}
+            else:
+                queued = c.wake_request()
+                doc = {"ok": True, "queued": queued, **c.wake.status()}
+            if msg.reply:
+                await nc.publish(msg.reply, json.dumps(doc).encode())
+
+        for site in sorted({s for s, _ in cams}):
+            await nc.subscribe(f"edge.wake.{site}.*", cb=on_wake)
+
+    def _motion_listener(self) -> asyncio.Task | None:
+        """The battery cameras' own motion alerts, from the bridge's MQTT broker ([mqtt], wake_on_motion)."""
+        by_topic: dict[str, list[CameraPipeline]] = {}
+        for c in self.cams:
+            if c.wake is not None and c.cam.wake_on_motion:
+                by_topic.setdefault(c.cam.motion_topic, []).append(c)
+        if not by_topic or self.cfg.mqtt is None:
+            return None
+
+        def on_message(topic: str, payload: bytes) -> None:
+            if not wake_mod.is_motion(payload):
+                return
+            for pattern, cams in by_topic.items():
+                if wake_mod.topic_matches(pattern, topic):
+                    for c in cams:
+                        if c.wake_motion():
+                            log.info("%s: motion alert on %s; waking", c.cam.name, topic)
+
+        sub = wake_mod.MQTTSubscriber(self.cfg.mqtt, list(by_topic), on_message,
+                                      client_id=f"cvkit-detect-{self.cfg.edge}")
+        return asyncio.create_task(sub.run(), name="mqtt")
 
     async def run(self) -> None:
         Gst.init(None)
@@ -396,6 +462,8 @@ class App:
         self._labels_task = asyncio.create_task(self.labels.run(js), name="labels")   # held: runs until exit
         await self._thumbs(nc)
         await self._debug_api(nc)
+        await self._wake_api(nc)
+        mqtt = self._motion_listener()
 
         await stop.wait()
         log.info("stopping")
@@ -412,6 +480,8 @@ class App:
         await asyncio.sleep(0.2)
         pub.cancel()
         status.cancel()
+        if mqtt is not None:
+            mqtt.cancel()
         await nc.drain()
 
 

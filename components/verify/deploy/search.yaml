@@ -1,0 +1,106 @@
+# Event search on nas01, namespace cvkit: OpenSearch (one node) and cvkit-indexer (cvkit_verify/indexer.py).
+#
+#   components/verify/deploy/deploy.sh      applies this with k8s.yaml (SEARCH=0 leaves it out)
+#
+# Search is a cvkit+ cloud feature; nas01 runs it as a stand-in until that cloud exists. Moving it is a deployment
+# change: run this file (or a managed OpenSearch) in the cloud, point cvkit-indexer's NATS at the cloud end of the
+# leaf link, and set CVKIT_SEARCH_URL (plus CVKIT_SEARCH_USER/PASSWORD with the security plugin on) for both services.
+#
+# OpenSearch here: ClusterIP only, and a NetworkPolicy lets only cvkit-indexer and cvkit-console reach it. The
+# security plugin is off because nothing else can connect; turn it on (TLS + basic auth) anywhere that isn't true.
+# Memory: 1 GB heap, 2 GiB limit. Data on a local-path PVC; one index per month, 13 months kept (the indexer deletes
+# older months once a day).
+apiVersion: v1
+kind: Service
+metadata:
+  name: cvkit-search
+  namespace: cvkit
+spec:
+  selector: {app: cvkit-search}
+  ports: [{port: 9200, targetPort: http, name: http}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: cvkit-search
+  namespace: cvkit
+spec:
+  serviceName: cvkit-search
+  replicas: 1
+  selector: {matchLabels: {app: cvkit-search}}
+  template:
+    metadata:
+      labels: {app: cvkit-search}
+    spec:
+      securityContext: {fsGroup: 1000}
+      containers:
+        - name: opensearch
+          image: opensearchproject/opensearch:2.19.9
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: discovery.type, value: single-node}
+            - {name: cluster.name, value: cvkit-search}
+            - {name: bootstrap.memory_lock, value: "false"}
+            - {name: OPENSEARCH_JAVA_OPTS, value: "-Xms1g -Xmx1g"}
+            - {name: DISABLE_SECURITY_PLUGIN, value: "true"}
+            - {name: DISABLE_INSTALL_DEMO_CONFIG, value: "true"}
+            - {name: DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI, value: "true"}
+            - {name: action.auto_create_index, value: "cvkit-*"}
+          ports: [{containerPort: 9200, name: http}]
+          readinessProbe:
+            httpGet: {path: "/_cluster/health?local=true", port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 100m, memory: 1536Mi}
+            limits: {memory: 2Gi}
+          volumeMounts: [{name: data, mountPath: /usr/share/opensearch/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources: {requests: {storage: 20Gi}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cvkit-search-indexer-and-console-only
+  namespace: cvkit
+spec:
+  podSelector: {matchLabels: {app: cvkit-search}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app: cvkit-indexer}}
+        - podSelector: {matchLabels: {app: cvkit-console}}
+      ports: [{port: 9200, protocol: TCP}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cvkit-indexer
+  namespace: cvkit
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: cvkit-indexer}}
+  template:
+    metadata:
+      labels: {app: cvkit-indexer}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000}
+      containers:
+        - name: indexer
+          image: cvkit-verify:IMAGE_TAG
+          imagePullPolicy: Never
+          command: ["cvkit-indexer", "-c", "/etc/cvkit-verify/config.toml"]
+          env:
+            - {name: CVKIT_SEARCH_URL, value: "http://cvkit-search.cvkit:9200"}
+          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}]
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 256Mi}
+      volumes:
+        - name: config
+          configMap: {name: cvkit-verify}

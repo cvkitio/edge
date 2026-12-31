@@ -10,6 +10,11 @@
  *  - Concurrent producer/consumer (basic stress, no TSan deps needed).
  */
 
+/* cmocka 1.x needs these before cmocka.h */
+#include <stdarg.h>
+#include <stddef.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <cmocka.h>
 #include "emd/ringbuf.h"
 
@@ -257,7 +262,7 @@ static void test_concurrent_producer_consumer(void **state) {
 /* --------------------------------------------------------------------- */
 
 int main(void) {
-    const CMUnitTest tests[] = {
+    const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_create_destroy),
         cmocka_unit_test(test_push_single),
         cmocka_unit_test(test_multiple_nals_snapshot),

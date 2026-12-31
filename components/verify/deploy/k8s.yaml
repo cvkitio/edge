@@ -120,6 +120,8 @@ spec:
             - {name: ALERT_WEBHOOK_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: ALERT_WEBHOOK_URL, optional: true}}}
             - {name: FIREBASE_SERVICE_ACCOUNT, valueFrom: {secretKeyRef: {name: cvkit-verify, key: FIREBASE_SERVICE_ACCOUNT, optional: true}}}
             - {name: APP_URL, valueFrom: {secretKeyRef: {name: cvkit-verify, key: APP_URL, optional: true}}}
+            # event search (deploy/search.yaml); the Search tab hides when this doesn't answer
+            - {name: CVKIT_SEARCH_URL, value: "http://cvkit-search.cvkit:9200"}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
           volumeMounts:
