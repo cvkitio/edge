@@ -28,6 +28,11 @@ A small web app next to cvkit-verify on nas01 (same image, its own Deployment), 
             ``auto_describe`` (default off) does the same for a camera when it first heartbeats, one call every
             ``describe_every_s``, within ``describe_max_usd_day`` and never once cvkit-verify's daily budget is
             used. A name a person typed always wins: only apply replaces it.
+  Investigations  a case file of events (``/api/investigations``, investigations.py): attaching an event copies its
+            clip (from the edge box), snapshot and verdict into KV ``cvkit_investigations`` and the object store
+            ``cvkit_investigation_clips`` on the hub, kept until deleted (no max age, no TTL). Owners and reviewers
+            create, attach and annotate; only an owner removes an item or deletes an investigation. Export is a zip of
+            the clips, snapshots and a manifest with SHA-256s, to hand on (police, insurer).
 
 It also runs straight against one edge box's own NATS (deploy/k8s-site.yaml), with no hub and no cvkit-verify:
 set ``detect_stream`` to the edge's stream (``EDGE_DETECT``) and leave ``verified_stream`` empty, or name one that
@@ -36,7 +41,8 @@ the cloud switch is hidden and the rules are shown as configured.
 
   role = "owner"       everything (the default)
   role = "reviewer"    view everything and mark events correct / false alarm, nothing else: every other write
-                       answers 403 and the page hides those controls
+                       answers 403 and the page hides those controls; it may also open investigations and add
+                       events and notes to them (deleting them is the owner's)
   role = "viewer"      read-only, for the public demo: every write answers 403 (review marks too), and so do the
                        super-resolution zoom and the registered-devices list; the page hides those controls
   sites = ["a", "b"]   only these sites' events, cameras and analytics (default: every site). Sites added in the
@@ -44,6 +50,9 @@ the cloud switch is hidden and the rules are shown as configured.
   [auth]               who may sign in and with which role (cvkit_verify/auth.py): mode = "none" (the role above for
                        everyone; the default), "oidc" (sign in with Google or Microsoft; [auth.users] maps verified
                        emails to roles and, optionally, sites) or "basic" (a proxy's basic-auth login, owner by default)
+  Remove camera        owner only: DELETE /api/cameras/<site>/<camera> hides a camera that's gone (KV
+                       ``cvkit_cameras_removed``) from the camera lists, pickers and events list; nothing is deleted and
+                       POST .../restore brings it back. An edge still detecting it carries on: change its detect.toml
   Admin tab            owner only (hidden, and 403 for anyone else): every site's edges, leaf link, cameras and last
                        event; add a site (the edge box's files, ready to copy, and the hub side: DETECT's source and
                        the site list) or remove one. See docs/deployment/adding-a-site.md
@@ -75,7 +84,8 @@ import nats
 from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
-from . import auth as auth_, describe as describelib, fcm, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
+from . import search as searchlib
+from . import auth as auth_, describe as describelib, fcm, investigations as invlib, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -126,6 +136,9 @@ class ConsoleConfig:
     auto_describe: bool = False     # name and describe a camera when it first heartbeats (needs OPENROUTER_API_KEY)
     describe_every_s: float = 20.0  # at most one automatic describe call this often
     describe_max_usd_day: float = 0.5   # automatic and bulk describe calls stop for the day after this
+    investigations_kv: str = invlib.KV_BUCKET        # investigations (kept until deleted)
+    investigations_bucket: str = invlib.OBJ_BUCKET   # their clips and snapshots (object store)
+    investigation_max_bytes: int = 0  # 0: no limit of its own (the hub's JetStream file store is the limit)
 
 
 def load(path: str) -> ConsoleConfig:
@@ -152,6 +165,8 @@ SEEN_BUCKET = "cvkit_camera_seen"
 REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
 # Reads a viewer (the public demo) may not make: super-resolution of people in public footage (privacy, and it
 # costs CPU per click) and the push devices registered on this console.
+# Investigations: a reviewer may open them and add events and notes (POST/PATCH); DELETE is the owner's.
+INVESTIGATION_WRITES = re.compile(r"^/api/investigations(/[a-z0-9]{6,32}(/items(/[A-Za-z0-9_-]{1,64})?)?)?$")
 VIEWER_DENIED_READS = re.compile(r"^/api/(snapshot/[^/]+/zoom|devices(/.*)?|subjects(/.*)?)$")
 TAG = re.compile(r"[^\x00-\x1f]{1,40}")
 
@@ -189,6 +204,7 @@ class Index:
         self.events: dict[str, dict] = {}
         self.order: list[str] = []
         self.alerts: dict[str, dict] = {}
+        self.t: dict[str, float | None] = {}   # event id -> its ts as epoch seconds (date filters compare these)
         self.fallback = ""        # cvkit-verify's fallback model, to label events from before fallback_from existed
         self.sites: set[str] = set()   # keep only these sites' events (empty = all)
 
@@ -208,18 +224,23 @@ class Index:
         if eid not in self.events:
             self.order.append(eid)
         self.events[eid] = doc
+        self.t[eid] = _epoch(doc.get("ts"))
         if len(self.order) > self.cap:
             for old in self.order[: len(self.order) - self.cap]:
                 self.events.pop(old, None)
                 self.alerts.pop(old, None)
+                self.t.pop(old, None)
             del self.order[: len(self.order) - self.cap]
 
     def query(self, *, site: str = "", camera: str = "", label: str = "", status: str = "", review: str = "",
-              since: str = "", until: str = "", before: str = "", limit: int = 100,
+              since: str | float = "", until: str | float = "", before: str = "", limit: int = 100,
               reviews: dict[str, dict] | None = None, sites: set[str] | None = None,
-              tag: str = "") -> tuple[list[dict], bool]:
+              tag: str = "", hidden: set[tuple[str, str]] | None = None) -> tuple[list[dict], bool]:
+        """Newest first. ``since``/``until`` (inclusive) are ISO timestamps with any UTC offset ("Z" too) or epoch
+        seconds; they're compared as instants, not strings. ``hidden``: (site, camera) pairs left out (removed cameras)."""
         reviews = reviews or {}
         out, more = [], False
+        t0, t1 = _bound(since), _bound(until)
         seen_before = not before
         for eid in reversed(self.order):
             if not seen_before:
@@ -229,6 +250,8 @@ class Index:
             if (site and d.get("site") != site) or (camera and d.get("camera") != camera):
                 continue
             if sites is not None and d.get("site") not in sites:
+                continue
+            if hidden and (d.get("site", ""), d.get("camera", "")) in hidden:
                 continue
             lab = (d.get("verdict") or {}).get("label") or (d.get("claim") or {}).get("label", "")
             # a label also finds events where the model saw that family elsewhere in the frame (verdict.others)
@@ -248,11 +271,14 @@ class Index:
                 det = ((d.get("verdict") or {}).get("detail") or "").lower()
                 if not any(t_ in x for x in tags) and t_ not in subj and t_ not in det:
                     continue
-            ts = d.get("ts", "")
-            if since and ts < since:
-                break
-            if until and ts > until:
-                continue
+            if t0 is not None or t1 is not None:
+                t = self.t.get(eid)
+                if t is None:          # no readable time: it can't be in a date range
+                    continue
+                if t0 is not None and t < t0:
+                    break              # events arrive in time order, so everything older follows
+                if t1 is not None and t > t1:
+                    continue
             if len(out) >= limit:
                 more = True
                 break
@@ -294,9 +320,54 @@ def _epoch(ts) -> float | None:
     if isinstance(ts, (int, float)):
         return float(ts)
     try:
-        return dt.datetime.fromisoformat(str(ts)).timestamp()
+        d = dt.datetime.fromisoformat(str(ts))
     except ValueError:
         return None
+    if d.tzinfo is None:      # a timestamp with no offset is UTC (every producer writes UTC)
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.timestamp()
+
+
+def _bound(v) -> float | None:
+    """A since/until bound as epoch seconds: an ISO timestamp, epoch seconds (number or numeric string), or ""."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    t = _epoch(v)
+    if t is None:
+        raise ValueError(f"not a time: {v!r}")
+    return t
+
+
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def day_range(date_from: str, date_to: str, tz: str) -> tuple[float | None, float | None]:
+    """Local calendar days (YYYY-MM-DD, both inclusive, either may be "") in the console's time zone, as epoch
+    seconds: midnight starting ``date_from`` to the last instant before the midnight after ``date_to``. DST-safe:
+    each midnight is resolved in ``tz`` on its own date, so a 23 or 25 hour day is still one whole day."""
+    z = ZoneInfo(tz)
+
+    def midnight(day: dt.date) -> float:
+        return dt.datetime(day.year, day.month, day.day, tzinfo=z).timestamp()
+
+    def parse(s: str) -> dt.date | None:
+        if not s:
+            return None
+        if not DAY.fullmatch(s):
+            raise ValueError(f"not a date (YYYY-MM-DD): {s!r}")
+        return dt.date.fromisoformat(s)
+
+    a, b = parse(date_from), parse(date_to)
+    if a and b and b < a:
+        raise ValueError("date_to is before date_from")
+    return (midnight(a) if a else None,
+            midnight(b + dt.timedelta(days=1)) - 1e-6 if b else None)
 
 
 class Counts:
@@ -368,12 +439,15 @@ class Console:
         self.describe_queue: asyncio.Queue | None = None   # cameras to describe automatically (auto_describe)
         self.describe_tried: set[str] = set()   # queued once per run, whatever the outcome
         self.describe_day, self.describe_spent, self.describe_costs = dt.date.today(), 0.0, []
+        self.removed: dict[str, dict] = {}   # "<site>.<camera>" -> {site, camera, by, at} (KV cvkit_cameras_removed)
+        self.removed_kv = None
         self.subjects: dict[str, dict] = {}   # KV cvkit_subjects key -> known subject (subjects.py)
         self.subjects_kv = None
         self.verify_status: dict = {}   # cvkit-verify's last verify.status (spend today, budget, cloud setting)
         self.site_store: sitelib.SiteStore | None = None
         self.kv_sites: dict[str, dict] = {}   # sites added in the Admin tab (KV cvkit_sites)
         self.detect_domains: set[str] = set()  # JetStream domains DETECT sources ($JS.<domain>.API)
+        self.inv: invlib.Investigations | None = None   # investigations (connect() opens their store)
         self.refresh_sites()
 
     def refresh_sites(self) -> None:
@@ -398,6 +472,8 @@ class Console:
                 self.kv_sites = await self.site_store.load()
                 self.refresh_sites()
                 await self.load_names()   # names another console replica, or a script, wrote
+                if self.removed_kv is not None:   # cameras removed or restored on another replica
+                    self.removed = await names.load_removed(self.removed_kv)
                 info = await sitelib.StreamSources(self.nc, self.cfg.detect_stream).info()
                 self.detect_domains = {d for d in sitelib.source_states(info or {}) if d}
             except Exception as ex:  # noqa: BLE001  NATS restarting
@@ -430,11 +506,20 @@ class Console:
         await self.load_seen()
         self.names_kv = await names.bucket(self.js)
         await self.load_names()
+        self.removed_kv = await names.removed_bucket(self.js)
+        self.removed = await names.load_removed(self.removed_kv)
         self.subjects_kv = await subjectlib.bucket(self.js)
         self.subjects = {subjectlib.key(s["site"], s["name"]): s for s in await subjectlib.load_all(self.subjects_kv)}
         self.site_store = await sitelib.SiteStore.open(self.js, self.cfg.sites_kv)
         self.kv_sites = await self.site_store.load()
         self.refresh_sites()
+        try:
+            self.inv = invlib.Investigations(await invlib.NatsInvestigationStore.open(
+                self.js, self.cfg.investigations_kv, self.cfg.investigations_bucket, self.cfg.investigation_max_bytes))
+            await self.inv.load()
+        except Exception as ex:  # noqa: BLE001  the page says investigations are unavailable; nothing else depends on them
+            log.warning("investigations unavailable: %s", ex)
+            self.inv = None
         if self.cfg.verified_stream:
             try:
                 await self.js.stream_info(self.cfg.verified_stream)
@@ -500,6 +585,17 @@ class Console:
 
     def site_ok(self, site: str) -> bool:
         return not self.index.sites or site in self.index.sites
+
+    def is_removed(self, site: str, camera: str) -> bool:
+        return names.key(site, camera) in self.removed
+
+    def removed_pairs(self) -> set[tuple[str, str]]:
+        return {(r["site"], r["camera"]) for r in self.removed.values()}
+
+    def detected_by(self, site: str, camera: str) -> list[str]:
+        """The edges whose latest heartbeat still lists this camera (it's still being detected there)."""
+        return sorted(edge for (s_, edge), doc in self.edge_status.items()
+                      if s_ == site and camera in (doc.get("cameras") or {}))
 
     def identity(self, req) -> dict | None:
         """Who is asking, from the session cookie (oidc) or the proxy's header (basic): {user, role, sites}."""
@@ -583,7 +679,7 @@ class Console:
             last_ev.setdefault((d.get("site", ""), d.get("camera", "")), d.get("ts"))
         out = []
         for (site, cam), s in sorted(self.seen.items()):
-            if not self.site_ok(site):
+            if not self.site_ok(site) or self.is_removed(site, cam):
                 continue
             hb_age = now - s.get("last_hb", 0)
             status = ("no heartbeat" if hb_age > 180 else "streaming" if s.get("state") == "playing" and (s.get("fps") or 0) > 0
@@ -635,8 +731,10 @@ class Console:
             return None
 
     # -- cameras, stills, zoom ---------------------------------------------------
-    def cameras(self) -> list[dict]:
-        """Every camera an edge reports in its heartbeat, plus any that only appear in events, with the latest event."""
+    def cameras(self, include_removed: bool = False) -> list[dict]:
+        """Every camera an edge reports in its heartbeat, plus any that only appear in events, with the latest event.
+
+        Cameras an owner removed are left out unless ``include_removed`` (then they carry ``removed``: the record)."""
         last: dict[tuple[str, str], dict] = {}
         for eid in reversed(self.index.order):
             d = self.index.events[eid]
@@ -648,6 +746,14 @@ class Console:
                                      not in (None, "", "none") else (d.get("claim") or {}).get("label"))}
         out, seen = [], set()
         now = time.time()
+
+        def drop(c: dict) -> bool:
+            rec = self.removed.get(names.key(c["site"], c["camera"]))
+            if rec is None:
+                return False
+            c["removed"] = rec
+            return not include_removed
+
         for (site, edge), doc in sorted(self.edge_status.items()):
             for cam, c in sorted((doc.get("cameras") or {}).items()):
                 seen.add((site, cam))
@@ -655,7 +761,9 @@ class Console:
                             "description": self.description(site, cam), "name_source": self.name_source(site, cam),
                             "state": c.get("state"), "fps": c.get("fps"), "gate": c.get("gate"),
                             "gate_duty": c.get("gate_duty"), "last_error": c.get("last_error"),
-                            "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam))})
+                            "status_age_s": round(now - doc["_received"]), "last_event": last.get((site, cam)),
+                            # battery camera (cvkit-detect mode = "wake"): asleep is normal, not down
+                            **({"mode": "wake", "wake": c.get("wake") or {}} if c.get("mode") == "wake" else {})})
         for e in self.cfg.edges:          # emd agents: no stills yet, listed so they aren't forgotten
             if e.metrics and self.site_ok(e.site):
                 out.append({"site": e.site, "edge": e.name, "camera": f"{e.name} (emd)", "live": False,
@@ -667,15 +775,21 @@ class Console:
                             "description": self.description(site, cam), "name_source": self.name_source(site, cam),
                             "live": False, "state": "no heartbeat",
                             "last_event": ev})
-        return out
+        return [c for c in out if not drop(c)]
 
-    async def live(self, site: str, camera: str, width: int) -> tuple[bytes, float]:
-        """A still of the camera's latest keyframe, asked of its edge over NATS (edge.thumb.<site>.<camera>)."""
+    async def live(self, site: str, camera: str, width: int) -> tuple[bytes, float, str]:
+        """A still of the camera's latest keyframe, asked of its edge over NATS (edge.thumb.<site>.<camera>).
+        The third value is a battery camera's wake state ("asleep": the still is from its last wake), else ""."""
         m = await self.nc.request(f"edge.thumb.{site}.{camera}", str(width).encode(), timeout=4)
         err = (m.headers or {}).get("Cvkit-Error")
         if err or not m.data:
             raise LookupError(err or "empty reply")
-        return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0)
+        return m.data, float((m.headers or {}).get("Cvkit-Ts") or 0), (m.headers or {}).get("Cvkit-Wake", "")
+
+    async def wake(self, site: str, camera: str) -> dict:
+        """Ask a battery camera's edge to wake it now (edge.wake.<site>.<camera>)."""
+        m = await self.nc.request(f"edge.wake.{site}.{camera}", b"", timeout=4)
+        return json.loads(m.data or b"{}")
 
     # -- camera names and descriptions (describe.py) -------------------------------------------------------------
     def description(self, site: str, cam: str) -> str:
@@ -718,7 +832,7 @@ class Console:
         if not key:
             raise LookupError("camera descriptions need an OpenRouter key on this console (OPENROUTER_API_KEY)")
         try:
-            jpeg, _ = await self.live(site, cam, describelib.MAX_WIDTH)
+            jpeg, _, _ = await self.live(site, cam, describelib.MAX_WIDTH)
         except Exception as ex:  # noqa: BLE001  edge offline, camera down
             raise LookupError(f"no picture from the camera: {ex or type(ex).__name__}") from None
         model = await self.describe_model()
@@ -986,6 +1100,15 @@ class Console:
                                              f"{int(sum(prom_values(text, 'emd_cameras_total')))} connected"})
                 except Exception as ex:  # noqa: BLE001
                     items.append({"where": e.name, "kind": "clips", "name": "emd clips", "error": type(ex).__name__})
+        if self.inv is not None:
+            try:
+                u = await self.inv.store.usage()
+                items.append({"where": self.cfg.nats_label, "kind": "investigations", "name": "investigation clips",
+                              "bytes": u["bytes"], "limit": u.get("limit", 0), "messages": u["objects"],
+                              "note": f"kept until deleted ({len(self.inv.invs)} investigations)"})
+            except Exception as ex:  # noqa: BLE001
+                items.append({"where": self.cfg.nats_label, "kind": "investigations", "name": "investigation clips",
+                              "error": type(ex).__name__})
         for label, path in self.cfg.disks.items():
             try:
                 u = shutil.disk_usage(path)
@@ -1241,14 +1364,28 @@ class Console:
                              "manifest.json", "firebase-messaging-sw.js")
             return web.FileResponse(path, headers={"Cache-Control": "no-cache" if fresh else "public, max-age=3600"})
 
+        def owner_wants_removed(req) -> bool:
+            return req.query.get("include_removed") in ("1", "true") and self.role_of(req) == "owner"
+
         @r.get("/api/events")
         async def events(req):
+            """Newest first. Dates: ``date_from``/``date_to`` (YYYY-MM-DD, inclusive, local days in the console's time
+            zone) and/or ``since``/``until`` (ISO timestamps or epoch seconds); when both are given, the narrower wins.
+            Removed cameras' events are left out unless an owner asks for ``include_removed=1``."""
             q = req.query
+            try:
+                d0, d1 = day_range(q.get("date_from", ""), q.get("date_to", ""), self.cfg.tz)
+                s0, s1 = _bound(q.get("since", "")), _bound(q.get("until", ""))
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            lo = max((x for x in (d0, s0) if x is not None), default=None)
+            hi = min((x for x in (d1, s1) if x is not None), default=None)
             rows, more = self.index.query(site=q.get("site", ""), camera=q.get("camera", ""), label=q.get("label", ""),
                                           status=q.get("status", ""), review=q.get("review", ""),
-                                          since=q.get("since", ""), until=q.get("until", ""),
+                                          since=lo if lo is not None else "", until=hi if hi is not None else "",
                                           before=q.get("before", ""), limit=min(500, int(q.get("limit", 100))),
-                                          reviews=self.reviews, sites=self.user_sites(req), tag=q.get("tag", "").strip())
+                                          reviews=self.reviews, sites=self.user_sites(req), tag=q.get("tag", "").strip(),
+                                          hidden=None if owner_wants_removed(req) else self.removed_pairs())
             for row in rows:
                 row["camera_name"] = names.label(self.names, row.get("site", ""), row.get("camera", ""))
             return web.json_response({"events": rows, "more": more, "total": len(self.index.order)})
@@ -1258,6 +1395,7 @@ class Console:
             us = self.user_sites(req)
             pairs = {(d.get("site", ""), d.get("camera", "")) for d in self.index.events.values()}
             pairs |= {(c["site"], c["camera"]) for c in self.cameras() if c.get("live")}
+            pairs -= self.removed_pairs()          # removed cameras leave the pickers
             if us is not None:
                 pairs = {p_ for p_ in pairs if p_[0] in us}
             # every configured site, so a new one is in the picker before its first event
@@ -1273,8 +1411,73 @@ class Console:
         @r.get("/api/cameras")
         async def cameras(req):
             site, us = req.query.get("site", ""), self.user_sites(req)
-            return web.json_response({"cameras": [c for c in self.cameras() if (not site or c["site"] == site)
-                                                  and (us is None or c["site"] in us)]})
+            return web.json_response({"cameras": [c for c in self.cameras(include_removed=owner_wants_removed(req))
+                                                  if (not site or c["site"] == site) and (us is None or c["site"] in us)]})
+
+        def owner_only(req) -> None:
+            if self.role_of(req) != "owner":
+                raise web.HTTPForbidden(text="removing and restoring cameras is for owners")
+
+        def still_detected(site: str, cam: str) -> dict:
+            edges = self.detected_by(site, cam)
+            return {"still_detected_by": edges,
+                    "warning": (f"Still being detected by edge {', '.join(edges)}; to stop detection remove it from "
+                                f"that edge's detect.toml" if edges else "")}
+
+        @r.get("/api/cameras/removed")
+        async def removed_list(req):
+            """The cameras an owner removed (restorable), with the edges still detecting each."""
+            owner_only(req)
+            us = self.user_sites(req)
+            out = [{**rec, "name": names.label(self.names, rec["site"], rec["camera"]), **still_detected(rec["site"], rec["camera"])}
+                   for rec in sorted(self.removed.values(), key=lambda r_: (r_["site"], r_["camera"]))
+                   if self.site_ok(rec["site"]) and (us is None or rec["site"] in us)]
+            return web.json_response({"cameras": out})
+
+        def camera_args(req) -> tuple[str, str]:
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
+            return site, cam
+
+        @r.delete("/api/cameras/{site}/{camera}")
+        async def remove_camera(req):
+            """Remove a camera from this console: it leaves the camera lists, pickers and the default events list.
+            Nothing is deleted (events and clips age out as usual), and an edge still detecting it carries on."""
+            owner_only(req)
+            site, cam = camera_args(req)
+            if self.removed_kv is None:
+                raise web.HTTPServiceUnavailable(text="the console's NATS KV isn't ready; try again")
+            k = names.key(site, cam)
+            rec = self.removed.get(k) or {"site": site, "camera": cam, "by": who(req),
+                                          "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+            if k not in self.removed:
+                try:
+                    await self.removed_kv.put(k, json.dumps(rec).encode())
+                except Exception as ex:  # noqa: BLE001  NATS restarting
+                    raise web.HTTPBadGateway(text=f"couldn't save ({type(ex).__name__}); nothing changed") from None
+                self.removed[k] = rec
+            info = still_detected(site, cam)
+            log.info("camera %s/%s removed by %s%s", site, cam, who(req) or "the owner",
+                     f" (still detected by {', '.join(info['still_detected_by'])})" if info["still_detected_by"] else "")
+            return web.json_response({**rec, "name": names.label(self.names, site, cam), **info})
+
+        @r.post("/api/cameras/{site}/{camera}/restore")
+        async def restore_camera(req):
+            owner_only(req)
+            site, cam = camera_args(req)
+            k = names.key(site, cam)
+            if k not in self.removed:
+                raise web.HTTPNotFound(text=f"{site}/{cam} isn't removed")
+            try:
+                await self.removed_kv.delete(k)
+            except Exception as ex:  # noqa: BLE001
+                raise web.HTTPBadGateway(text=f"couldn't save ({type(ex).__name__}); nothing changed") from None
+            self.removed.pop(k, None)
+            log.info("camera %s/%s restored by %s", site, cam, who(req) or "the owner")
+            return web.json_response({"site": site, "camera": cam, "name": names.label(self.names, site, cam), "restored": True})
 
         async def edge_request(subject: str, body: dict, timeout: float = 6):
             m = await self.nc.request(subject, json.dumps(body).encode(), timeout=timeout)
@@ -1486,11 +1689,29 @@ class Console:
             except ValueError:
                 w = 640
             try:
-                jpeg, ts = await self.live(site, cam, w)
+                jpeg, ts, wake = await self.live(site, cam, w)
             except Exception as ex:  # noqa: BLE001  edge offline, camera down, no responder
                 raise web.HTTPServiceUnavailable(text=str(ex) or type(ex).__name__) from None
             return web.Response(body=jpeg, content_type="image/jpeg",
-                                headers={"Cache-Control": "no-store", "X-Frame-Ts": f"{ts:.3f}"})
+                                headers={"Cache-Control": "no-store", "X-Frame-Ts": f"{ts:.3f}",
+                                         **({"X-Cvkit-Wake": wake} if wake else {})})
+
+        @r.post("/api/wake/{site}/{camera}")
+        async def wake(req):
+            """Wake a battery camera now (owner only: each wake costs the camera battery)."""
+            site, cam = req.match_info["site"], req.match_info["camera"]
+            if not (NAME.fullmatch(site) and NAME.fullmatch(cam)):
+                raise web.HTTPBadRequest(text="bad site or camera name")
+            if not self.site_ok(site):
+                raise web.HTTPNotFound(text="no such site here")
+            try:
+                doc = await self.wake(site, cam)
+            except Exception as ex:  # noqa: BLE001  edge offline, no responder
+                raise web.HTTPServiceUnavailable(text=str(ex) or type(ex).__name__) from None
+            if not doc.get("ok"):
+                raise web.HTTPNotFound(text=doc.get("error") or "not a battery camera")
+            log.info("wake requested for %s/%s (queued=%s)", site, cam, doc.get("queued"))
+            return web.json_response(doc)
 
         @r.get("/api/snapshot/{eid}/zoom")
         async def zoom(req):
@@ -1681,6 +1902,218 @@ class Console:
                 return web.Response(status=202)
             return web.json_response(out if isinstance(body, list) else out[0])
 
+        # -- investigations: events whose clips are kept until deleted (investigations.py) ------------------------
+        def invs():
+            if self.inv is None:
+                raise web.HTTPServiceUnavailable(text="investigations are unavailable: their store on the hub couldn't be opened")
+            return self.inv
+
+        def by(req) -> str:
+            """Who did it: the signed-in person, else the console's role (no sign-in)."""
+            ident = req.get("ident") or {}
+            return (ident.get("user") or "")[:120] or self.role_of(req)
+
+        def inv_visible(req, inv: dict) -> bool:
+            """Every site in it is shown here and, for someone limited to some sites, is one of theirs."""
+            sites, us = inv.get("sites") or [], self.user_sites(req)
+            if not all(self.site_ok(s_) for s_ in sites):
+                return False
+            return us is None or (bool(sites) and set(sites) <= us)
+
+        def inv_of(req) -> dict:
+            iid = req.match_info["iid"]
+            inv = invs().invs.get(iid) if invlib.ID.fullmatch(iid) else None
+            if inv is None or not inv_visible(req, inv):
+                raise web.HTTPNotFound(text="no such investigation")
+            return inv
+
+        def item_of(req, inv: dict) -> dict:
+            it = invs().items.get(inv["id"], {}).get(req.match_info["item"])
+            if it is None:
+                raise web.HTTPNotFound(text="that event isn't in this investigation")
+            return it
+
+        async def body_json(req) -> dict:
+            try:
+                b = await req.json()
+            except ValueError:
+                raise web.HTTPBadRequest(text="send JSON") from None
+            if not isinstance(b, dict):
+                raise web.HTTPBadRequest(text="send a JSON object")
+            return b
+
+        @r.get("/api/investigations")
+        async def list_investigations(req):
+            eid = req.query.get("event", "")
+            out = []
+            for inv in sorted(invs().invs.values(), key=lambda i: i.get("updated_at") or "", reverse=True):
+                if inv_visible(req, inv):
+                    s_ = invs().summary(inv)
+                    if eid:
+                        s_["has_event"] = eid in invs().items.get(inv["id"], {})
+                    out.append(s_)
+            return web.json_response({"investigations": out})
+
+        @r.post("/api/investigations")
+        async def create_investigation(req):
+            b, us = await body_json(req), self.user_sites(req)
+            site = str(b.get("site") or "")
+            if us is not None and not site:
+                if len(us) != 1:
+                    raise web.HTTPBadRequest(text="choose one of your sites for the investigation")
+                site = next(iter(us))
+            if site and (not self.site_ok(site) or (us is not None and site not in us)):
+                raise web.HTTPNotFound(text="no such site here")
+            if not str(b.get("title") or "").strip():
+                raise web.HTTPBadRequest(text="give the investigation a title")
+            inv = await invs().create(b.get("title"), b.get("notes", ""), by(req), [site] if site else [])
+            log.info("investigation %s opened by %s", inv["id"], inv["created_by"])
+            return web.json_response(invs().full(inv), status=201)
+
+        @r.get("/api/investigations/{iid}")
+        async def get_investigation(req):
+            return web.json_response(invs().full(inv_of(req)))
+
+        @r.patch("/api/investigations/{iid}")
+        async def patch_investigation(req):
+            inv, b = inv_of(req), await body_json(req)
+            try:
+                inv = await invs().update(inv["id"], {k: b[k] for k in ("title", "notes", "status") if k in b}, by(req))
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            return web.json_response(invs().full(inv))
+
+        @r.delete("/api/investigations/{iid}")
+        async def delete_investigation(req):
+            inv = inv_of(req)
+            n = await invs().delete(inv["id"])
+            log.warning("investigation %s (%r) deleted by %s with %d item(s)", inv["id"], inv["title"], by(req), n)
+            return web.json_response({"deleted": inv["id"], "items": n})
+
+        @r.post("/api/investigations/{iid}/items")
+        async def add_item(req):
+            """Copy an event (and its clip and snapshot) into the investigation. A clip the edge box no longer has
+            doesn't stop it: the item is kept with the snapshot and the event, and says the clip was missing."""
+            inv, b = inv_of(req), await body_json(req)
+            eid = str(b.get("event_id") or "")
+            if not invlib.EVENT_ID.fullmatch(eid):
+                raise web.HTTPBadRequest(text="bad event id")
+            ev = self.index.events.get(eid)
+            us = self.user_sites(req)
+            if ev is None or not self.site_ok(ev.get("site", "")) or (us is not None and ev.get("site") not in us):
+                raise web.HTTPNotFound(text="unknown event (or no longer kept here)")
+            if inv["status"] != "open":
+                raise web.HTTPConflict(text="this investigation is closed: reopen it to add events")
+            if us is not None and not set(inv.get("sites") or []) | {ev.get("site")} <= us:
+                raise web.HTTPNotFound(text="no such site here")
+            old = invs().items.get(inv["id"], {}).get(eid)
+            if old is not None:
+                return web.json_response({**old, "already": True})
+
+            async def snapshot():
+                return await self.snapshot(eid)
+
+            async def clip():
+                try:
+                    data, meta = await clip_for(eid)
+                except web.HTTPException as ex:
+                    raise LookupError(ex.text or ex.reason) from None
+                except Exception as ex:  # noqa: BLE001  NATS trouble
+                    raise LookupError(f"the clip couldn't be fetched ({type(ex).__name__})") from None
+                return data, meta
+
+            try:
+                it = await invs().attach(inv["id"], dict(ev), self.reviews.get(eid), by=by(req), note=b.get("note", ""),
+                                         camera_name=names.label(self.names, ev.get("site", ""), ev.get("camera", "")),
+                                         snapshot=snapshot, clip=clip)
+            except invlib.StorageFull:
+                raise web.HTTPInsufficientStorage(text="investigation storage is full: nothing was dropped to make room. "
+                                                       "Export and delete an old investigation, or raise its limit") from None
+            except KeyError:
+                raise web.HTTPNotFound(text="the investigation was deleted meanwhile") from None
+            log.info("investigation %s: %s added by %s (clip %s)", inv["id"], eid, it["added_by"],
+                     "missing" if it["clip_missing"] else f"{it['clip']['size']} bytes")
+            return web.json_response(it, status=201)
+
+        @r.patch("/api/investigations/{iid}/items/{item}")
+        async def patch_item(req):
+            inv = inv_of(req)
+            it, b = item_of(req, inv), await body_json(req)
+            return web.json_response(await invs().update_item(inv["id"], it["event_id"], b.get("note", "")))
+
+        @r.delete("/api/investigations/{iid}/items/{item}")
+        async def delete_item(req):
+            inv = inv_of(req)
+            it = item_of(req, inv)
+            await invs().remove_item(inv["id"], it["event_id"])
+            log.warning("investigation %s: %s removed by %s", inv["id"], it["event_id"], by(req))
+            return web.json_response({"removed": it["event_id"]})
+
+        async def send_blob(req, ref: dict, content_type: str, extra: dict | None = None):
+            """A stored blob, a chunk at a time, with HTTP range requests (Safari needs them to play a video)."""
+            n = ref.get("size") or 0
+            hdr = {"Cache-Control": "private, max-age=86400", "Accept-Ranges": "bytes", **(extra or {})}
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", "").strip())
+            a, b_, status = 0, n - 1, 200
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    a, b_ = int(m.group(1)), int(m.group(2)) if m.group(2) else n - 1
+                else:
+                    a, b_ = max(0, n - int(m.group(2))), n - 1
+                b_ = min(b_, n - 1)
+                if a > b_ or a >= n:
+                    return web.Response(status=416, headers={**hdr, "Content-Range": f"bytes */{n}"})
+                status = 206
+                hdr["Content-Range"] = f"bytes {a}-{b_}/{n}"
+            resp = web.StreamResponse(status=status, headers=hdr)
+            resp.content_type = content_type
+            resp.content_length = b_ - a + 1 if n else 0
+            await resp.prepare(req)
+            if req.method != "HEAD" and n:
+                async for chunk in invs().store.read_blob(ref["object"], a, b_ + 1):
+                    await resp.write(chunk)
+            await resp.write_eof()
+            return resp
+
+        @r.get("/api/investigations/{iid}/items/{item}/clip")
+        async def item_clip(req):
+            it = item_of(req, inv_of(req))
+            if not it.get("clip"):
+                raise web.HTTPNotFound(text="no clip was kept for this event: " + (it.get("clip_note") or "it was missing"))
+            c = it["clip"]
+            return await send_blob(req, c, "video/mp4", {"X-Clip-Start": str(c.get("start", "")),
+                                                         "X-Clip-Source": str(c.get("source", "")),
+                                                         "X-Content-SHA256": c.get("sha256", "")})
+
+        @r.get("/api/investigations/{iid}/items/{item}/snapshot")
+        async def item_snapshot(req):
+            it = item_of(req, inv_of(req))
+            if not it.get("snapshot"):
+                raise web.HTTPNotFound(text="no snapshot was kept for this event")
+            try:
+                w = int(req.query.get("w", 0))
+            except ValueError:
+                w = 0
+            if not w:
+                return await send_blob(req, it["snapshot"], "image/jpeg")
+            jpeg = b"".join([c async for c in invs().store.read_blob(it["snapshot"]["object"])])
+            jpeg = await asyncio.get_running_loop().run_in_executor(None, thumbnail, jpeg, max(120, min(w, 960)))
+            return web.Response(body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+        @r.get("/api/investigations/{iid}/export")
+        async def export_investigation(req):
+            """A zip of the clips, snapshots and a manifest (JSON and HTML, with SHA-256s), streamed as it's made."""
+            inv = inv_of(req)
+            name = f"investigation-{inv['id']}-{re.sub(r'[^A-Za-z0-9]+', '-', inv['title']).strip('-')[:40] or 'export'}.zip"
+            resp = web.StreamResponse(headers={"Content-Disposition": f'attachment; filename="{name}"',
+                                               "Cache-Control": "no-store"})
+            resp.content_type = "application/zip"
+            await resp.prepare(req)
+            await invs().export(inv["id"], resp.write, by=by(req), tz=self.cfg.tz)
+            await resp.write_eof()
+            log.info("investigation %s exported by %s", inv["id"], by(req))
+            return resp
+
         # -- known subjects --------------------------------------------------------------------------------
         def subj(req) -> tuple[str, dict]:
             k = f"{req.match_info['site']}.{req.match_info['slug']}"
@@ -1742,8 +2175,10 @@ class Console:
         @r.post("/api/events/{eid}/subject")
         async def tag_subject(req):
             """'This is Bella': keep the box's crop as a reference picture of a (new or known) subject. ``bbox`` (fractions
-            of the frame) is a box the owner drew on the snapshot; without it, the detector's box. ``ignore``: never
-            alert for this subject (left as it was when not given)."""
+            of the frame) is a box the owner drew on the snapshot; without it, the detector's box. ``crop_b64`` + ``frame_s``
+            instead: the owner's box cut from a paused frame of the clip (the still often isn't the best view); the
+            console cuts it at the clip's full resolution. ``ignore``: never alert for this subject (left as it was
+            when not given)."""
             eid = req.match_info["eid"]
             e = self.index.events.get(eid)
             if e is None:
@@ -1765,12 +2200,27 @@ class Console:
                                         "ignore": body["ignore"] if "ignore" in body else old.get("ignore", False)})
             except ValueError as ex:
                 raise web.HTTPBadRequest(text=str(ex)) from None
-            jpeg = await self.snapshot(eid)
-            if jpeg is None or not bbox:
-                raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
-            crop = await asyncio.get_running_loop().run_in_executor(
-                None, lambda: subjectlib.ref_crop(jpeg, bbox, margin=0.04 if drawn else 0.15))
-            doc = subjectlib.add_ref(doc, eid, crop)
+            frame_s = None
+            if body.get("crop_b64") is not None:      # a box drawn on a frame of the clip
+                import base64
+                import binascii
+                try:
+                    raw = base64.b64decode(str(body["crop_b64"]), validate=True)
+                    frame_s = round(min(3600.0, max(0.0, float(body.get("frame_s") or 0))), 3)
+                    if len(raw) > 600_000:
+                        raise ValueError("the frame crop is too big")
+                    crop = await asyncio.get_running_loop().run_in_executor(None, subjectlib.frame_crop, raw)
+                except (binascii.Error, TypeError) as ex:
+                    raise web.HTTPBadRequest(text="crop_b64 isn't base64") from ex
+                except ValueError as ex:
+                    raise web.HTTPBadRequest(text=str(ex)) from None
+            else:
+                jpeg = await self.snapshot(eid)
+                if jpeg is None or not bbox:
+                    raise web.HTTPNotFound(text="this event's snapshot is no longer kept")
+                crop = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: subjectlib.ref_crop(jpeg, bbox, margin=0.04 if drawn else 0.15))
+            doc = subjectlib.add_ref(doc, eid, crop, frame_s)
             await self.subjects_kv.put(k, json.dumps(doc).encode())
             self.subjects[k] = doc
             rv = dict(self.reviews.get(eid) or {"mark": "", "note": ""})
@@ -1820,7 +2270,7 @@ class Console:
             return out
 
         def public(k: str, d: dict) -> dict:
-            return {"id": k, **{x: d.get(x) for x in ("platform", "name", "added", "last_seen")}}
+            return {"id": k, **{x: d.get(x) for x in ("platform", "name", "added", "last_seen", "prefs")}}
 
         @r.get("/api/devices")
         async def list_devices(_):
@@ -1838,8 +2288,43 @@ class Console:
             old = (await devices()).get(k, {})
             d = {"token": token, "platform": str(body.get("platform", ""))[:20], "name": str(body.get("name", ""))[:60],
                  "added": old.get("added", now), "last_seen": now}
+            prefs = body["prefs"] if "prefs" in body else old.get("prefs")   # re-registering keeps the settings
+            if prefs is not None:
+                try:
+                    d["prefs"] = fcm.parse_prefs(prefs)
+                except ValueError as ex:
+                    raise web.HTTPBadRequest(text=str(ex)) from None
             await self.push_kv.put(k, json.dumps(d).encode())
             log.info("device registered: %s %s", d["platform"], d["name"] or k[:8])
+            return web.json_response(public(k, d))
+
+        @r.get("/api/devices/{key}")
+        async def get_device(req):
+            """One device and its notification settings (the app asks with sha1 of its own token)."""
+            k = req.match_info["key"]
+            d = (await devices()).get(k) if re.fullmatch(r"[0-9a-f]{40}", k) else None
+            if d is None:
+                raise web.HTTPNotFound(text="this device isn't registered here")
+            return web.json_response(public(k, d))
+
+        @r.put("/api/devices/{key}/prefs")
+        async def put_prefs(req):
+            """What this device wants to be notified about (fcm.parse_prefs); null clears it (every alert)."""
+            k = req.match_info["key"]
+            d = (await devices()).get(k) if re.fullmatch(r"[0-9a-f]{40}", k) else None
+            if d is None:
+                raise web.HTTPNotFound(text="this device isn't registered here")
+            body = await req.json() if req.can_read_body else None
+            try:
+                prefs = None if body is None else fcm.parse_prefs(body)
+            except ValueError as ex:
+                raise web.HTTPBadRequest(text=str(ex)) from None
+            if prefs is None:
+                d.pop("prefs", None)
+            else:
+                d["prefs"] = prefs
+            await self.push_kv.put(k, json.dumps(d).encode())
+            log.info("device %s: notification settings %s", d.get("name") or k[:8], "cleared" if prefs is None else "saved")
             return web.json_response(public(k, d))
 
         @r.delete("/api/devices/{key}")
@@ -1994,6 +2479,9 @@ class Console:
                 h["leafs"] = None
             return web.json_response(h)
 
+        # Event search (search.py): a cvkit+ cloud feature, on nas01 for now. Off (404) without CVKIT_SEARCH_URL.
+        searchlib.add_routes(r, self, searchlib.from_env())
+
         @r.get("/healthz")
         async def healthz(_):
             return web.Response(text="ok" if self.nc.is_connected else "nats down",
@@ -2024,7 +2512,8 @@ class Console:
                 if VIEWER_DENIED_READS.match(req.path):
                     raise web.HTTPForbidden(text="not available on this read-only console")
             elif (role_ != "owner" and not read
-                    and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))):
+                    and not (req.method == "POST" and REVIEWER_WRITES.match(req.path))
+                    and not (req.method in ("POST", "PATCH") and INVESTIGATION_WRITES.match(req.path))):
                 raise web.HTTPForbidden(text="this console is review-only: you can mark events, not change settings")
             return await handler(req)
 
