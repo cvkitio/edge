@@ -78,7 +78,7 @@ from aiohttp import web
 from nats.js.api import AckPolicy, ConsumerConfig, DeliverPolicy
 
 from . import search as searchlib
-from . import auth as auth_, fcm, investigations as invlib, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
+from . import auth as auth_, fcm, healthhist, investigations as invlib, labelsets, mp4frames, names, ruletools, sites as sitelib, subjects as subjectlib, superres
 from .vision import FAMILY
 from .alerts import Alerter, dump_rules, parse_rules
 from .service import parse_cloud
@@ -161,6 +161,7 @@ def load(path: str) -> ConsoleConfig:
 ROLES = ("owner", "reviewer", "viewer")
 # The only write a reviewer may make: a review mark on an event.
 SEEN_BUCKET = "cvkit_camera_seen"
+HIST_BUCKET = "cvkit_health_history"   # Health page charts: each edge's last 24 h (healthhist.py)
 REVIEWER_WRITES = re.compile(r"^/api/(events/[A-Za-z0-9_-]{1,64}/review|superres)$")
 # Reads a viewer (the public demo) may not make: the push devices registered on this console, and known subjects.
 # Investigations: a reviewer may open them and add events and notes (POST/PATCH); DELETE is the owner's.
@@ -452,6 +453,8 @@ class Console:
         self.seen_forgotten: set[tuple[str, str]] = set()   # dropped by forget_stale, to delete from KV
         self.seen_dirty: set[tuple[str, str]] = set()
         self.seen_kv = None
+        self.hist = healthhist.History()   # edge heartbeats over time, for the Health page's charts
+        self.hist_kv = None
         self.clip_cache: OrderedDict[str, tuple[bytes, dict]] = OrderedDict()   # event id -> (mp4, clip meta)
         self.thumbs: OrderedDict[tuple[str, int], bytes] = OrderedDict()   # (event id, width) -> small JPEG
         self.fcm = fcm.FCM.from_env()
@@ -516,6 +519,12 @@ class Console:
             self.seen_kv = await self.js.create_key_value(bucket=SEEN_BUCKET, history=1,
                                                           description="when each camera was last seen streaming")
         await self.load_seen()
+        try:
+            self.hist_kv = await self.js.key_value(HIST_BUCKET)
+        except Exception:  # noqa: BLE001
+            self.hist_kv = await self.js.create_key_value(bucket=HIST_BUCKET, history=1,
+                                                          description="edge health over the last 24 h (charts)")
+        await self.load_hist()
         self.names_kv = await names.bucket(self.js)
         self.names = await names.load(self.names_kv)
         self.removed_kv = await names.removed_bucket(self.js)
@@ -646,6 +655,7 @@ class Console:
         d["_received"] = time.time()
         self.edge_status[(str(d.get("site", "")), str(d.get("edge", "")))] = d
         self.note_seen(d)
+        self.hist.add(d)
 
     def note_seen(self, d: dict) -> None:
         """Remember every camera an edge reports, and when it was last streaming (kept in KV across restarts)."""
@@ -708,6 +718,30 @@ class Console:
                     await self.seen_kv.put(f"{k[0]}.{k[1]}", json.dumps(self.seen[k]).encode())
                 except Exception:  # noqa: BLE001  NATS restarting: try again next minute
                     self.seen_dirty.add(k)
+
+    async def load_hist(self) -> None:
+        try:
+            keys = await self.hist_kv.keys()
+        except Exception:  # noqa: BLE001  empty bucket
+            keys = []
+        for k in keys:
+            try:
+                self.hist.load(k, (await self.hist_kv.get(k)).value)
+            except Exception:  # noqa: BLE001  one bad record must not stop the console
+                log.warning("health history %s not loaded", k)
+
+    async def hist_loop(self) -> None:
+        """Save each edge's chart history every 5 minutes (2-minute resolution; ~100 kB a day per edge)."""
+        while True:
+            await asyncio.sleep(300)
+            dirty, self.hist.dirty = self.hist.dirty, set()
+            for k in dirty:
+                if self.hist_kv is None:
+                    continue
+                try:
+                    await self.hist_kv.put(k, self.hist.dump(k))
+                except Exception:  # noqa: BLE001  NATS restarting: next time
+                    self.hist.dirty.add(k)
 
     def seen_list(self) -> list[dict]:
         """Every camera ever reported, with its state now: streaming, reconnecting/stopped, or no heartbeat."""
@@ -1166,13 +1200,15 @@ class Console:
             cs = list((doc.get("cameras") or {}).values())
             if not self.site_ok(site) or not cs:
                 continue
-            duty = [c["gate_duty"] for c in cs if isinstance(c.get("gate_duty"), (int, float))]
-            perf.append({"site": site, "edge": edge, "cameras": len(cs),
+            # a battery camera asleep has its gate shut by design: it would pull the motion average down
+            asleep = [c.get("mode") == "wake" and c.get("state") == "asleep" for c in cs]
+            duty = [c["gate_duty"] for c, sleeping in zip(cs, asleep) if not sleeping and isinstance(c.get("gate_duty"), (int, float))]
+            perf.append({"site": site, "edge": edge, "cameras": len(cs), "asleep": sum(asleep),
                          "playing": sum(1 for c in cs if c.get("state") == "playing"),
                          "fps": round(sum(float(c.get("fps") or 0) for c in cs), 1),
                          "tier1_fps": round(sum(float(c.get("tier1_fps") or 0) for c in cs), 1),
                          "gate_duty": round(sum(duty) / len(duty), 3) if duty else None,
-                         "model": doc.get("model"), "host": doc.get("host") or {},
+                         "model": doc.get("model"), "sys": doc.get("sys") or {},
                          "uptime_s": doc.get("uptime_s"), "published": doc.get("published"),
                          "age_s": round(time.time() - doc.get("_received", time.time()))})
         return {"leafs": leafs, "cameras": cams, "agents": agents, "queues": queues, "perf": perf,
@@ -2425,6 +2461,25 @@ class Console:
                 h["leafs"] = None
             return web.json_response(h)
 
+        @r.get("/api/health/history")
+        async def health_history(req):
+            """Each edge's heartbeats over the last ``hours`` (max 24) as chart columns (healthhist.FIELDS)."""
+            try:
+                hours = min(24.0, max(0.25, float(req.query.get("hours") or 6)))
+            except ValueError:
+                raise web.HTTPBadRequest(text="hours must be a number") from None
+            us, since = self.user_sites(req), time.time() - hours * 3600
+            edges = []
+            for k in self.hist.keys():
+                site, _, edge = k.partition(".")
+                if (us is not None and site not in us) or not self.site_ok(site):
+                    continue
+                s = self.hist.series(k, since)
+                if s["t"]:
+                    edges.append({"key": k, "site": site, "edge": edge, "series": s})
+            return web.json_response({"hours": hours, "now": time.time(), "edges": edges},
+                                     headers={"Cache-Control": "no-store"})
+
         # Event search (search.py): a cvkit+ cloud feature, on nas01 for now. Off (404) without CVKIT_SEARCH_URL.
         searchlib.add_routes(r, self, searchlib.from_env())
 
@@ -2576,6 +2631,7 @@ class Console:
         await self.connect()
         asyncio.create_task(self.storage_loop())
         asyncio.create_task(self.seen_loop())
+        asyncio.create_task(self.hist_loop())
         asyncio.create_task(self.sites_loop())
         host, port = self.cfg.listen.rsplit(":", 1)
         runner = web.AppRunner(self.app(), access_log=None)
