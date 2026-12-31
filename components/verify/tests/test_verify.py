@@ -253,8 +253,9 @@ def test_public_report_hides_site(tmp_path):
     assert m["runs"][0]["path"] == "2026-12-01/" and "a/m" in m["runs"][0]["headline"]
 
 
-def test_two_stage_screens_then_repeats_cheap_finalists(monkeypatch):
+def test_two_stage_screens_then_repeats_cheap_finalists(monkeypatch, tmp_path):
     from evals import monthly
+    monkeypatch.setenv("CVKIT_RESULTS", str(tmp_path))      # never the real results dir
     price = {"cheap-good": 0.0001, "cheap-bad": 0.0001, "pricey-good": 0.004, "mid-good": 0.0003}
 
     def fake_verify(key, model, jpg, claim, **kw):
@@ -271,8 +272,8 @@ def test_two_stage_screens_then_repeats_cheap_finalists(monkeypatch):
              for i in range(30)]
     cfg = {"screen": {"cases": 10}, "final": {"models": 2, "passes": 3, "max_cost_per_1k": 1.0}}
     rec = monthly.two_stage("k", list(price), cases, cfg, budget=10.0)
-    assert rec["screen"]["n_cases"] == 10 and len(rec["screen"]["summary"]) == 4
-    assert rec["models"] == ["cheap-good", "mid-good"]          # pricey excluded by cost, bad by quality
+    assert rec["screen"]["n_cases"] == 10 and len(rec["screen"]["summary"]) == 3   # pricey: too dear to screen
+    assert rec["models"] == ["cheap-good", "mid-good"]          # bad excluded by quality
     assert rec["repeats"] == 3 and len(rec["results"]) == 2 * 30 * 3
     assert rec["pick"]["value"] == "cheap-good"
     assert {r["source"] for r in rec["results"]} == {"s", "t"}

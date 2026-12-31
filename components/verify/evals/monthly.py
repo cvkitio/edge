@@ -15,11 +15,16 @@ Environment:
   NATS_URL             for the KV write (default nats://nats.cvkit:4222)
   TELEGRAM_*/ALERT_WEBHOOK_URL/NTFY_URL   optional: tell the admin when the pick changes or a run fails
 
-Two stages, to fit the eval key's $10 a month: every candidate screens one pass of a fixed, stratified
-sample (models.json "screen"), then up to "final.models" models that are close to the best, miss little and
-cost under "final.max_cost_per_1k" run "final.passes" passes over every case. The pick is made from the
-final stage. The budget is the smaller of "max_usd" and 90% of the key's remaining credit; stage 1 drops the
-priciest models to fit its share, stage 2 cuts passes, then models.
+Two stages, aiming at about $2.50 a run: every candidate that could become a finalist screens one pass of a
+fixed, stratified sample (models.json "screen"), then up to "final.models" models that are close to the best,
+miss little and cost under "final.max_cost_per_1k" run "final.passes" passes over every case. The pick is made
+from the final stage. A candidate whose cost per call (measured in the last run's screen, else the price-list
+estimate x1.5) is over "final.max_cost_per_1k" can never be a finalist, so it isn't screened.
+
+Spending stop: the budget is the smaller of "max_usd" and 90% of the key's remaining credit; stage 1 drops the
+priciest models to fit its share, stage 2 cuts passes, then models; and run.run starts no call that could take
+the spend past the budget. A run the budget cut short still writes its record and the tailnet page, marked
+partial, but leaves the public report and the verify service's model alone and tells the admin.
 """
 
 from __future__ import annotations
@@ -89,11 +94,42 @@ def screening_sample(cases: list[dict], n: int, seed: int = 7) -> list[dict]:
     return sorted(out, key=lambda c: c["id"])[:n]
 
 
+def last_costs(results_dir: Path) -> dict[str, float]:
+    """USD per call for each model, from the newest monthly record's screen (empty if there is none)."""
+    for f in sorted(results_dir.glob("20*.json"), reverse=True):
+        try:
+            rows = json.loads(f.read_text()).get("screen", {}).get("summary") or []
+        except (OSError, ValueError):
+            continue
+        if rows:
+            return {r["model"]: r["cost"] for r in rows if r.get("cost")}
+    return {}
+
+
+def worth_screening(models: list[str], cfg: dict, results_dir: Path) -> list[str]:
+    """Drop candidates too dear to ever be a finalist (cost per call over final.max_cost_per_1k)."""
+    cap = cfg.get("final", {}).get("max_cost_per_1k", 1.0) / 1000
+    known = last_costs(results_dir)
+    est = run.estimate(models, 1)
+    keep = []
+    for m in models:
+        per_call = known.get(m, est.get(m, 0) * 1.5)       # price-list estimates run ~40% low
+        if per_call > cap:
+            log.info("screen: skipping %s ($%.2f/1k checks > $%.2f/1k, can't be a finalist)", m, per_call * 1000,
+                     cap * 1000)
+        else:
+            keep.append(m)
+    return keep
+
+
 def two_stage(key: str, models: list[str], cases: list[dict], cfg: dict, budget: float) -> dict | None:
     """Stage 1: every model, one pass, a screening sample. Stage 2: the cheap models close to the best, several
     passes over every case. The pick comes from stage 2; stage 1 is kept in the record as ``screen``."""
     sc, fc = cfg.get("screen", {}), cfg.get("final", {})
+    out = Path(os.environ.get("CVKIT_RESULTS", "/srv/data/cvkit/verify/results"))
     sample = screening_sample(cases, sc.get("cases", 100))
+    if sc.get("skip_too_dear", True):
+        models = worth_screening(models, cfg, out)
     est = run.estimate(models, len(sample))
     stage1_budget = budget * sc.get("budget_share", 0.5)
     while models and sum(est[m] for m in models) > stage1_budget:
@@ -107,7 +143,6 @@ def two_stage(key: str, models: list[str], cases: list[dict], cfg: dict, budget:
     res1 = run.run(key, models, sample, 1, stage1_budget, workers=16, log=log.info)
     rows1 = run.summary(res1, models)
     spent1 = sum(r["cost"] for r in res1)
-    out = Path(os.environ.get("CVKIT_RESULTS", "/srv/data/cvkit/verify/results"))
     out.mkdir(parents=True, exist_ok=True)
     (out / f"screen-{dt.datetime.now():%Y-%m-%d-%H%M}.json").write_text(
         json.dumps({"summary": rows1, "results": res1, "spent": spent1}, indent=1))   # kept if stage 2 fails
@@ -134,6 +169,9 @@ def two_stage(key: str, models: list[str], cases: list[dict], cfg: dict, budget:
                      "rule": {k: fc.get(k, d) for k, d in (("within", 0.5), ("min_recall", 0.9),
                                                             ("max_cost_per_1k", 1.0), ("models", 8))}}
     rec["spent"] = round(rec["spent"] + spent1, 4)
+    planned, made = len(models) * len(sample) + len(finalists) * len(cases) * passes, len(res1) + len(res2)
+    if made < planned:
+        rec["partial"] = {"why": f"stopped at the ${budget:.2f} spending limit", "calls": made, "planned": planned}
     return rec
 
 
@@ -171,8 +209,11 @@ def main(argv=None) -> None:
         while not a.passes and passes > 1 and sum(est.values()) * 1.5 * passes > budget:   # estimates run ~40% low
             passes -= 1
         log.info("final only: %d models x %d cases x %d passes (budget $%.2f)", len(finalists), len(cases), passes, budget)
-        rec = run.record(run.run(key, finalists, cases, passes, budget, workers=16, log=log.info),
-                         finalists, cases, passes)
+        res = run.run(key, finalists, cases, passes, budget, workers=16, log=log.info)
+        rec = run.record(res, finalists, cases, passes)
+        if len(res) < len(finalists) * len(cases) * passes:
+            rec["partial"] = {"why": f"stopped at the ${budget:.2f} spending limit", "calls": len(res),
+                              "planned": len(finalists) * len(cases) * passes}
         rec["screen"] = {"skipped": "this month's credit could not cover a screen; finalists chosen from the "
                                     "previous runs", "summary": [], "results": []}
     else:
@@ -185,6 +226,12 @@ def main(argv=None) -> None:
     (out / f"{rec['stamp']}.json").write_text(json.dumps(rec, indent=1))
     (out / f"{rec['stamp']}.md").write_text(run.markdown(rec))
     print(publish.write(rec, page_dir))
+    if rec.get("partial"):
+        pt = rec["partial"]
+        tell_admin("cvkit vision benchmark partial",
+                   f"{pt['why']} after {pt['calls']} of {pt['planned']} calls (${rec['spent']:.2f}); "
+                   "public report and verify model left as they were")
+        return
     if public:
         print(report.write(rec, cases, Path(public), review))
     value = rec["pick"].get("value")
