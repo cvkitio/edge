@@ -158,6 +158,37 @@ Multi-box models, Dec 2026 (12 frames, 52 Tier 1 boxes, private providers; three
 For reference, the one-box path on the same boxes: mimo-v2.6-flash 65-71%, Haiku 71%. Models that reason by
 default spend thousands of tokens on eight boxes and often run out before writing the JSON.
 
+## Recorded verdicts for looped footage (`[vision_cache]`)
+
+Off by default. For a demo that loops the same recordings (`demo/`), cvkit-verify can record each vision verdict
+once and replay it on every later pass, so the demo shows real model answers (descriptions, "also in view", watch
+phrases) and never calls a model (`cvkit_verify/replay.py`):
+
+```toml
+[vision_cache]
+mode = "replay"                              # off | record | replay
+object = "cvkit_vision_cache/cache.jsonl"    # NATS object store (reloaded when it changes), or path = "<file>.jsonl"
+max_usd = 1.0                                # record: what the whole recording may cost
+near = 0.30                                  # match score for a hit; loose = 0.55 also answers from the nearest one
+```
+
+- **Matching:** the events carry no playback position, and each pass samples slightly different frames, so a
+  detection is matched to the nearest recording of the same camera, label family and prompt: box overlap, a 64-bit
+  difference hash of the box and a 256-bit one of the frame.
+- **Prompt key:** the system prompt plus the watch phrases asked on that camera. Change a rule's phrase and that
+  camera's recordings stop matching. Rule answers are stored as the phrases seen, so renaming a rule keeps them.
+- **Replay:** never calls the model; the service drops its API key in this mode. A miss is published as unverified
+  (`no recorded verdict`). Replayed events and alerts carry `replayed` (match, distance, when recorded), cost 0,
+  and the console shows a "replayed" tag.
+- **Record:** answers from the recording first and calls the model only on a miss, so it is resumable, and stops at
+  `max_usd` over the whole file.
+- **Multi-box (#40):** this hooks the one-box path. With multi-box calls, each box would be looked up on its own
+  and the call made only for the boxes that miss (and recorded per box from the call's per-event verdicts).
+
+Also for such deployments: `rules_from_config = true` (the config's `[[alert]]` rules replace KV `rules` at every
+start), `push = false` (alerts go to NATS only, whatever sink variables are set) and `out_max_age_s` (how long
+VERIFIED keeps verdicts and alerts).
+
 ## Deploy
 
 ```sh
@@ -237,11 +268,36 @@ A web app for people, next to the verifier (same image, Deployment `cvkit-consol
   storage from each emd-agent's metrics, and nas01's data disk; growth per day, where streams level off, days
   left for clips and disks. Anything over `warn_pct` (80%) alerts the sinks once a day.
 - **Health**: leaf links, emd agents' camera connections, and when each camera last produced an event.
+- **Investigations**: a case file of events. Adding an event copies its clip (fetched from the edge box), its
+  snapshot and its verdict onto the hub, so they outlive the edge box's own clip and the 7-day streams: KV
+  `cvkit_investigations` for the investigation and its items, object store `cvkit_investigation_clips` for the
+  clips and snapshots, both file storage with no max age and no TTL. If the box no longer has the clip, the event
+  and snapshot are kept and the item says so. Owners and reviewers open investigations, add events and notes, and
+  close or reopen them; only an owner removes an item or deletes an investigation (with a confirmation). Export
+  is a zip of the clips, snapshots, `manifest.json`, `manifest.html` and `SHA256SUMS`. The store sits behind
+  `InvestigationStore` (investigations.py), so a cloud (S3) backend can replace NATS later. The space they take
+  shows under Storage; `[console] investigation_max_bytes` caps it (a full store refuses new clips, it never drops
+  old ones).
 
 Configured by the `[console]` table in the config (edges, disks, threshold). It is reachable only on the
 tailnet: the Service is ClusterIP and nas01 proxies it with
 `sudo tailscale serve --bg --https=8444 http://<cvkit-console ClusterIP>:80`
 (https://nas01.tail7d57a9.ts.net:8444/). Re-run that if the Service is ever recreated (its ClusterIP changes).
+
+### Search
+
+The **Search** tab looks through the whole event history, not just what the console holds in memory: words from
+the vision model's description ("ladder", "white ute", "hi-vis"), the camera, the label (the edge's, the model's, or a
+family seen elsewhere in the frame), the verdict and a date range. Results are the usual event cards. `GET
+/api/search?q=&site=&camera=&label=&state=&from=&to=&page=&sort=` answers in the shape of `/api/events` and keeps to
+the same sites the person may see.
+
+Search is a cvkit+ cloud feature; nas01 runs it as a stand-in (`deploy/search.yaml`): a one-node OpenSearch 2.x
+(Apache-2.0) and `cvkit-indexer`, which follows DETECT (`events.>`, never the snapshots) and VERIFIED with durable
+consumers, plus the review marks in KV. One document per event, updated by its start, end, verdict, alert, clip
+and review mark; gate episodes go in their own index. One index per month, 13 months kept. Without
+`CVKIT_SEARCH_URL` the route answers 404 and the tab stays hidden. `search.py` keeps the index behind a small `Index`
+interface (`MemoryIndex` for tests; a SQLite FTS5 one for the free edition can follow).
 
 ### Tags, known subjects and plain-English rules
 
