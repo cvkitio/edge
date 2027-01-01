@@ -12,7 +12,10 @@ services:
     restart: unless-stopped
     network_mode: host          # reach cameras on the LAN and let ONVIF discovery work; NATS on 127.0.0.1:4222
     environment:
-      NATS_ARGS: ""             # e.g. "--http_port 8222" for the NATS monitoring page
+      # NATS listens on this machine only (host networking would otherwise open port 4222, unauthenticated,
+      # to the whole LAN). A hub link is an outbound leaf connection, so it still works. Add e.g.
+      # "--http_port 8222" for the NATS monitoring page; "-a 0.0.0.0" only if you add NATS auth.
+      NATS_ARGS: "-a 127.0.0.1"
     volumes:
       - ./cvkit:/config
       - cvkit-data:/data
