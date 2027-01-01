@@ -4,16 +4,18 @@ cvkit-detect watches IP cameras and reports people, vehicles and animals as even
 server. It reads each camera's compressed stream all the time (no decoding) and only decodes and runs
 the detector when a camera's frames say something moved. Pick the section for your machine.
 
-| Machine | Download | Detector | Section |
+| Machine | Get it | Detector | Section |
 |---|---|---|---|
-| Raspberry Pi 5 + Hailo-8L / Hailo-8 AI HAT | `cvkit-detect_<version>_arm64.deb` | Hailo (YOLOv8s) | [Raspberry Pi](#raspberry-pi-5--hailo) |
-| Any Linux PC or NAS, x86-64 or arm64 | `cvkit-detect-<version>-docker-<amd64\|arm64>.tar.gz` + `compose.yaml` | ONNX Runtime, CPU | [Docker](#linux-docker) |
-| A Kubernetes cluster | the Docker image | ONNX Runtime, CPU | [Kubernetes](#kubernetes) |
-| Mac (Apple silicon) | `cvkit-detect-<version>-macos-arm64.tar.gz` | ONNX Runtime + CoreML (Neural Engine) | [macOS](#macos) |
-| Windows 10/11 x64 | `cvkit-detect-<version>-windows-x64.zip` | ONNX Runtime, DirectML or CPU | [Windows](#windows) |
+| Any Linux PC or NAS, x86-64 or arm64 | **available now:** `ghcr.io/cvkitio/cvkit-detect` + `compose.yaml` ([QUICKSTART.md](../../QUICKSTART.md)) | ONNX Runtime, CPU | [Docker](#linux-docker) |
+| A Kubernetes cluster | **available now:** the same image | ONNX Runtime, CPU | [Kubernetes](#kubernetes) |
+| Raspberry Pi 5 + Hailo-8L / Hailo-8 AI HAT | `cvkit-detect_<version>_arm64.deb`: not published yet, [build it](#building-the-packages-yourself) | Hailo (YOLOv8s) | [Raspberry Pi](#raspberry-pi-5--hailo) |
+| Mac (Apple silicon) | `cvkit-detect-<version>-macos-arm64.tar.gz`: not published yet | ONNX Runtime + CoreML (Neural Engine) | [macOS](#macos) |
+| Windows 10/11 x64 | `cvkit-detect-<version>-windows-x64.zip`: not published yet | ONNX Runtime, DirectML or CPU | [Windows](#windows) |
 
-Downloads are on the project's [GitHub releases](https://github.com/cvkitio/edge/releases) page, with a
-`SHA256SUMS` file. Check what you downloaded before running it:
+**Packages:** there is no packaged release yet. The Docker image is published, and the Pi, Mac and Windows
+packages come with the first release on the [GitHub releases](https://github.com/cvkitio/edge/releases)
+page. To try cvkit before then, use the Docker image, which also runs on a Raspberry Pi 5 (CPU detector,
+no Hailo). Each release will come with a `SHA256SUMS` file. Check what you downloaded before running it:
 `sha256sum -c SHA256SUMS --ignore-missing` (Linux), `shasum -a 256 -c SHA256SUMS --ignore-missing`
 (macOS), or `Get-FileHash <file>` (Windows) and compare. Every download runs a first-time setup that
 finds your cameras (see below), asks for their username and password, stores them only on that machine,
@@ -77,13 +79,12 @@ Cameras listed by hand keep their names; discovered ones with the same name are 
 
 ## Linux (Docker)
 
-Needs Docker on an x86-64 or arm64 machine with at least 2 free cores. Download
-`cvkit-detect-<version>-docker-<arch>.tar.gz` (amd64 for most PCs and NAS boxes, arm64 for ARM boards)
-and `compose.yaml`, then:
+Needs Docker on an x86-64 or arm64 machine with at least 2 free cores. The quickest way is the one-command
+install in [QUICKSTART.md](../../QUICKSTART.md). By hand, put
+[compose.yaml](docker/compose.yaml) in a new folder, then:
 
 ```sh
-docker load -i cvkit-detect-<version>-docker-amd64.tar.gz      # gives cvkit-detect:<version>
-docker tag cvkit-detect:<version> cvkit-detect:latest
+docker pull ghcr.io/cvkitio/cvkit-detect                  # amd64 and arm64
 mkdir -p cvkit && docker compose run --rm cvkit setup --cidr 192.168.1.0/24   # your camera network
 docker compose up -d && docker compose logs -f
 ```
@@ -218,6 +219,19 @@ last two octets (10.45.81.5 and 10.46.81.5) collide, and the second is skipped: 
 deployments, or name those cameras by hand.
 
 **Removing it:** `kubectl delete namespace cvkit-detect`. This also deletes the event store and the clips.
+
+## Building the packages yourself
+
+Until the first release, the `.deb` can be built on any Linux machine with Docker (the arm64 build runs
+under QEMU):
+
+```sh
+git clone https://github.com/cvkitio/edge.git && cd edge
+STAGE=build release/build.sh deb          # output: dist/<version>/cvkit-detect_<version>_arm64.deb
+```
+
+The Docker image builds the same way (`release/build.sh docker`). The macOS and Windows packages are
+built and tested on a Mac and a Windows machine: see [release/build.sh](../../release/build.sh).
 
 ## Raspberry Pi 5 + Hailo
 
