@@ -31,7 +31,16 @@ All components communicate via **NATS JetStream**. See `deploy/` for Kubernetes 
 | `events.feedback.<site>.<camera>` | operator | autotune |
 | `config.history.<site>.<camera>` | autotune | — |
 
-## Quick Start (local)
+## Try it on your own camera
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/cvkitio/edge/main/install.sh | sh
+```
+
+This needs Linux and Docker. It plays a demo video, then tells you the one command that finds your cameras.
+The five-minute walkthrough is in [QUICKSTART.md](QUICKSTART.md).
+
+## Develop locally
 
 ```bash
 # Build everything
