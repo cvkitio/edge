@@ -284,7 +284,7 @@ def _start(eid, label="truck", cam="tapo-parking"):
 
 def test_service_delivery_alert_once_and_known_regular_not_alerted(monkeypatch):
     from cvkit_verify import alerts, service
-    v = service.Verifier(service.Config(rules=[
+    v = service.Verifier(service.Config(multi_box=False, rules=[
         Rule.from_dict({"name": "Delivery", "labels": ["vehicle", "person"], "watch_for": DELIVERY, "cooldown_s": 0}),
         Rule.from_dict({"name": "vehicle", "labels": ["vehicle"], "cooldown_s": 0})]))
     v.key, v.names = "k", {"home.tapo-parking": "Parking"}
