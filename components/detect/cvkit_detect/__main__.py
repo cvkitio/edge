@@ -16,7 +16,10 @@ It also answers requests for a still of each camera (see thumbs.py):
     edge.thumb.<site>.<camera>                  request -> JPEG of the latest keyframe
     edge.debug.<site>.<camera>                  request {"since": ts} -> JSON timeline (debuglog.py)
     edge.clips.<site>.<camera>                  request {"since": ts} -> JSON list of clips on this box
-    edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk of an MP4 clip
+    edge.clip.<site>.<camera>                   request {"file", "offset", "size"} -> a chunk (<= 512 KB) of a clip
+                                                file: the MP4 ("file" in the clip's json), or a file of its HLS
+                                                folder ("<hls.dir>/<rendition>/seg00003.m4s", init.mp4, *.m3u8);
+                                                the clip list's "hls" names the renditions and their segments
     edge.frame.<site>.<camera>                  request {"file", "t"} -> JPEG of the clip's frame at t seconds
     events.clip.<site>.<camera>                 JSON, schema cvkit.clip.v1, when a clip has been written
     edge.wake.<site>.<camera>                   request -> JSON: wake a battery camera now (mode = "wake")
@@ -258,23 +261,30 @@ class App:
             await reply(msg, json.dumps(found).encode())
 
         async def on_clip(msg):
+            """A chunk of a clip file: the progressive MP4, or one file of its HLS folder (init.mp4, a .m4s
+            segment, a playlist). Paths are checked by clips.resolve_clip_file: that camera's clips only."""
             _, _, site, name = msg.subject.split(".", 3)
             a = args(msg)
             if not os.path.isdir(os.path.join(root, site, name)):
                 return
-            path = os.path.realpath(os.path.join(root, str(a.get("file", ""))))
-            if not path.startswith(os.path.join(root, site, name) + os.sep) or not path.endswith(".mp4") \
-                    or not os.path.isfile(path):
+            path = clips_mod.resolve_clip_file(root, site, name, str(a.get("file", "")))
+            if path is None:
                 await reply(msg, b"", {"Cvkit-Error": "no such clip"})
                 return
-            off, size = int(a.get("offset") or 0), min(CHUNK, int(a.get("size") or CHUNK))
+            try:
+                off, size = max(0, int(a.get("offset") or 0)), max(1, min(CHUNK, int(a.get("size") or CHUNK)))
+            except (TypeError, ValueError):
+                await reply(msg, b"", {"Cvkit-Error": "bad offset or size"})
+                return
 
             def read() -> tuple[int, bytes]:     # off the event loop: disk reads mustn't stall other answers
                 with open(path, "rb") as f:
                     f.seek(off)
                     return os.fstat(f.fileno()).st_size, f.read(size)
             total, data = await loop.run_in_executor(None, read)
-            await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": "video/mp4"})
+            ctype = ("application/vnd.apple.mpegurl" if path.endswith(".m3u8")
+                     else "video/iso.segment" if path.endswith(".m4s") else "video/mp4")
+            await reply(msg, data, {"Cvkit-Total": str(total), "Content-Type": ctype})
 
         async def on_frame(msg):
             """The frame at t seconds into one of this box's clips, for the console's zoom into part of it. The
