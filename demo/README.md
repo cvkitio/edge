@@ -126,6 +126,15 @@ question on a real site. The demo's footage is public research recordings, so `c
 - At most `superres_at_once` (2) super-resolutions run at a time. Others get 429 "busy, try again", and one
   that outlasts 30 s gets 504. The traefik limits still apply.
 - Both views keep the caption that super-resolution fills in plausible detail.
+## Camera names
+
+Each feed gets a short name and a one-line description from the vision model (cvkit-console's describe feature,
+KV `cvkit_cameras`): one call per feed from its live still, about $0.0002 each with `xiaomi/mimo-v2.6-flash`.
+The demo's console is read-only to visitors, so the names are written once by the owner (the bulk "Name unnamed
+cameras" on an owner console pointed at the demo's NATS, or a one-off script using `cvkit_verify.describe`).
+`console.toml` also sets `auto_describe` for feeds added later; it only acts when the console has a key
+(secret `cvkit-demo-describe`, field `OPENROUTER_API_KEY`) and HTTPS egress, which `public.yaml` doesn't
+allow today.
 
 ## Public access
 

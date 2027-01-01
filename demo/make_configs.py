@@ -104,7 +104,10 @@ def main() -> None:
                 'role = "viewer"\nsites = ["demo"]\ndisks = {}\n'
                 f'keep_events_h = {a.keep_hours!r}\nforget_cameras_after_h = {a.keep_hours!r}\n'
                 '# public research footage: viewers may zoom (GET only, 2 at a time, see console.py run_superres)\n'
-                'viewer_zoom = true\nsuperres_at_once = 2\n')
+                'viewer_zoom = true\nsuperres_at_once = 2\n'
+                '# name and describe a new feed from its first still (needs the optional cvkit-demo-describe secret and\n'
+                '# HTTPS egress for the console, see README); visitors still can\'t ask for a description\n'
+                'auto_describe = true\ndescribe_model = "xiaomi/mimo-v2.6-flash"\ndescribe_max_usd_day = 0.05\n')
     verify_config.write(a.demo, feeds, a.keep_hours, a.record_usd)
     print(f"{len(feeds)} cameras -> mediamtx.yml, detect.toml, detect-0..{a.shards - 1}.toml ({a.shards} shards), "
           f"console.toml, verify.toml in {a.demo}")
