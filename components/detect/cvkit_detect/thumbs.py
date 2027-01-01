@@ -74,3 +74,34 @@ class ThumbCache:
         log.debug("%s thumb %dpx %d bytes in %.0f ms", camera, width, len(jpg), (time.monotonic() - t0) * 1000)
         self.last[camera] = (*k, jpg)
         return jpg
+
+
+def clip_frame_jpeg(path: str, t: float, quality: int = 92, timeout_s: float = 8.0) -> bytes:
+    """The frame shown at ``t`` seconds into an MP4 clip, full size, as a JPEG (for a zoom into part of it).
+    Accurate seek: decodes from the keyframe before ``t``. One decode at a time, shared with the thumbnails."""
+    desc = ("filesrc name=src ! decodebin ! videoconvert ! video/x-raw,format=I420 ! "
+            f"jpegenc quality={quality} ! appsink name=sink sync=false max-buffers=1")
+    Gst.init(None)      # idempotent; a caller outside the detector (a tool, a test) may not have
+    with _lock:
+        p = Gst.parse_launch(desc)
+        try:
+            p.get_by_name("src").set_property("location", path)
+            p.set_state(Gst.State.PAUSED)
+            if p.get_state(int(timeout_s * Gst.SECOND))[0] == Gst.StateChangeReturn.FAILURE:
+                raise RuntimeError("could not open the clip")
+            if not p.seek_simple(Gst.Format.TIME, Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE, int(t * Gst.SECOND)):
+                raise RuntimeError("could not seek in the clip")
+            p.get_state(int(timeout_s * Gst.SECOND))
+            sample = p.get_by_name("sink").emit("try-pull-preroll", int(timeout_s * Gst.SECOND))
+            if sample is None:
+                raise RuntimeError("decoder gave no frame")
+            out = sample.get_buffer()
+            ok, info = out.map(Gst.MapFlags.READ)
+            if not ok:
+                raise RuntimeError("could not map the JPEG")
+            try:
+                return bytes(info.data)
+            finally:
+                out.unmap(info)
+        finally:
+            p.set_state(Gst.State.NULL)

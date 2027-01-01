@@ -1,0 +1,12 @@
+# nas01/detect-gst commit statuses for open cvkitio/edge PRs (ci/nas01/detect-gst-tests.sh --poll).
+# Runs a copy of the script installed in ~/.local/bin, so a PR branch never changes the poller itself.
+[Unit]
+Description=cvkit-detect GStreamer tests on open edge PRs (nas01/detect-gst)
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/cvkit-detect-gst-tests --poll
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

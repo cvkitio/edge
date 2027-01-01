@@ -8,6 +8,7 @@ import types
 import pytest
 
 pytest.importorskip("gi")
+from cvkit_detect import __main__ as detect_main  # noqa: E402
 from cvkit_detect.__main__ import App  # noqa: E402
 
 
@@ -48,6 +49,9 @@ def test_a_box_stays_quiet_about_cameras_it_does_not_have(tmp_path):
         await app._thumbs(nc)
         prefix = subject.rsplit(".", 1)[0] + ".*"
         await nc.subs[prefix](msg(subject, body))
+        # Requests are answered in their own tasks (spawn()); wait for those before reading what was sent.
+        while detect_main._REQUESTS:
+            await asyncio.gather(*list(detect_main._REQUESTS))
         return nc.sent
 
     async def main():

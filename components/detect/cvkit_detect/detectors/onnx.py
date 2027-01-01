@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 
 import numpy as np
 
+from ..concurrency import INFER
 from . import RawDetection
 from .coco import COCO80
 from .postprocess import decode_yolov8, decode_yolox, nms
@@ -62,6 +64,9 @@ class OnnxDetector:
         so = ort.SessionOptions()
         if threads:
             so.intra_op_num_threads = threads
+        # Idle pool threads sleep instead of spinning. run() is serialised and the camera pipelines share the CPU,
+        # so a spinning pool only burns the cores (and a container's CPU quota) the decoders need.
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.providers = choose_providers(list(providers), ort.get_available_providers())
         self.session = ort.InferenceSession(model, sess_options=so, providers=self.providers)
         inp = self.session.get_inputs()[0]
@@ -85,8 +90,15 @@ class OnnxDetector:
         w, h = self.input_size
         if rgb.shape[:2] != (h, w):
             raise ValueError(f"frame is {rgb.shape[1]}x{rgb.shape[0]}, detector wants {w}x{h}")
+        x = self._prep(rgb)
+        INFER.start()
+        t0 = time.perf_counter()
         with self._lock:
-            out = self.session.run(None, {self.input_name: self._prep(rgb)})[0]
+            t1 = time.perf_counter()
+            try:
+                out = self.session.run(None, {self.input_name: x})[0]
+            finally:
+                INFER.record(t1 - t0, time.perf_counter() - t1)   # waited for the model, then ran
         dec = decode_yolox if self.format == "yolox" else decode_yolov8
         boxes, scores, cls = dec(out, w, h, self.score_threshold)
         keep = nms(boxes, scores, cls, self.iou_threshold)

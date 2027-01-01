@@ -109,7 +109,7 @@ def test_create_attach_copies_clip_and_snapshot_and_outlives_the_edge():
         # the edge box deletes its clip, the console forgets it, the event ages out: the copy still plays
         c.nc.gone.add("e1")
         c.nc.offline = True
-        c.clip_cache.clear()
+        c.clip_metas.clear()                 # the clip cache is files now (clipstore.py); the edge is offline
         c.index.events.pop("e1")
         r = await cl.get(f"/api/investigations/{inv['id']}/items/e1/clip")
         assert r.status == 200 and await r.read() == CLIP and r.headers["Accept-Ranges"] == "bytes"

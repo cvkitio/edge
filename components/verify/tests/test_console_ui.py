@@ -13,6 +13,7 @@ import datetime as dt
 import glob
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -65,6 +66,7 @@ class FakeMsg:
 
 
 CLIP = {"mp4": b"", "start": 0.0}   # a real 3 s clip for event e2 when ffmpeg is installed (see make_clip)
+HLS = {"files": {}, "meta": None}    # event e1's clip as HLS (360p + 720p) and its MP4, from make_hls
 
 
 def make_clip(start: float) -> bytes:
@@ -82,10 +84,50 @@ def make_clip(start: float) -> bytes:
         return open(out, "rb").read()
 
 
+def make_hls(start: float) -> None:
+    """Event e1's clip as a newer edge writes it: two fMP4 renditions with playlists, and the progressive MP4."""
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("ffmpeg"):
+        return
+    files, rends = {}, []
+    with tempfile.TemporaryDirectory() as d:
+        for name, size in (("sub", "640x360"), ("main", "1280x720")):
+            os.makedirs(os.path.join(d, name))
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10", "-t", "3",
+                            "-c:v", "libx264", "-g", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-f", "hls", "-hls_time", "1",
+                            "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+                            "-hls_segment_filename", os.path.join(d, name, "seg%05d.m4s"), os.path.join(d, name, "index.m3u8")],
+                           check=True)
+            pl = open(os.path.join(d, name, "index.m3u8")).read()
+            segs, t = [], start
+            for dur, seg in re.findall(r"#EXTINF:([\d.]+),\s*\n(seg\d+\.m4s)", pl):
+                segs.append({"name": seg, "duration": float(dur), "start": t,
+                             "bytes": os.path.getsize(os.path.join(d, name, seg))})
+                t += float(dur)
+            for f in os.listdir(os.path.join(d, name)):
+                files[f"home/tapo-parking/c.hls/{name}/{f}"] = open(os.path.join(d, name, f), "rb").read()
+            w, h = map(int, size.split("x"))
+            rends.append({"name": name, "codec": "h264", "codecs": "avc1.64001f", "width": w, "height": h, "fps": 10.0,
+                          "bandwidth": 300_000 * (1 + 3 * (name == "main")), "average_bandwidth": 200_000, "start": start,
+                          "duration": 3.0, "segments": segs})
+        mp4 = os.path.join(d, "c.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=10", "-t", "3",
+                        "-c:v", "libx264", "-g", "10", "-bf", "0", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4],
+                       check=True)
+        files["home/tapo-parking/c.mp4"] = open(mp4, "rb").read()
+    HLS["files"] = files
+    HLS["meta"] = {"file": "home/tapo-parking/c.mp4", "events": ["e1"], "start": start, "end": start + 3,
+                   "source": "main", "hls": {"dir": "home/tapo-parking/c.hls", "origin": start, "renditions": rends}}
+
+
 class FakeNC:
     is_connected = True
 
     def __init__(self):
+        self.asked = []
         self.requests = []
 
     async def request(self, subject, payload, timeout=5):
@@ -106,10 +148,17 @@ class FakeNC:
                 {"t": now - 25, "kind": "event", "action": "start", "event_id": "e1", "label": "person", "confidence": 0.81},
                 {"t": now - 10, "kind": "clip", "file": "home/cam/x.mp4", "seconds": 16.2, "events": ["e1"]}]}).encode())
         if subject.startswith("edge.clips."):
+            if HLS["meta"] and ".tapo-parking" in subject:
+                return FakeMsg(json.dumps([HLS["meta"]]).encode())
             if CLIP["mp4"] and ".hik-2386" in subject:
                 return FakeMsg(json.dumps([{"file": "home/hik-2386/x.mp4", "events": ["e2"], "start": CLIP["start"],
                                             "end": CLIP["start"] + 3, "source": "sub"}]).encode())
             return FakeMsg(b"[]")
+        if subject.startswith("edge.clip.") and json.loads(payload)["file"] in HLS["files"]:
+            body = json.loads(payload)
+            data = HLS["files"][body["file"]]
+            self.asked.append(body["file"])
+            return FakeMsg(data[body["offset"]:body["offset"] + 64_000], {"Cvkit-Total": str(len(data))})
         if subject.startswith("edge.clip.") and CLIP["mp4"]:
             off = json.loads(payload)["offset"]
             return FakeMsg(CLIP["mp4"][off:off + 64_000], {"Cvkit-Total": str(len(CLIP["mp4"]))})
@@ -119,8 +168,9 @@ class FakeNC:
 
 
 def make_console(**cfg):
+    import tempfile
     from cvkit_verify.console import Console, ConsoleConfig
-    c = Console(ConsoleConfig(**cfg))
+    c = Console(ConsoleConfig(clip_cache_dir=tempfile.mkdtemp(prefix="cvkit-ui-clips-"), **cfg))
     c.nc, c.vkv, c.names_kv, c.push_kv, c.kv = FakeNC(), FakeKV(), FakeKV(), FakeKV(), FakeKV()
     c.removed_kv = FakeKV()
     c.names = {"home.tapo-parking": "Parking area"}
@@ -143,6 +193,8 @@ def make_console(**cfg):
                  "cameras": {"hik-2386": {"state": "playing", "fps": 10.0}}})
     if not CLIP["mp4"]:
         CLIP.update(mp4=make_clip(now - 121.5), start=now - 121.5)       # event e2 is 1.5 s into it
+    if HLS["meta"] is None:
+        make_hls(now - 61.5)                                             # event e1 is 1.5 s into it
     for i, (cam, label, real, status) in enumerate([("tapo-parking", "car", True, "verified"),
                                                     ("hik-2386", "person", True, "verified"),
                                                     ("tapo-parking", "truck", False, "verified"),
@@ -159,13 +211,24 @@ def make_console(**cfg):
             "replayed": {"source": "replay", "match": "hit", "distance": 0.08, "of": "r1",
                          "recorded_at": ts} if i == 2 else None})
     c.index.add("alerts.home.hik-2386", {"event_id": "e2", "rule": "person after hours", "sinks": ["app"]})
-    c.edge_status[("home", "raspi")] = {"_received": now, "cameras": {
-        "tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "gate_duty": 0.4},
-        "hik-2386": {"state": "playing", "fps": 25.0, "gate": "closed", "gate_duty": 0.1},
+    c.edge_status[("home", "raspi")] = {"_received": now, "model": "yolox_tiny", "cameras": {
+        "tapo-parking": {"state": "playing", "fps": 14.5, "tier1_fps": 2.0, "gate": "open", "gate_duty": 0.4},
+        "hik-2386": {"state": "playing", "fps": 25.0, "tier1_fps": 0.5, "gate": "closed", "gate_duty": 0.1},
         "argus-gate": {"state": "asleep", "fps": 0.0, "gate": "closed", "gate_duty": 0.0, "mode": "wake",
                        "wake": {"state": "asleep", "every_s": 600, "seconds": 6, "on_motion": True,
                                 "last_wake": now - 120, "last_reason": "motion", "next_wake": now + 480,
-                                "pending": None, "wakes": 3, "failures": 0, "motion_events": 2}}}}
+                                "pending": None, "wakes": 3, "failures": 0, "motion_events": 2}}},
+        "sys": {"cores": 16, "cpu_proc_pct": 184.0, "cpu_limit_cores": 4.0, "rss_mb": 678.2}}
+    for i in range(40):                  # 20 minutes of heartbeats; the model saturates in the last ten
+        hot = i >= 20
+        c.hist.add({"site": "home", "edge": "raspi", "_received": now - (40 - i) * 30, "published": i * 3,
+                    "queue": 0, "sys": {"cores": 4, "cpu_proc_pct": 150 + i, "cpu_host_pct": 50, "mem_host_pct": 40,
+                                        "net_rx_kbps": 8000, "net_tx_kbps": 500, "disk_pct": 33, "clips_mb": 4200},
+                    "tier1": {"slots": 4, "busy_avg": 3.6 if hot else 1.2, "busy_peak": 4 if hot else 2,
+                              "waiting_peak": 2 if hot else 0, "backlog_frames": 30 if hot else 0, "dropped": i,
+                              "denied": i, "runs_per_s": 19.0 if hot else 6.0, "infer_ms": 50.0,
+                              "infer_p95_ms": 60.0, "wait_ms": 120.0 if hot else 5.0, "model_busy": 0.95 if hot else 0.3},
+                    "cameras": {"tapo-parking": {"state": "playing", "fps": 14.5, "gate": "open", "tier1_fps": 8}}})
     c.verify_status = {"_received": now, "spent_today": 0.01, "budget": 2.0, "model": "test/model",
                        "cloud": {"enabled": True, "sample_pct": 0.0}}
     return c
@@ -395,8 +458,31 @@ def test_rules_storage_health_tabs_render(server, page):
     assert "streaming" in seen and "no heartbeat" in seen                 # a live camera and one gone quiet
     assert seen.index("no heartbeat") < seen.index("streaming")          # problems first
     assert "1 of 2 streaming" in page.locator("#h-seen-sum").inner_text()
+    perf = page.locator("#h-perf").inner_text()             # what the edge box does and what it costs
+    assert "raspi" in perf and "39.5" in perf and "2.5" in perf and "25%" in perf and "1.8 of 4" in perf and "678 MB" in perf
+    assert "2 cameras streaming, 40 frames a second" in page.locator("#h-perf-sum").inner_text()
+    assert "2 of 3 (1 asleep)" in perf                    # the battery camera: counted, left out of the motion average
     page.goto(url + "/#storage")                                          # old links land on Health
     page.wait_for_selector("section#health:not([hidden])")
+
+
+def test_health_performance_charts(server, page):
+    _, url = server
+    page.goto(url + "/#health")
+    page.wait_for_selector("section#health:not([hidden])")
+    page.wait_for_selector("#pf-charts .chart svg path")
+    ids = page.eval_on_selector_all("#pf-charts .chart", "els => els.map(e => e.id)")
+    assert ids == ["pf-conc", "pf-model", "pf-time", "pf-rate", "pf-queue", "pf-events", "pf-cpu", "pf-mem", "pf-net", "pf-disk"]
+    v = page.locator("#pf-verdict").inner_text()
+    assert re.search(r"Model busy 9\d%", v) and "bottleneck" in v and "4 of 4 slots" in v   # 10-minute mean
+    assert "4 slots" in page.locator("#pf-conc").inner_text()           # the slot count drawn as a reference line
+    assert "Events 6" in page.locator("#pf-events").inner_text()        # 3 a heartbeat every 30 s
+    box = page.locator("#pf-conc svg").bounding_box()
+    page.mouse.move(box["x"] + box["width"] * 0.9, box["y"] + box["height"] / 2)
+    page.wait_for_selector("#pf-conc .tip:not([hidden])")
+    assert "Peak: 4" in page.locator("#pf-conc .tip").inner_text()
+    page.select_option("#pf-range", "1")
+    page.wait_for_selector("#pf-charts .chart svg path")
 
 
 def test_phone_width_has_no_horizontal_scroll(server, page):
@@ -486,7 +572,7 @@ def test_reviewer_api_refuses_every_other_write(site_server):
     assert "home.hik-2386" not in c.names_kv.data and not c.names_kv.puts
     me = json.loads(urllib.request.urlopen(url + "/api/me", timeout=5).read())
     assert me == {"role": "reviewer", "sites": ["home"], "events_from": "detect", "cloud": False, "leafs": False,
-                  "auth": "none", "user": None, "admin": False}
+                  "auth": "none", "user": None, "admin": False, "zoom": True}
     with pytest.raises(urllib.error.HTTPError) as ex:                    # the other site's camera isn't reachable
         urllib.request.urlopen(url + "/api/live/other/far-cam", timeout=5)
     assert ex.value.code == 404
@@ -664,6 +750,48 @@ def test_clip_player_steps_frames_jogs_and_zooms_a_region(server, page):
     r = page.evaluate("""async () => { const r = await fetch('api/events/e2/clip', {headers: {Range: 'bytes=100-199'}});
       return [r.status, r.headers.get('Content-Range'), (await r.arrayBuffer()).byteLength]; }""")
     assert r[0] == 206 and r[1].startswith("bytes 100-199/") and r[2] == 100   # seekable: the browser can fetch any part
+
+
+@pytest.mark.parametrize("player", ["native", "hls.js"])
+def test_clip_plays_as_hls_with_a_quality_choice_then_steps_frames_from_the_mp4(server, page, player):
+    if not HLS["meta"]:
+        pytest.skip("needs ffmpeg to make a test clip")
+    import tempfile
+    from cvkit_verify import clipstore
+    c, url = server
+    c.nc.asked.clear()
+    c.clips.cache = clipstore.DiskCache(tempfile.mkdtemp(prefix="cvkit-ui-clips-"), 10**9)   # cold, as for a new clip
+    if player == "hls.js":    # a browser without native HLS (Chrome before it had it, Firefox): the vendored hls.js
+        page.add_init_script("""(() => { const can = HTMLMediaElement.prototype.canPlayType;
+          HTMLMediaElement.prototype.canPlayType = function (t) { return /mpegurl/i.test(t) ? "" : can.call(this, t); }; })()""")
+    elif not page.evaluate("document.createElement('video').canPlayType('application/vnd.apple.mpegurl')"):
+        pytest.skip("this browser has no native HLS")
+    page.goto(url + "/#events")
+    page.wait_for_selector(".ev")
+    page.locator('.ev[data-id="e1"]').click()                           # e1's clip has HLS
+    page.wait_for_selector("#dlg[open]")
+    page.click("#d-clip")
+    page.wait_for_selector("#p-q:not([hidden])")
+    assert page.locator("#p-q option").all_inner_texts()[:1] == ["Auto"] or \
+        page.locator("#p-q option").all_inner_texts()[0].startswith("Auto")
+    assert page.locator("#p-q option").all_inner_texts()[1:] == ["360p", "720p (full)"]
+    if page.evaluate("!(window.MediaSource && MediaSource.isTypeSupported('video/mp4; codecs=\"avc1.64001f\"'))"):
+        pytest.skip("this Chromium build can't play H.264 through MSE")
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2", timeout=20000)
+    src = page.evaluate("document.querySelector('#d-video').currentSrc")
+    if player == "hls.js":
+        assert page.evaluate("!!window.Hls") and src.startswith("blob:")    # loaded on first use, plays through MSE
+    else:
+        assert src.endswith("/api/events/e1/hls/master.m3u8")
+    assert any(f.endswith("sub/seg00000.m4s") for f in c.nc.asked)       # started on the sub-stream
+    assert not any(f.endswith(".mp4") and "/c.hls/" not in f for f in c.nc.asked)   # not the whole MP4
+    page.select_option("#p-q", "1")                                       # Full
+    page.wait_for_function("document.querySelector('#d-video').readyState >= 2")
+    page.wait_for_function("document.querySelector('#d-video').videoHeight === 720", timeout=20000)
+    page.click("#p-ffwd")                                                 # a frame step switches to the MP4
+    page.wait_for_function("document.querySelector('#p-time').textContent.includes('/30')", timeout=20000)
+    assert page.locator("#p-q").is_hidden()
+    assert page.locator("#p-track .ev").count() == 1
 
 
 def test_a_drag_that_ends_on_the_backdrop_does_not_close_the_dialog(server, page):
@@ -1001,6 +1129,86 @@ def test_owner_sets_up_a_delivery_watch_rule_with_quiet_time(server, page):
     r = next(x for x in saved if x["name"] == "Delivery")
     assert r["rearm_s"] == 2700 and r["labels"] == ["person", "vehicle"] and r["watch_for"].startswith("a delivery van")
     assert "Alerts when it arrives" in page.locator("#rule-list .rule").last.inner_text()
+
+
+def test_owner_suggests_a_camera_name_and_the_description_shows(server, page, monkeypatch):
+    from cvkit_verify import describe
+    c, url = server
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr(describe, "suggest", lambda key, model, jpg, **k: describe.Suggestion(
+        model, True, name="Car park entrance", description="Outdoor view of the car park gate; cars come and go.",
+        cost=0.0002))
+
+    async def live(site, cam, width):
+        return _snap(), time.time(), ""
+    monkeypatch.setattr(c, "live", live)
+    page.goto(url + "/#cameras")
+    page.wait_for_selector(".cam")
+    tile = page.locator(".cam", has_text="Parking area")
+    tile.get_by_role("button", name="Suggest name").click()
+    page.wait_for_function("[...document.querySelectorAll('.rename-form input')].some(i => i.value === 'Car park entrance')")
+    assert c.names["home.tapo-parking"] == "Parking area"                # a suggestion, not saved yet
+    assert "cars come and go" in tile.locator(".rename-form textarea").input_value()
+    tile.locator(".rename-form button[type=submit]").click()
+    page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('cars come and go')")
+    assert c.names["home.tapo-parking"] == "Car park entrance"
+    assert c.cam_info["home.tapo-parking"]["name_source"] == "model"     # saved as suggested
+    page.click('nav button[data-tab="health"]')
+    page.wait_for_function("document.querySelector('#h-seen').innerText.includes('cars come and go')")
+
+
+def test_viewer_sees_descriptions_but_no_suggest_buttons(demo_server, page):
+    c, url = demo_server
+    c.cam_info["home.hik-2386"] = {"name": "Lobby", "description": "Indoor lobby by the front desk.", "name_source": "model"}
+    c.names["home.hik-2386"] = "Lobby"
+    page.goto(url + "/#cameras")
+    page.wait_for_function("document.querySelector('#cam-grid').innerText.includes('front desk')")
+    assert not page.get_by_role("button", name="Suggest name").first.is_visible()
+    assert not page.locator("#cam-describe-all").is_visible()
+
+
+@pytest.fixture(scope="module")
+def multibox_server():
+    """Two boxes judged in one multi-box call: a person (alerted) and a ladder (rejected)."""
+    c = make_console()
+    now = time.time()
+    for eid, label, real, cost in (("m1", "person", True, 0.0004), ("m2", "person", False, 0)):
+        c.index.add("events.verified.home.tapo-parking", {
+            "event_id": eid, "site": "home", "camera": "tapo-parking", "real": real, "status": "verified",
+            "ts": dt.datetime.fromtimestamp(now - 5, dt.timezone.utc).isoformat(),
+            "claim": {"label": label, "confidence": 0.7, "bbox": [0.1, 0.1, 0.4, 0.6]},
+            "verdict": {"real": real, "label": label if real else "none", "confidence": 0.9,
+                        "description": "man in a blue jacket" if real else "a ladder against the wall"},
+            "model": "test/model", "cost": cost, "mode": "cloud", "dedupe_of": None, "call_id": "c1",
+            "checked_together": ["m2" if eid == "m1" else "m1"],
+            "call": {"boxes": 2, "tokens_in": 1900, "tokens_out": 140, "cost": 0.0004}})
+    c.index.add("alerts.home.tapo-parking", {"event_id": "m1", "event_ids": ["m1"], "rule": "people", "sinks": []})
+    loop, url = serve(c)
+    yield c, url
+    loop.call_soon_threadsafe(loop.stop)
+
+
+def test_event_checked_together_links_to_its_partner_boxes(multibox_server, page):
+    _, url = multibox_server
+    page.goto(url + "/#events")
+    page.wait_for_selector('.ev[data-id="m1"]')
+    page.locator('.ev[data-id="m1"]').click()
+    page.wait_for_selector("#dlg[open]")
+    kv = page.locator("#d-kv").inner_text()
+    assert "Checked together" in kv and "with 1 other box" in kv and "Same object as" not in kv
+    assert "$0.00040" in kv
+    page.click('[data-together="m2"]')
+    page.wait_for_function("document.querySelector('#d-desc').textContent.includes('ladder')")
+    kv = page.locator("#d-kv").inner_text()
+    assert "not real" in kv and "on the first box" in kv and "Same object as" not in kv
+
+
+def test_events_api_returns_named_events(multibox_server):
+    import urllib.request
+    _, url = multibox_server
+    d = json.loads(urllib.request.urlopen(url + "/api/events?ids=m2,nope,m1").read())
+    assert [e["event_id"] for e in d["events"]] == ["m2", "m1"]
+    assert d["events"][1]["state"] == "alert" and d["events"][0]["state"] == "rejected"
 
 
 # ---- investigations
