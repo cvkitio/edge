@@ -61,22 +61,40 @@ if [ -z "${CVKIT_SKIP_DEMO:-}" ]; then
   say ""
   say "Playing the demo video. Detections appear below as they happen (at most ${SECONDS_MAX}s)."
   $DOCKER rm -f cvkit-demo >/dev/null 2>&1 || true
+  # Ctrl+C or any exit during the demo must not leave the demo container running.
+  trap '$DOCKER rm -f cvkit-demo >/dev/null 2>&1 || true' EXIT
+  trap 'exit 130' INT TERM
   # No volumes and no config: the image plays its bundled demo video. Its NATS port is not published.
   $DOCKER run -d --name cvkit-demo "$IMAGE:$VERSION" >/dev/null
   ( sleep "$SECONDS_MAX"; $DOCKER rm -f cvkit-demo >/dev/null 2>&1 ) &
   killer=$!
+  seen=$(mktemp)      # the loop runs in a subshell: it leaves the detection count and detector speed here
+  echo "0 ?" > "$seen"
   n=0
   $DOCKER logs -f cvkit-demo 2>&1 | while IFS= read -r line; do
     case "$line" in
       *" demo start "*)
         n=$((n + 1))
+        echo "$n ${fps:-?}" > "$seen"
         say "  detected: ${line#* demo start }"
         [ "$n" -ge "$EVENTS" ] && { $DOCKER rm -f cvkit-demo >/dev/null 2>&1; break; } ;;
+      *'"tier1_fps": '*)   # the 30 s status line: say it's still working, and how fast the detector runs
+        fps=$(printf '%s\n' "$line" | sed -n 's/.*"tier1_fps": \([0-9.]*\).*/\1/p')
+        echo "$n ${fps:-?}" > "$seen"
+        [ "$n" -eq 0 ] && say "  watching... (detector at ${fps:-?} frames/s, nothing confirmed yet)" ;;
       *Traceback*|*" ERROR "*) say "  $line" ;;
     esac
   done
   kill "$killer" 2>/dev/null || true
   $DOCKER rm -f cvkit-demo >/dev/null 2>&1 || true
+  read -r found fps < "$seen"; rm -f "$seen"
+  if [ "$found" -eq 0 ]; then
+    say ""
+    say "No detections in ${SECONDS_MAX}s. The install is fine, but the detector only ran at ${fps} frames/s,"
+    say "too slow to follow the people and cars in the demo. This machine is probably busy or short of CPU."
+    say "Check with 'top' or 'docker stats', then try the demo again when it's quieter:"
+    say "  $DOCKER run --rm $IMAGE:$VERSION"
+  fi
 fi
 
 # -- 4. Next step -----------------------------------------------------------------------------------
