@@ -99,20 +99,38 @@ def estimate(models: list[str], n_calls: int) -> dict[str, float]:
 
 def run(key: str, models: list[str], cases: list[dict], repeats: int = 1, max_usd: float = 3.0,
         workers: int = 8, log=print) -> list[dict]:
+    """Every (model, case, repeat) call, stopping before ``max_usd``: a call starts only if the money spent, plus
+    what the calls already in flight may cost (each at the dearest call seen so far), stays under the cap. Calls
+    not made are left out of the result, so ``len(result) < len(models) * len(cases) * repeats`` means the cap
+    stopped the run."""
     spent = [0.0]
-    lock = threading.Lock()
+    dearest = [0.0]
+    inflight = [0]
+    cond = threading.Condition()
     results: list[dict] = []
     session = requests.Session()
 
     def one(model: str, case: dict, rep: int):
-        with lock:
-            if spent[0] >= max_usd:
+        with cond:
+            while not dearest[0] and inflight[0]:      # no cost seen yet: one call at a time until there is
+                cond.wait()
+            if spent[0] + (inflight[0] + 1) * dearest[0] >= max_usd:
                 return None
+            inflight[0] += 1
         claim = vision.Claim(case["claim"]["label"], case["claim"]["confidence"], case["claim"]["bbox"],
                              case.get("camera", ""))
-        v = vision.verify(key, model, case["jpeg"], claim, session=session)
-        with lock:
+        try:
+            v = vision.verify(key, model, case["jpeg"], claim, session=session)
+        except BaseException:
+            with cond:
+                inflight[0] -= 1
+                cond.notify_all()
+            raise
+        with cond:
+            inflight[0] -= 1
             spent[0] += v.cost
+            dearest[0] = max(dearest[0], v.cost)
+            cond.notify_all()
         # The model's answer fields are kept as answer_* so the scores (label, people) don't overwrite them.
         ans = {(f"answer_{k}" if k in ("label", "people") else k): x for k, x in v.to_dict().items()}
         return {"model": model, "case": case["id"], "kind": case.get("kind", ""), "repeat": rep,
@@ -126,8 +144,8 @@ def run(key: str, models: list[str], cases: list[dict], repeats: int = 1, max_us
                 results.append(res)
             if i % 50 == 0 or i == len(jobs):
                 log(f"{i}/{len(jobs)} calls, ${spent[0]:.3f}")
-    if spent[0] >= max_usd:
-        log(f"stopped at the ${max_usd} cap; later calls were skipped")
+    if len(results) < len(jobs):
+        log(f"stopped before the ${max_usd:.2f} cap: {len(jobs) - len(results)} of {len(jobs)} calls skipped")
     return results
 
 
@@ -180,7 +198,12 @@ def markdown(rec: dict) -> str:
     rows, p = rec["summary"], rec["pick"]
     out = [f"# Tier 2 vision benchmark {rec['stamp']}", "",
            f"{rec['n_cases']} cases ({rec['n_real']} real, {rec['n_cases'] - rec['n_real']} false) x "
-           f"{rec['repeats']} repeat(s); total ${rec['spent']:.3f}.", "",
+           f"{rec['repeats']} repeat(s); total ${rec['spent']:.3f}.", ""]
+    if rec.get("partial"):
+        pt = rec["partial"]
+        out += [f"**Partial run:** {pt['why']} ({pt['calls']} of {pt['planned']} calls made). The scores below cover "
+                "only the calls made, and the verify service's model was not changed.", ""]
+    out += [
            f"Best: **{p.get('best')}**. Best value: **{p.get('value')}**. Fastest good: **{p.get('fast')}**.", "",
            "| model | quality | accuracy | recall | false rejected | label | people | valid | $/1k checks | p50 s |",
            "|---|---|---|---|---|---|---|---|---|---|"]
