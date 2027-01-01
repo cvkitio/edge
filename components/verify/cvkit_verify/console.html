@@ -84,6 +84,7 @@ button.btn:disabled { opacity: .5; cursor: default; }
 .pill.edge { background: var(--surface-2); color: var(--c-hailo); }
 body.ro .owner-only { display: none !important; }
 body.viewer .reviewer-up { display: none !important; }
+body.viewer:not(.zoom) .zoom-ok { display: none !important; }   /* zooms: a viewer only where [console] viewer_zoom */
 .role-badge { font: 500 11px "IBM Plex Mono", monospace; text-transform: uppercase; letter-spacing: .05em; padding: 2px 6px;
   border-radius: 5px; background: var(--surface-2); color: var(--ink-2); margin-left: 6px; }
 .switch { display: flex; gap: 10px; align-items: center; font-weight: 600; }
@@ -505,6 +506,10 @@ body.kiosk main { max-width: none; padding: 6px; }
   </section>
 
   <section id="health" hidden>
+    <h2>Edge performance</h2>
+    <p class="muted" id="h-perf-sum"></p>
+    <div class="card scroll"><table id="h-perf"></table></div>
+
     <div class="row" style="justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
       <h2 style="margin-bottom:4px">Performance over time</h2>
       <span class="row" style="gap:8px">
@@ -641,7 +646,7 @@ body.kiosk main { max-width: none; padding: 6px; }
           <select id="p-rate" title="Playback speed" aria-label="Playback speed"><option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
           <button id="p-ev" title="Go to the moment of the detection (e)">Detection</button>
           <span class="ptime" id="p-time"></span><span class="sp"></span>
-          <button id="p-zoom" class="reviewer-up" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
+          <button id="p-zoom" class="zoom-ok" title="Pause, then drag a box on the picture to enlarge that part with super-resolution (z)">Zoom a region</button>
           <button id="p-subj" class="owner-only" title="Pause on the frame that shows them best, then drag a box round the person or vehicle to save it as a known subject (b)">Box this frame</button>
         </div>
       </div>
@@ -652,7 +657,7 @@ body.kiosk main { max-width: none; padding: 6px; }
       <div id="d-desc"></div>
       <div class="suppressed" id="d-suppressed" hidden></div>
       <dl class="kv" id="d-kv"></dl>
-      <div class="row"><button class="btn reviewer-up" id="d-zoom">Zoom into the box (super-resolution)</button>
+      <div class="row"><button class="btn zoom-ok" id="d-zoom">Zoom into the box (super-resolution)</button>
         <button class="btn" id="d-debug">What happened</button></div>
       <div class="reviewer-up">
         <div class="muted" style="font-size:13px;margin-bottom:6px">Your review</div>
@@ -1438,7 +1443,7 @@ async function frameSubject(L, T, W, H) {
   $("#d-subj").scrollIntoView({block: "nearest"}); $("#d-subj").focus({preventScroll: true});
 }
 async function zoomRegion(L, T, W, H) {
-  const v = pv(), id = P.id, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
+  const v = pv(), id = P.id, at = v.currentTime, when = pclock(P.times ? P.times[Math.max(0, pidx(v.currentTime))] : v.currentTime);
   const c = document.createElement("canvas"); c.width = W; c.height = H;
   c.getContext("2d").drawImage(v, L, T, W, H, 0, 0, W, H);
   const crop = await new Promise(res => c.toBlob(res, "image/jpeg", 0.95));
@@ -1450,7 +1455,11 @@ async function zoomRegion(L, T, W, H) {
   if (!zoomDlg.open) zoomDlg.showModal();
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 45000);
   try {
-    const r = await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
+    // A viewer can't upload: the console asks the edge box for this frame of the clip and enlarges the region itself.
+    const vw = v.videoWidth, vh = v.videoHeight, f = x => x.toFixed(4);
+    const r = ME.role === "viewer"
+      ? await fetch(`api/events/${encodeURIComponent(id)}/clip/zoom?t=${at.toFixed(2)}&box=${f(L / vw)},${f(T / vh)},${f((L + W) / vw)},${f((T + H) / vh)}`, {signal: ctl.signal})
+      : await fetch("api/superres", {method: "POST", headers: {"Content-Type": "image/jpeg"}, body: crop, signal: ctl.signal});
     if (!r.ok) throw new Error(await r.text());
     if (P.id !== id) return;
     set($("#d-zoom-img"), await r.blob());
@@ -2261,6 +2270,26 @@ async function loadHealth() {
   $("#h-stale-sum").textContent = `${stale.length} camera name${stale.length === 1 ? "" : "s"} with no event in 2 days (renamed, test or quiet cameras)`;
   $("#h-stale").innerHTML = camHead + stale.map(camRow).join("");
   $("#h-stale-sum").parentElement.hidden = !stale.length;
+  const ps = d.perf || [];
+  // the heartbeat's sys block (sysmetrics.py): this detector's CPU (100 = one core) of the cores it may use
+  const used = s => s && s.cpu_proc_pct != null ? s.cpu_proc_pct / 100 : null;
+  const cores = s => used(s) != null ? `${used(s).toFixed(1)} of ${s.cpu_limit_cores ?? s.cores}` : "";
+  const mdl = m => typeof m === "string" ? m : m && (m.name || m.onnx_model || m.hef || m.backend) ? String(m.name || m.onnx_model || m.hef || m.backend).split("/").pop() : "";
+  $("#h-perf").innerHTML = ps.length ? `<tr><th>Site</th><th>Edge box</th><th class="num">Cameras</th><th class="num">Frames read /s</th>
+      <th class="num">Frames checked /s</th><th class="num">Motion</th><th class="num">CPU cores</th><th class="num">Memory</th><th>Detector</th></tr>` +
+    ps.map(p => `<tr><td>${esc(p.site)}</td><td>${esc(p.edge)}</td>
+      <td class="num">${p.playing}${p.playing !== p.cameras ? ` of ${p.cameras}` : ""}${p.asleep ? ` <span class="muted" title="battery cameras asleep between wakes: left out of the motion average">(${p.asleep} asleep)</span>` : ""}</td>
+      <td class="num">${p.fps}</td><td class="num">${p.tier1_fps}</td>
+      <td class="num" title="share of the time the motion gate is open, averaged over the cameras (not counting battery cameras asleep)">${p.gate_duty == null ? "" : Math.round(p.gate_duty * 100) + "%"}</td>
+      <td class="num" title="cores this detector used over the last heartbeat, of the cores it may use">${esc(cores(p.sys))}</td>
+      <td class="num">${p.sys && p.sys.rss_mb != null ? Math.round(p.sys.rss_mb) + " MB" : ""}</td>
+      <td>${esc(mdl(p.model))}</td></tr>`).join("")
+    : `<tr><td class="muted">No edge box has reported yet.</td></tr>`;
+  const tot = ps.reduce((a, p) => ({cams: a.cams + p.playing, fps: a.fps + p.fps, t1: a.t1 + p.tier1_fps,
+    cpu: a.cpu + (used(p.sys) || 0)}), {cams: 0, fps: 0, t1: 0, cpu: 0});
+  $("#h-perf-sum").textContent = ps.length ? `${tot.cams} camera${tot.cams === 1 ? "" : "s"} streaming, ${Math.round(tot.fps)} frames a second read and run through the motion gate, ` +
+    `${Math.round(tot.t1)} a second checked by the detector` + (tot.cpu ? `, on ${tot.cpu.toFixed(1)} CPU cores.` : ".") +
+    " The gate skips the detector while nothing moves." : "";
   const qs = d.queues || [];
   $("#h-queue").innerHTML = `<tr><th>Site</th><th>Edge box</th><th class="num">Detectors busy</th><th class="num">Cameras queued</th>
       <th class="num">Longest wait</th><th class="num">Frames queued</th><th class="num">Skipped</th><th>Behind</th></tr>` +
@@ -2495,6 +2524,7 @@ async function refreshSites() { try { FACETS = await api("api/facets"); fillSite
 api("api/me").then(m => { ME = m; }, () => {}).then(() => {
   document.body.classList.toggle("ro", RO());
   document.body.classList.toggle("viewer", ME.role === "viewer");
+  document.body.classList.toggle("zoom", ME.zoom !== false);
   if (ME.role === "viewer") { $("#role-badge").textContent = "read only"; $("#rules-ro-kind").textContent = "read-only"; }
   $("#role-badge").hidden = !RO();
   document.querySelector('nav button[data-tab="admin"]').hidden = !ME.admin;
