@@ -19,6 +19,9 @@ data:
     model = "anthropic/claude-haiku-5.5"    # until the benchmark writes cvkit_verify.model
     fallback = "openai/gpt-6-luna"
     batch_window_s = 4
+    # every box of a window in one call (multi_box, on by default) with a cheap, fast model: see README
+    multibox_model = "qwen/qwen3.7-flash"
+    multibox_reasoning = "off"
     max_usd_day = 2.0
     tz = "Australia/Hobart"
 
