@@ -61,9 +61,12 @@ spec:
           envFrom: [{secretRef: {name: cvkit-console-auth, optional: true}}]
           env:   # plain-English watch rules (Watch rules tab, owner only); without it that box says it needs a key
             - {name: OPENROUTER_API_KEY, valueFrom: {secretKeyRef: {name: cvkit-verify, key: OPENROUTER_API_KEY, optional: true}}}
+            # event clips fetched from the edge (MP4 + HLS segments), least recently used out first
+            - {name: CVKIT_CLIP_CACHE_DIR, value: /cache}
+            - {name: CVKIT_CLIP_CACHE_MB, value: "800"}
           ports: [{containerPort: 8080, name: http}]
           readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
-          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}]
+          volumeMounts: [{name: config, mountPath: /etc/cvkit-verify}, {name: tmp, mountPath: /tmp}, {name: clip-cache, mountPath: /cache}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true}
           resources:
             requests: {cpu: 20m, memory: 64Mi}
@@ -73,6 +76,8 @@ spec:
           configMap: {name: cvkit-site-console}
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        - name: clip-cache      # above CVKIT_CLIP_CACHE_MB, so the cache's own limit acts first
+          emptyDir: {sizeLimit: 1Gi}
 ---
 # Off until the site has its own OpenRouter key (see the top of this file).
 apiVersion: apps/v1
