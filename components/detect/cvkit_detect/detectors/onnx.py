@@ -13,8 +13,11 @@ Input conventions differ by model family and are handled here:
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -53,6 +56,32 @@ def choose_providers(requested: list[str] | tuple[str, ...], available: list[str
     return out
 
 
+def usable_cpus(cpu_max: str = "/sys/fs/cgroup/cpu.max", cfs_quota: str = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us",
+                cfs_period: str = "/sys/fs/cgroup/cpu/cpu.cfs_period_us") -> int:
+    """CPUs this process may actually use: its CPU affinity, capped by a container's CPU quota (cgroup v2 cpu.max,
+    or v1 cfs_quota/period), rounded up. ONNX Runtime sizes its pool from the host's cores instead, so under
+    `docker run --cpus 2` on a 16-core host it starts 16 threads that the quota then throttles (2.6x slower)."""
+    try:
+        n = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):      # macOS, Windows
+        n = os.cpu_count() or 1
+    quota = period = None
+    try:
+        q, per = Path(cpu_max).read_text().split()[:2]
+        if q != "max":
+            quota, period = int(q), int(per)
+    except (OSError, ValueError):
+        try:
+            q = int(Path(cfs_quota).read_text())
+            if q > 0:
+                quota, period = q, int(Path(cfs_period).read_text())
+        except (OSError, ValueError):
+            pass
+    if quota and period and period > 0:
+        n = min(n, max(1, math.ceil(quota / period)))
+    return max(1, n)
+
+
 class OnnxDetector:
     def __init__(self, model: str, format: str = "yolox", providers=("auto",), score_threshold: float = 0.3,
                  iou_threshold: float = 0.45, labels: tuple[str, ...] = COCO80, threads: int = 0):
@@ -62,8 +91,13 @@ class OnnxDetector:
         self.format, self.labels = format, labels
         self.score_threshold, self.iou_threshold = score_threshold, iou_threshold
         so = ort.SessionOptions()
+        if not threads:
+            usable = usable_cpus()
+            if usable < (os.cpu_count() or usable):   # limited by a quota or affinity: size the pool to fit
+                threads = usable
         if threads:
             so.intra_op_num_threads = threads
+        self.threads = threads or 0   # 0: ONNX Runtime's own default (every core)
         # Idle pool threads sleep instead of spinning. run() is serialised and the camera pipelines share the CPU,
         # so a spinning pool only burns the cores (and a container's CPU quota) the decoders need.
         so.add_session_config_entry("session.intra_op.allow_spinning", "0")
@@ -77,7 +111,8 @@ class OnnxDetector:
         self.input_size = (w, h)
         self.name = f"onnx:{model.rsplit('/', 1)[-1]}@{self.session.get_providers()[0].replace('ExecutionProvider', '')}"
         self._lock = threading.Lock()   # some providers (CoreML, DirectML) don't like concurrent run()
-        log.info("detector %s, providers %s, input %dx%d", self.name, self.session.get_providers(), w, h)
+        log.info("detector %s, providers %s, input %dx%d, threads %s", self.name, self.session.get_providers(), w, h,
+                 self.threads or "default")
 
     def _prep(self, rgb: np.ndarray) -> np.ndarray:
         if self.format == "yolox":
