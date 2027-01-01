@@ -40,6 +40,24 @@ curl -fsSL https://raw.githubusercontent.com/cvkitio/edge/main/install.sh | sh
 This needs Linux and Docker. It plays a demo video, then tells you the one command that finds your cameras.
 The five-minute walkthrough is in [QUICKSTART.md](QUICKSTART.md).
 
+### What it doesn't do yet
+
+- **No alerts.** It detects people, vehicles, dogs and cats and keeps them (with a picture) on your machine for up to
+  7 days, but it doesn't notify your phone. The cloud check that turns detections into alerts
+  (`components/verify`) runs only in our own deployment so far, and has no quickstart.
+- **Linux with Docker only.** The Raspberry Pi + Hailo, macOS and Windows packages can be built from this repo
+  but aren't published. The Docker image is also built for arm64 (Raspberry Pi 5), where it detects on the CPU;
+  that build isn't tested on a real Pi yet.
+- **No recording timeline and no login.** It isn't an NVR: there's no playback of continuous recording, and
+  nothing here has user accounts, so keep it on your own network.
+- **It needs spare CPU.** The detector runs on the CPU. On a small or busy machine it can run too slowly to
+  confirm anything; the installer tells you if that happens.
+
+### Feedback
+
+Tried it? Whether it worked or not, we'd like to hear:
+[open an issue](https://github.com/cvkitio/edge/issues/new) with what you ran it on and what you saw.
+
 ## Develop locally
 
 ```bash
