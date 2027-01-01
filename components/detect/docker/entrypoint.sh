@@ -19,6 +19,11 @@ nats-server -js -sd /data/nats -a 0.0.0.0 -p 4222 ${NATS_ARGS:-} &
 for _ in range(40):
     try: socket.create_connection(('127.0.0.1',4222),0.5).close(); break
     except OSError: time.sleep(0.25)"
+# The recent-detections page (cvkit_detect/view.py): 127.0.0.1:8090 unless CVKIT_VIEW_LISTEN says otherwise.
+# CVKIT_VIEW=0 turns it off.
+if [ "${CVKIT_VIEW:-1}" != 0 ]; then
+  "$PY" -m cvkit_detect.view >/dev/null 2>&1 &
+fi
 if [ ! -f "$CONF" ]; then
   echo "No /config/detect.toml: running the demo video. To watch your cameras, run once:"
   echo "  docker run -it --rm -v <your cvkit dir>:/config cvkit-detect setup --cidr <camera network, e.g. 192.168.1.0/24>"

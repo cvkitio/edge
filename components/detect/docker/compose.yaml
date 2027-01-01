@@ -16,6 +16,9 @@ services:
       # to the whole LAN). A hub link is an outbound leaf connection, so it still works. Add e.g.
       # "--http_port 8222" for the NATS monitoring page; "-a 0.0.0.0" only if you add NATS auth.
       NATS_ARGS: "-a 127.0.0.1"
+      # Recent detections with pictures at http://127.0.0.1:8090/ on this machine. It has no login: use
+      # "0.0.0.0:8090" only if everyone on your network may see the cameras' pictures.
+      CVKIT_VIEW_LISTEN: "127.0.0.1:8090"
     volumes:
       - ./cvkit:/config
       - cvkit-data:/data

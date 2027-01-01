@@ -61,22 +61,65 @@ if [ -z "${CVKIT_SKIP_DEMO:-}" ]; then
   say ""
   say "Playing the demo video. Detections appear below as they happen (at most ${SECONDS_MAX}s)."
   $DOCKER rm -f cvkit-demo >/dev/null 2>&1 || true
+  seen=$(mktemp 2>/dev/null || echo "$DIR/.demo-seen")   # the log loop runs in a subshell: it leaves its count here
+  echo "0 ?" > "$seen"
+  killer=
+  # Ctrl+C, a closed terminal or any exit during the demo must not leave the demo container or timer behind.
+  cleanup() {
+    [ -n "$killer" ] && kill "$killer" 2>/dev/null
+    $DOCKER rm -f cvkit-demo >/dev/null 2>&1
+    rm -f "$seen"
+  }
+  trap 'cleanup || true' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   # No volumes and no config: the image plays its bundled demo video. Its NATS port is not published.
   $DOCKER run -d --name cvkit-demo "$IMAGE:$VERSION" >/dev/null
-  ( sleep "$SECONDS_MAX"; $DOCKER rm -f cvkit-demo >/dev/null 2>&1 ) &
+  # The timer stops the demo after SECONDS_MAX. Killing it also kills its sleep, so nothing keeps the output open.
+  ( sleep "$SECONDS_MAX" & s=$!; trap 'kill "$s" 2>/dev/null; exit 0' TERM; wait "$s"
+    $DOCKER rm -f cvkit-demo >/dev/null 2>&1 ) &
   killer=$!
-  n=0
+  started=$(date +%s)
+  # Every branch ends in a command that succeeds: the loop's status is its last command's, and set -e would
+  # otherwise end the install here, before the next steps, whenever the demo found 1 or 2 things.
   $DOCKER logs -f cvkit-demo 2>&1 | while IFS= read -r line; do
     case "$line" in
       *" demo start "*)
-        n=$((n + 1))
+        n=$(( ${n:-0} + 1 ))
+        echo "$n ${fps:-?}" > "$seen"
         say "  detected: ${line#* demo start }"
-        [ "$n" -ge "$EVENTS" ] && { $DOCKER rm -f cvkit-demo >/dev/null 2>&1; break; } ;;
+        if [ "$n" -ge "$EVENTS" ]; then $DOCKER rm -f cvkit-demo >/dev/null 2>&1 || true; break; fi ;;
+      *'"tier1_fps": '*)   # the 30 s status line: say it's still working, and how fast the detector runs
+        fps=$(printf '%s\n' "$line" | sed -n 's/.*"tier1_fps": \([0-9][0-9.]*\).*/\1/p')
+        echo "${n:-0} ${fps:-?}" > "$seen"
+        if [ "${n:-0}" -eq 0 ]; then say "  watching... (detector at ${fps:-?} frames/s, nothing confirmed yet)"; fi ;;
       *Traceback*|*" ERROR "*) say "  $line" ;;
     esac
-  done
-  kill "$killer" 2>/dev/null || true
-  $DOCKER rm -f cvkit-demo >/dev/null 2>&1 || true
+  done || true
+  ran=$(( $(date +%s) - started ))
+  found=0; fps='?'
+  read -r found fps < "$seen" || true
+  case "$found" in ''|*[!0-9]*) found=0 ;; esac
+  if [ "$found" -eq 0 ]; then
+    say ""
+    if [ "$ran" -lt $(( SECONDS_MAX - 5 )) ] && [ "$fps" = "?" ]; then
+      say "The demo stopped after ${ran}s without detecting anything. Its last lines:"
+      $DOCKER logs --tail 15 cvkit-demo 2>&1 | sed 's/^/  /' || say "  (no log: the container is gone)"
+      say "Please report this: https://github.com/cvkitio/edge/issues"
+    elif [ "$fps" != "?" ] && awk -v f="$fps" 'BEGIN { exit !(f < 3) }'; then
+      say "No detections in ${ran}s. The install is fine, but the detector only ran at ${fps} frames/s,"
+      say "too slow to follow the people and cars in the demo. This machine is probably busy or short of CPU."
+      say "Check with 'top' or 'docker stats', then try the demo again when it's quieter:"
+      say "  $DOCKER run --rm $IMAGE:$VERSION"
+    else
+      say "No detections in ${ran}s (the detector ran at ${fps} frames/s). The install itself worked."
+      say "Try the demo again with:  $DOCKER run --rm $IMAGE:$VERSION"
+      say "If it still finds nothing, please report it: https://github.com/cvkitio/edge/issues"
+    fi
+  fi
+  cleanup || true
+  trap - EXIT INT TERM HUP
 fi
 
 # -- 4. Next step -----------------------------------------------------------------------------------
@@ -90,7 +133,9 @@ camera login once and keeps it in $DIR/cvkit/cameras.env, readable only by you:
   cd $DIR && $DOCKER compose run --rm cvkit setup
   $DOCKER compose up -d && $DOCKER compose logs -f
 
-Detections then show in the log as they happen, with a summary every 30 s. Stop with:
+Then open http://127.0.0.1:8090/ on this machine to see recent detections, each with its picture.
+From another computer: ssh -L 8090:127.0.0.1:8090 <this machine>, then open the same address there.
+Detections also show in the log as they happen, with a summary every 30 s. Stop with:
   cd $DIR && $DOCKER compose down
 
 More: https://github.com/cvkitio/edge/blob/main/QUICKSTART.md

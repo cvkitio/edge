@@ -62,6 +62,11 @@ cvkit_detect: summary: 1/1 camera(s) playing, 4 event(s) published, gates open: 
 
 It keeps running and restarts with the machine. Stop it with `docker compose down`.
 
+Open **http://127.0.0.1:8090/** on the same machine to see recent detections, newest first, each with
+the picture the detector saw. On a headless box, run `ssh -L 8090:127.0.0.1:8090 <the box>` from your
+computer and open the same address there. The page has no login, so it listens only on the machine
+itself. See `CVKIT_VIEW_LISTEN` in `compose.yaml` to change that.
+
 ## What you have
 
 - **Detections** as events on a NATS JetStream server at `127.0.0.1:4222`, subject `events.detect.>`,
